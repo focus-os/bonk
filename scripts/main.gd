@@ -111,6 +111,13 @@ func _begin_shader_warmup() -> void:
 	if cam != null:
 		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
 
+	# Keep the terrain shader mesh rendered behind the curtain during the 2 warm-up frames
+	# so both terrain_stylized.gdshader and skeleton_horde.gdshader compile before gameplay.
+	if arena != null:
+		var terrain_node: Node3D = arena.get_node_or_null("TerrainMesh") as Node3D
+		if terrain_node != null:
+			terrain_node.visible = true
+
 	enemy_pool.prepare_warmup(front_pos)
 	projectile_pool.prepare_warmup(front_pos)
 	pickup_pool.prepare_warmup(front_pos)

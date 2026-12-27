@@ -2,13 +2,17 @@ class_name ArenaBuilder
 extends Node3D
 
 const TERRAIN_SIZE: float = 270.0
-const GRID_SUBDIV: int = 96
+const GRID_SUBDIV: int = 112
 const TREE_COUNT: int = 96
 const ROCK_COUNT: int = 76
-const LANDMARK_COUNT: int = 28
+const LANDMARK_COUNT: int = 26
 const SPAWN_CLEARING_RADIUS: float = 16.0
 const RING_SEGMENTS: int = 96
 const GRASS_TUFT_COUNT: int = 240
+const FLAT_PROP_NORMAL_Y: float = 0.86
+const TERRAIN_SHADER_PATH: String = "res://scripts/shaders/terrain_stylized.gdshader"
+
+var _terrain_mat: ShaderMaterial
 
 
 func _ready() -> void:
@@ -20,14 +24,20 @@ func _ready() -> void:
 	_build_grass_tufts()
 
 
+func get_terrain_material() -> ShaderMaterial:
+	return _terrain_mat
+
+
 func _build_environment() -> void:
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.24, 0.52, 0.88)
-	sky_mat.sky_horizon_color = Color(0.98, 0.85, 0.62)
-	sky_mat.ground_horizon_color = Color(0.91, 0.78, 0.55)
-	sky_mat.ground_bottom_color = Color(0.42, 0.39, 0.24)
-	sky_mat.sun_angle_max = 36.0
-	sky_mat.sun_curve = 0.14
+	sky_mat.sky_top_color = Color.html("#3D769E")
+	sky_mat.sky_horizon_color = Color.html("#8DAEB2")
+	sky_mat.sky_curve = 0.14
+	sky_mat.ground_horizon_color = Color.html("#7D9FA4")
+	sky_mat.ground_bottom_color = Color.html("#7D9FA4")
+	sky_mat.ground_curve = 0.25
+	sky_mat.sun_angle_max = 32.0
+	sky_mat.sun_curve = 0.16
 
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -36,14 +46,15 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.74
-	env.ambient_light_energy = 0.74
+	env.ambient_light_sky_contribution = 0.68
+	env.ambient_light_energy = 0.56
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	env.glow_enabled = false
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.96, 0.85, 0.66)
-	env.fog_depth_begin = 65.0
-	env.fog_depth_end = 165.0
+	env.fog_light_color = Color.html("#7D9FA4")
+	env.fog_depth_begin = 55.0
+	env.fog_depth_end = 160.0
 	env.fog_sky_affect = 0.0
 
 	var world_env := WorldEnvironment.new()
@@ -54,9 +65,9 @@ func _build_environment() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
 	sun.shadow_enabled = false
-	sun.light_color = Color(1.0, 0.953, 0.839)
-	sun.light_energy = 1.35
-	sun.rotation_degrees = Vector3(-40.0, -34.0, 0.0)
+	sun.light_color = Color.html("#FFF4E0")
+	sun.light_energy = 1.08
+	sun.rotation_degrees = Vector3(-42.0, -36.0, 0.0)
 	add_child(sun)
 
 
@@ -79,19 +90,18 @@ func _build_terrain() -> void:
 			var p11 := Vector3(x1, TerrainMath.get_height(x1, z1), z1)
 			var p01 := Vector3(x0, TerrainMath.get_height(x0, z1), z1)
 
-			_add_terrain_tri(st, p00, p10, p11, gx, gz, 0)
-			_add_terrain_tri(st, p00, p11, p01, gx, gz, 1)
+			_add_terrain_tri(st, p00, p10, p11)
+			_add_terrain_tri(st, p00, p11, p01)
 
 	var mesh: ArrayMesh = st.commit()
-	var mat := StandardMaterial3D.new()
-	mat.vertex_color_use_as_albedo = true
-	mat.roughness = 1.0
-	mat.metallic = 0.0
+	var terrain_shader: Shader = load(TERRAIN_SHADER_PATH)
+	_terrain_mat = ShaderMaterial.new()
+	_terrain_mat.shader = terrain_shader
 
 	var terrain := MeshInstance3D.new()
 	terrain.name = "TerrainMesh"
 	terrain.mesh = mesh
-	terrain.material_override = mat
+	terrain.material_override = _terrain_mat
 	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(terrain)
 
@@ -100,71 +110,18 @@ func _add_terrain_tri(
 	st: SurfaceTool,
 	a: Vector3,
 	b: Vector3,
-	c: Vector3,
-	gx: int,
-	gz: int,
-	tri_idx: int
+	c: Vector3
 ) -> void:
 	var normal: Vector3 = (c - a).cross(b - a).normalized()
-	var center: Vector3 = (a + b + c) / 3.0
-	var color: Color = _sample_terrain_color(center, normal, gx, gz, tri_idx)
 
 	st.set_normal(normal)
-	st.set_color(color)
 	st.add_vertex(a)
 
 	st.set_normal(normal)
-	st.set_color(color)
 	st.add_vertex(b)
 
 	st.set_normal(normal)
-	st.set_color(color)
 	st.add_vertex(c)
-
-
-func _sample_terrain_color(
-	center: Vector3,
-	normal: Vector3,
-	gx: int,
-	gz: int,
-	tri_idx: int
-) -> Color:
-	# Rich sunlit Megabonk-style highland biome palette spanning -9m to +24m.
-	var valley_grass := Color(0.16, 0.43, 0.18)
-	var mid_grass := Color(0.36, 0.59, 0.22)
-	var golden_ridge := Color(0.76, 0.66, 0.28)
-	var high_crest := Color(0.84, 0.73, 0.43)
-	var sandstone := Color(0.62, 0.46, 0.31)
-	var cliff_brown := Color(0.45, 0.33, 0.23)
-
-	var h_norm: float = clampf((center.y + 8.5) / 29.0, 0.0, 1.0)
-	var color: Color = valley_grass.lerp(mid_grass, smoothstep(0.0, 0.38, h_norm))
-	color = color.lerp(golden_ridge, smoothstep(0.36, 0.72, h_norm))
-	color = color.lerp(high_crest, smoothstep(0.70, 1.0, h_norm))
-
-	# Distinct rocky cliff-brown faces where slope normal.y < 0.82.
-	var ny: float = clampf(normal.y, 0.0, 1.0)
-	var sandstone_blend: float = smoothstep(0.92, 0.82, ny) * 0.62
-	color = color.lerp(sandstone, sandstone_blend)
-	var cliff_blend: float = smoothstep(0.84, 0.74, ny) * 0.88
-	color = color.lerp(cliff_brown, cliff_blend)
-
-	# Warm golden-olive clearing on the central spawn hilltop plateau.
-	var r: float = sqrt(center.x * center.x + center.z * center.z)
-	var spawn_blend: float = 1.0 - smoothstep(6.0, 15.0, r)
-	color = color.lerp(Color(0.64, 0.68, 0.30), spawn_blend * 0.55)
-
-	# Deterministic subtle per-facet jitter to accentuate low-poly topography.
-	var hash_val: float = fposmod(
-		sin(float(gx) * 12.9898 + float(gz) * 78.233 + float(tri_idx) * 37.719) * 43758.5453,
-		1.0
-	)
-	var shade: float = lerpf(0.94, 1.06, hash_val)
-	return Color(
-		clampf(color.r * shade, 0.0, 1.0),
-		clampf(color.g * shade, 0.0, 1.0),
-		clampf(color.b * shade, 0.0, 1.0)
-	)
 
 
 func _build_boundary_ring() -> void:
@@ -174,8 +131,8 @@ func _build_boundary_ring() -> void:
 	var inner_r: float = TerrainMath.ARENA_RADIUS - 0.55
 	var outer_r: float = TerrainMath.ARENA_RADIUS + 0.55
 	var wall_height: float = 1.45
-	var band_color := Color(0.24, 0.22, 0.21)
-	var cap_color := Color(0.42, 0.38, 0.34)
+	var band_color := Color(0.18, 0.19, 0.20)
+	var cap_color := Color(0.28, 0.30, 0.29)
 
 	for i: int in range(RING_SEGMENTS):
 		var a0: float = TAU * float(i) / float(RING_SEGMENTS)
@@ -232,6 +189,34 @@ func _build_boundary_ring() -> void:
 	add_child(ring)
 
 
+func _is_flat_enough(x: float, z: float, min_ny: float = FLAT_PROP_NORMAL_Y) -> bool:
+	return TerrainMath.get_normal(x, z).y > min_ny
+
+
+func _find_flat_anchor(seed_pos: Vector2) -> Vector2:
+	if _is_flat_enough(seed_pos.x, seed_pos.y, FLAT_PROP_NORMAL_Y) and _are_offsets_flat(seed_pos, 1.8, 0.80):
+		return seed_pos
+	for ring: int in range(1, 7):
+		var rad: float = float(ring) * 2.5
+		for k: int in range(12):
+			var a: float = TAU * float(k) / 12.0
+			var cand := seed_pos + Vector2(cos(a) * rad, sin(a) * rad)
+			if cand.length() >= TerrainMath.ARENA_RADIUS - 10.0:
+				continue
+			if _is_flat_enough(cand.x, cand.y, FLAT_PROP_NORMAL_Y) and _are_offsets_flat(cand, 1.8, 0.80):
+				return cand
+	return seed_pos
+
+
+func _are_offsets_flat(center: Vector2, offset: float, min_ny: float) -> bool:
+	return (
+		TerrainMath.get_normal(center.x + offset, center.y).y > min_ny
+		and TerrainMath.get_normal(center.x - offset, center.y).y > min_ny
+		and TerrainMath.get_normal(center.x, center.y + offset).y > min_ny
+		and TerrainMath.get_normal(center.x, center.y - offset).y > min_ny
+	)
+
+
 func _build_props() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 421337
@@ -241,58 +226,62 @@ func _build_props() -> void:
 	var tree_colors: Array[Color] = []
 
 	var attempts: int = 0
-	while tree_transforms.size() < TREE_COUNT and attempts < 5000:
+	while tree_transforms.size() < TREE_COUNT and attempts < 8000:
 		attempts += 1
 		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.5)
+		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 5.0)
 		if dist < SPAWN_CLEARING_RADIUS + 4.0:
 			continue
 
 		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
-		# Keep the initial spawn downhill vista corridor open so the over-the-shoulder view is unobstructed.
-		if absf(pos2.x) < 11.0 and pos2.y < 14.0 and pos2.y > -42.0:
+		# Keep the initial spawn sightline over the cliff drop-off unobstructed.
+		if absf(pos2.x) < 12.0 and pos2.y < 14.0 and pos2.y > -46.0:
 			continue
-		if _is_too_close(pos2, placed_positions, 8.2):
+		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+			continue
+		if _is_too_close(pos2, placed_positions, 8.0):
 			continue
 
 		placed_positions.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s: float = rng.randf_range(0.82, 1.32)
+		var s: float = rng.randf_range(0.84, 1.34)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.92, 1.18), s))
-		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.35, pos2.y)))
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.92, 1.20), s))
+		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.50, pos2.y)))
 
-		var tint: float = rng.randf_range(0.88, 1.06)
-		tree_colors.append(Color(tint * rng.randf_range(0.94, 1.02), tint, tint * rng.randf_range(0.92, 1.0)))
+		var tint: float = rng.randf_range(0.86, 1.06)
+		tree_colors.append(Color(tint * rng.randf_range(0.92, 1.0), tint, tint * rng.randf_range(0.92, 1.02)))
 
 	var rock_transforms: Array[Transform3D] = []
 	var rock_colors: Array[Color] = []
 
 	attempts = 0
-	while rock_transforms.size() < ROCK_COUNT and attempts < 4000:
+	while rock_transforms.size() < ROCK_COUNT and attempts < 6000:
 		attempts += 1
 		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 3.5)
+		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.0)
 		if dist < SPAWN_CLEARING_RADIUS + 0.5:
 			continue
 
 		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
+		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+			continue
 		if _is_too_close(pos2, placed_positions, 4.4):
 			continue
 
 		placed_positions.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s: float = rng.randf_range(0.65, 1.95)
+		var s: float = rng.randf_range(0.68, 1.85)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var tilt_x: float = rng.randf_range(-0.18, 0.18)
-		var tilt_z: float = rng.randf_range(-0.18, 0.18)
+		var tilt_x: float = rng.randf_range(-0.14, 0.14)
+		var tilt_z: float = rng.randf_range(-0.14, 0.14)
 		var basis := Basis.from_euler(Vector3(tilt_x, yaw, tilt_z)).scaled(
-			Vector3(s * rng.randf_range(0.85, 1.25), s * rng.randf_range(0.65, 1.10), s * rng.randf_range(0.85, 1.25))
+			Vector3(s * rng.randf_range(0.88, 1.26), s * rng.randf_range(0.62, 1.04), s * rng.randf_range(0.88, 1.26))
 		)
-		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.22 * s, pos2.y)))
+		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.30 * s, pos2.y)))
 
-		var shade: float = rng.randf_range(0.84, 1.10)
-		rock_colors.append(Color(shade, shade * rng.randf_range(0.96, 1.01), shade * rng.randf_range(0.91, 0.99)))
+		var shade: float = rng.randf_range(0.86, 1.08)
+		rock_colors.append(Color(shade * 0.98, shade, shade * 1.02))
 
 	var prop_mat := StandardMaterial3D.new()
 	prop_mat.vertex_color_use_as_albedo = true
@@ -334,46 +323,51 @@ func _build_props() -> void:
 
 func _build_landmarks() -> void:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 909136
+	rng.seed = 909137
 
 	var placed: Array[Vector2] = []
 	var transforms: Array[Transform3D] = []
 	var colors: Array[Color] = []
 
-	# Guarantee 4 iconic distant compass landmarks around the cardinal/vista ridges.
-	var anchor_coords: Array[Vector2] = [
-		Vector2(-18.0, -54.0),
-		Vector2(46.0, -64.0),
-		Vector2(-62.0, 24.0),
-		Vector2(54.0, 28.0),
+	# Guaranteed vista ruins framed across the lower terrace & flanking plateau rims from spawn.
+	var anchor_seeds: Array[Vector2] = [
+		Vector2(-10.0, -46.0),
+		Vector2(14.0, -50.0),
+		Vector2(-48.0, -28.0),
+		Vector2(50.0, -34.0),
 	]
-	for p: Vector2 in anchor_coords:
+	for seed_p: Vector2 in anchor_seeds:
+		var p: Vector2 = _find_flat_anchor(seed_p)
+		if not _is_flat_enough(p.x, p.y, FLAT_PROP_NORMAL_Y):
+			continue
 		placed.append(p)
 		var h: float = TerrainMath.get_height(p.x, p.y)
-		var yaw: float = atan2(-p.x, -p.y)
-		var s: float = rng.randf_range(1.15, 1.48)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(1.05, 1.28), s))
-		transforms.append(Transform3D(basis, Vector3(p.x, h - 0.55, p.y)))
-		colors.append(Color(rng.randf_range(0.92, 1.04), rng.randf_range(0.90, 1.02), rng.randf_range(0.86, 0.98)))
+		var yaw: float = atan2(-p.x, -p.y) + rng.randf_range(-0.35, 0.35)
+		var s: float = rng.randf_range(1.05, 1.32)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.95, 1.18), s))
+		transforms.append(Transform3D(basis, Vector3(p.x, h - 1.0, p.y)))
+		var shade: float = rng.randf_range(0.92, 1.06)
+		colors.append(Color(shade, shade, shade))
 
 	var attempts: int = 0
-	while transforms.size() < LANDMARK_COUNT and attempts < 2000:
+	while transforms.size() < LANDMARK_COUNT and attempts < 5000:
 		attempts += 1
 		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = rng.randf_range(26.0, TerrainMath.ARENA_RADIUS - 10.0)
+		var dist: float = rng.randf_range(26.0, TerrainMath.ARENA_RADIUS - 11.0)
 		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
+		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+			continue
 		if _is_too_close(pos2, placed, 20.0):
 			continue
 		placed.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var tilt_x: float = rng.randf_range(-0.06, 0.06)
-		var tilt_z: float = rng.randf_range(-0.06, 0.06)
-		var s: float = rng.randf_range(0.85, 1.52)
-		var basis := Basis.from_euler(Vector3(tilt_x, yaw, tilt_z)).scaled(Vector3(s, s * rng.randf_range(0.88, 1.38), s))
-		transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.45 * s, pos2.y)))
+		var s: float = rng.randf_range(0.88, 1.36)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.24), s))
+		# Base embedded 1.0m into ground so stone blocks never float near cliff rims.
+		transforms.append(Transform3D(basis, Vector3(pos2.x, h - 1.0, pos2.y)))
 		var shade: float = rng.randf_range(0.86, 1.08)
-		colors.append(Color(shade, shade * rng.randf_range(0.95, 1.01), shade * rng.randf_range(0.88, 0.96)))
+		colors.append(Color(shade, shade * rng.randf_range(0.98, 1.02), shade * rng.randf_range(0.96, 1.02)))
 
 	var landmark_mat := StandardMaterial3D.new()
 	landmark_mat.vertex_color_use_as_albedo = true
@@ -383,7 +377,7 @@ func _build_landmarks() -> void:
 	var landmark_mm := MultiMesh.new()
 	landmark_mm.transform_format = MultiMesh.TRANSFORM_3D
 	landmark_mm.use_colors = true
-	landmark_mm.mesh = _build_landmark_arch_mesh()
+	landmark_mm.mesh = _build_mossy_ruin_mesh()
 	landmark_mm.instance_count = transforms.size()
 	for i: int in range(transforms.size()):
 		landmark_mm.set_instance_transform(i, transforms[i])
@@ -397,49 +391,58 @@ func _build_landmarks() -> void:
 	add_child(landmarks_node)
 
 
-func _build_landmark_arch_mesh() -> ArrayMesh:
+func _build_mossy_ruin_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var stone_base := Color(0.50, 0.46, 0.40)
-	var stone_mid := Color(0.64, 0.58, 0.49)
-	var stone_cap := Color(0.74, 0.67, 0.54)
-	var moss_tint := Color(0.36, 0.50, 0.25)
+	var stone_main := Color.html("#4E4F52")
+	var stone_dark := Color.html("#3C3D40")
+	var brick_seam := Color.html("#252628")
+	var moss_cap := Color.html("#386935")
 
-	# Stepped twin stone plinths + weathered monolithic pillars + ancient lintel crossbeam.
-	_add_box_prism(st, Vector3(-2.15, 0.0, 0.0), Vector3(0.95, 0.55, 0.95), stone_base)
-	_add_box_prism(st, Vector3(2.15, 0.0, 0.0), Vector3(0.95, 0.55, 0.95), stone_base)
+	# Dark recessed mortar cores strictly inset inside outer stone bricks so seams pop with zero Z-fighting.
+	_add_box_prism(st, Vector3(-1.45, 0.0, 0.0), Vector3(1.16, 5.42, 1.00), brick_seam)
+	_add_box_prism(st, Vector3(1.62, 0.0, 0.0), Vector3(1.68, 2.52, 0.58), brick_seam)
 
-	_add_cylinder_prism_at(st, Vector3(-2.15, 0.0, 0.0), 0.55, 6.2, 0.62, 0.48, 6, stone_mid)
-	_add_cylinder_prism_at(st, Vector3(2.15, 0.0, 0.0), 0.55, 5.9, 0.62, 0.46, 6, stone_mid)
+	# Short ruined corner tower courses (bottom starts at y=0.0, embedded 1.0m underground).
+	var tower_courses: Array[float] = [0.0, 1.38, 2.76, 4.14]
+	for ci: int in range(tower_courses.size()):
+		var cy: float = tower_courses[ci]
+		var alt: bool = (ci % 2) == 1
+		var c_a: Color = stone_dark if ci < 2 else stone_main
+		var c_b: Color = stone_main if alt else stone_dark
+		if not alt:
+			_add_box_prism(st, Vector3(-2.14, cy, 0.0), Vector3(0.62, 1.24, 1.18), c_a)
+			_add_box_prism(st, Vector3(-0.76, cy, 0.0), Vector3(0.62, 1.24, 1.16), c_b)
+		else:
+			_add_box_prism(st, Vector3(-1.82, cy, 0.0), Vector3(0.94, 1.24, 1.18), c_a)
+			_add_box_prism(st, Vector3(-0.44, cy, 0.0), Vector3(0.30, 1.24, 1.16), c_b)
 
-	# Pillar capitals + carved lintel crossbeam spanning the two pillars.
-	_add_box_prism(st, Vector3(-2.15, 5.85, 0.0), Vector3(0.78, 0.45, 0.78), stone_cap)
-	_add_box_prism(st, Vector3(2.15, 5.55, 0.0), Vector3(0.78, 0.45, 0.78), stone_cap)
-	_add_box_prism(st, Vector3(0.0, 6.18, 0.0), Vector3(3.15, 0.62, 0.68), stone_cap)
-	_add_box_prism(st, Vector3(-0.7, 6.80, 0.0), Vector3(1.15, 0.28, 0.54), moss_tint)
+	# Broken tower crown crenellations + thick mossy cap slabs.
+	_add_box_prism(st, Vector3(-2.12, 5.46, 0.36), Vector3(0.66, 0.92, 0.72), stone_main)
+	_add_box_prism(st, Vector3(-0.88, 5.46, -0.34), Vector3(0.60, 0.66, 0.66), stone_dark)
+	_add_box_prism(st, Vector3(-2.12, 6.38, 0.36), Vector3(0.72, 0.28, 0.78), moss_cap)
+	_add_box_prism(st, Vector3(-0.88, 6.12, -0.34), Vector3(0.66, 0.26, 0.72), moss_cap)
+	_add_box_prism(st, Vector3(-1.45, 5.42, -0.02), Vector3(0.95, 0.22, 0.92), moss_cap)
+
+	# Adjacent chunky broken brick wall stepping down from the tower.
+	_add_box_prism(st, Vector3(0.70, 0.0, 0.0), Vector3(0.84, 1.16, 0.78), stone_dark)
+	_add_box_prism(st, Vector3(2.48, 0.0, 0.0), Vector3(0.80, 1.16, 0.78), stone_main)
+	_add_box_prism(st, Vector3(1.10, 1.30, 0.0), Vector3(1.06, 1.16, 0.76), stone_main)
+	_add_box_prism(st, Vector3(2.85, 1.30, 0.0), Vector3(0.56, 1.16, 0.74), stone_dark)
+	_add_box_prism(st, Vector3(0.75, 2.60, 0.0), Vector3(0.84, 0.96, 0.74), stone_main)
+	_add_box_prism(st, Vector3(2.12, 2.60, 0.0), Vector3(0.46, 0.62, 0.72), stone_dark)
+
+	# Mossy cap slabs draped across the broken stepped wall.
+	_add_box_prism(st, Vector3(0.75, 3.56, 0.0), Vector3(0.92, 0.28, 0.80), moss_cap)
+	_add_box_prism(st, Vector3(2.12, 3.22, 0.0), Vector3(0.54, 0.24, 0.78), moss_cap)
+	_add_box_prism(st, Vector3(2.90, 2.46, 0.0), Vector3(0.54, 0.24, 0.74), moss_cap)
+
+	# Fallen stone rubble chunk resting firmly near the base.
+	_add_box_prism(st, Vector3(3.85, 0.0, 0.62), Vector3(0.64, 1.18, 0.56), stone_dark)
+	_add_box_prism(st, Vector3(3.85, 1.18, 0.62), Vector3(0.58, 0.22, 0.52), moss_cap)
 
 	return st.commit()
-
-
-func _add_cylinder_prism_at(
-	st: SurfaceTool,
-	origin: Vector3,
-	y_bottom: float,
-	y_top: float,
-	r_bottom: float,
-	r_top: float,
-	sides: int,
-	color: Color
-) -> void:
-	for i: int in range(sides):
-		var a0: float = TAU * float(i) / float(sides)
-		var a1: float = TAU * float(i + 1) / float(sides)
-		var b0: Vector3 = origin + Vector3(cos(a0) * r_bottom, y_bottom, sin(a0) * r_bottom)
-		var b1: Vector3 = origin + Vector3(cos(a1) * r_bottom, y_bottom, sin(a1) * r_bottom)
-		var t0: Vector3 = origin + Vector3(cos(a0) * r_top, y_top, sin(a0) * r_top)
-		var t1: Vector3 = origin + Vector3(cos(a1) * r_top, y_top, sin(a1) * r_top)
-		_add_flat_quad(st, t0, b0, b1, t1, color, false)
 
 
 func _add_box_prism(st: SurfaceTool, base_center: Vector3, half_ext_h: Vector3, color: Color) -> void:
@@ -455,43 +458,51 @@ func _add_box_prism(st: SurfaceTool, base_center: Vector3, half_ext_h: Vector3, 
 	var t11: Vector3 = base_center + Vector3(hx, h, hz)
 	var t01: Vector3 = base_center + Vector3(-hx, h, hz)
 
-	_add_flat_quad(st, t01, b01, b11, t11, color, false) # +Z
-	_add_flat_quad(st, t10, b10, b00, t00, color, false) # -Z
-	_add_flat_quad(st, t11, b11, b10, t10, color.darkened(0.06), false) # +X
-	_add_flat_quad(st, t00, b00, b01, t01, color.darkened(0.06), false) # -X
-	_add_flat_quad(st, t00, t01, t11, t10, color.lightened(0.08), false) # +Y
+	# Outward CW winding matching Godot's _add_flat_tri normal = (c - a).cross(b - a).
+	_add_flat_quad(st, t01, t11, b11, b01, color, false) # +Z
+	_add_flat_quad(st, t10, t00, b00, b10, color, false) # -Z
+	_add_flat_quad(st, t11, t10, b10, b11, color.darkened(0.08), false) # +X
+	_add_flat_quad(st, t00, t01, b01, b00, color.darkened(0.08), false) # -X
+	_add_flat_quad(st, t00, t10, t11, t01, color.lightened(0.10), false) # +Y
 
 
 func _build_grass_tufts() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 808135
 
-	var grass_mm := MultiMesh.new()
-	grass_mm.transform_format = MultiMesh.TRANSFORM_3D
-	grass_mm.use_colors = true
-	grass_mm.mesh = _build_grass_tuft_mesh()
-	grass_mm.instance_count = GRASS_TUFT_COUNT
-
-	for i: int in range(GRASS_TUFT_COUNT):
+	var transforms: Array[Transform3D] = []
+	var colors: Array[Color] = []
+	var attempts: int = 0
+	while transforms.size() < GRASS_TUFT_COUNT and attempts < 6000:
+		attempts += 1
 		var angle: float = rng.randf_range(0.0, TAU)
 		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.0)
 		var px: float = cos(angle) * dist
 		var pz: float = sin(angle) * dist
+		if not _is_flat_enough(px, pz, FLAT_PROP_NORMAL_Y):
+			continue
 		var h: float = TerrainMath.get_height(px, pz)
-		var s: float = rng.randf_range(0.75, 1.45)
+		var s: float = rng.randf_range(0.72, 1.38)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.35), s))
-		grass_mm.set_instance_transform(i, Transform3D(basis, Vector3(px, h - 0.05, pz)))
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.82, 1.28), s))
+		transforms.append(Transform3D(basis, Vector3(px, h - 0.06, pz)))
 
-		# Blend grass tuft tint warmer across taller highland ridges.
-		var h_t: float = clampf((h + 6.0) / 24.0, 0.0, 1.0)
-		var base_col := Color(0.28, 0.56, 0.19).lerp(Color(0.72, 0.66, 0.25), h_t)
-		var shade: float = rng.randf_range(0.90, 1.12)
-		grass_mm.set_instance_color(i, Color(
+		var base_col := Color.html("#214223").lerp(Color.html("#345E2F"), rng.randf())
+		var shade: float = rng.randf_range(0.86, 1.10)
+		colors.append(Color(
 			clampf(base_col.r * shade, 0.0, 1.0),
 			clampf(base_col.g * shade, 0.0, 1.0),
 			clampf(base_col.b * shade, 0.0, 1.0)
 		))
+
+	var grass_mm := MultiMesh.new()
+	grass_mm.transform_format = MultiMesh.TRANSFORM_3D
+	grass_mm.use_colors = true
+	grass_mm.mesh = _build_grass_tuft_mesh()
+	grass_mm.instance_count = transforms.size()
+	for i: int in range(transforms.size()):
+		grass_mm.set_instance_transform(i, transforms[i])
+		grass_mm.set_instance_color(i, colors[i])
 
 	var grass_mat := StandardMaterial3D.new()
 	grass_mat.vertex_color_use_as_albedo = true
@@ -512,7 +523,7 @@ func _build_grass_tuft_mesh() -> ArrayMesh:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	# Three small splayed triangular grass blades per tuft (9 verts total).
-	var col_base := Color(0.75, 0.75, 0.75)
+	var col_base := Color(0.68, 0.68, 0.68)
 	var col_tip := Color(1.0, 1.0, 1.0)
 	for b: int in range(3):
 		var a: float = (float(b) / 3.0) * TAU + 0.25
@@ -555,12 +566,12 @@ func _build_pine_tree_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# Trunk (6-sided cylinder).
-	_add_cylinder_prism(st, 0.0, 1.55, 0.34, 0.28, 6, Color(0.44, 0.27, 0.15))
-	# Three tiered warm sunlit pine cones.
-	_add_cone(st, 1.25, 3.65, 1.85, 6, Color(0.16, 0.38, 0.17))
-	_add_cone(st, 2.55, 4.95, 1.48, 6, Color(0.21, 0.45, 0.19))
-	_add_cone(st, 3.85, 6.20, 1.05, 6, Color(0.29, 0.54, 0.22))
+	# Trunk (6-sided cylinder) with deeper forest bark.
+	_add_cylinder_prism(st, 0.0, 1.65, 0.34, 0.28, 6, Color.html("#3B2618"))
+	# Three tiered deep forest-green pine cones.
+	_add_cone(st, 1.30, 3.70, 1.85, 6, Color.html("#143318"))
+	_add_cone(st, 2.60, 5.00, 1.48, 6, Color.html("#1A401D"))
+	_add_cone(st, 3.90, 6.25, 1.05, 6, Color.html("#234E23"))
 
 	return st.commit()
 
@@ -582,9 +593,9 @@ func _build_rock_mesh() -> ArrayMesh:
 		base_pts.append(Vector3(cos(a) * r_base, 0.0, sin(a) * r_base))
 		top_pts.append(Vector3(cos(a + 0.14) * r_mid, h_mid, sin(a + 0.14) * r_mid))
 
-	var base_col := Color(0.46, 0.40, 0.34)
-	var mid_col := Color(0.58, 0.50, 0.41)
-	var top_col := Color(0.68, 0.60, 0.48)
+	var base_col := Color.html("#3C3F44")
+	var mid_col := Color.html("#555960")
+	var top_col := Color.html("#61656B").lerp(Color.html("#385E33"), 0.28)
 
 	for i: int in range(sides):
 		var ni: int = (i + 1) % sides

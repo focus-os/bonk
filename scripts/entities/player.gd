@@ -34,16 +34,18 @@ const GROUND_SNAP_TOLERANCE: float = 0.35
 const PLAYER_RADIUS: float = 1.15
 
 const CAM_DEFAULT_YAW: float = 0.0
-const CAM_DEFAULT_PITCH_DEG: float = 16.0
-const CAM_MIN_PITCH_DEG: float = -32.0
+const CAM_DEFAULT_PITCH_DEG: float = 26.0
+const CAM_MIN_PITCH_DEG: float = -14.0
 const CAM_MAX_PITCH_DEG: float = 42.0
-const CAM_DISTANCE: float = 8.8
+const CAM_DISTANCE: float = 10.0
 const CAM_MIN_DISTANCE: float = 3.2
 const CAM_PIVOT_HEIGHT: float = 1.85
 const CAM_TERRAIN_CLEARANCE: float = 1.0
 const CAM_DIST_RECOVER_SPEED: float = 10.0
-const CAM_FOV: float = 68.0
+const CAM_FOV: float = 70.0
 const CAM_FAR: float = 320.0
+const AUTO_TURN_COOLDOWN: float = 0.45
+const AUTO_TURN_RATE: float = 1.0
 
 const BASE_MAX_HP: float = 100.0
 const INVULN_DURATION: float = 0.45
@@ -63,6 +65,7 @@ var pickup_radius: float = UpgradeConfig.BASE_PICKUP_RADIUS
 var cam_yaw: float = CAM_DEFAULT_YAW
 var cam_pitch: float = deg_to_rad(CAM_DEFAULT_PITCH_DEG)
 var cam_distance: float = CAM_DISTANCE
+var manual_look_cooldown: float = 0.0
 
 var _move_input: Vector2 = Vector2.ZERO
 var _velocity: Vector3 = Vector3.ZERO
@@ -140,6 +143,8 @@ func set_slide_held(held: bool) -> void:
 
 
 func add_look_delta(delta_yaw: float, delta_pitch: float) -> void:
+	if absf(delta_yaw) > 0.00001 or absf(delta_pitch) > 0.00001:
+		manual_look_cooldown = AUTO_TURN_COOLDOWN
 	cam_yaw = wrapf(cam_yaw + delta_yaw, -PI, PI)
 	cam_pitch = clampf(
 		cam_pitch + delta_pitch,
@@ -245,6 +250,7 @@ func reset_camera() -> void:
 	cam_pitch = deg_to_rad(CAM_DEFAULT_PITCH_DEG)
 	cam_distance = CAM_DISTANCE
 	_cam_current_dist = CAM_DISTANCE
+	manual_look_cooldown = 0.0
 	if _camera == null:
 		return
 	_apply_camera_transform(0.0)
@@ -376,7 +382,14 @@ func _physics_process(delta: float) -> void:
 	else:
 		_coyote_timer = maxf(_coyote_timer - dt, 0.0)
 
+	if manual_look_cooldown > 0.0:
+		manual_look_cooldown = maxf(manual_look_cooldown - dt, 0.0)
+
 	var input_len: float = _move_input.length()
+	# Gentle smart auto-turn follows left-thumb steering when not actively swiping to free-look.
+	if manual_look_cooldown <= 0.0 and absf(_move_input.x) > 0.25 and input_len > 0.35:
+		cam_yaw = wrapf(cam_yaw - AUTO_TURN_RATE * _move_input.x * dt, -PI, PI)
+
 	var move_dir: Vector3 = _get_camera_relative_move()
 	if input_len > 0.001:
 		move_dir = move_dir / input_len
@@ -591,9 +604,9 @@ func _apply_camera_transform(dt: float) -> void:
 	var sin_p: float = sin(cam_pitch)
 	var back_dir := Vector3(sin(cam_yaw) * cos_p, sin_p, cos(cam_yaw) * cos_p)
 
-	# Check terrain clearance along the orbit arm so camera never clips into hills.
+	# Check terrain clearance along the orbit arm so sheer cliff walls never block the view.
 	var safe_dist: float = cam_distance
-	for frac: float in [0.40, 0.65, 0.85, 1.0]:
+	for frac: float in [0.25, 0.42, 0.58, 0.74, 0.88, 1.0]:
 		var probe_d: float = cam_distance * frac
 		var probe: Vector3 = pivot + back_dir * probe_d
 		var min_y: float = TerrainMath.get_height(probe.x, probe.z) + CAM_TERRAIN_CLEARANCE

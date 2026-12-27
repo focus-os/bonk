@@ -2,63 +2,111 @@ class_name TerrainMath
 extends RefCounted
 
 const ARENA_RADIUS: float = 125.0
+const STEP_HEIGHT: float = 6.2
 const _NORMAL_EPS: float = 0.25
 
+# Four broad natural ramp angles (radians measured from -Z toward +X) radiating from the central plateau.
+const _RAMP_ANGLES_DEG: Array[float] = [42.0, 138.0, -138.0, -42.0]
 
-static func _mesa_profile(v: float) -> float:
-	return smoothstep(0.18, 0.72, v) * 0.72 + smoothstep(0.72, 0.94, v) * 0.28
+
+static func _ramp_corridor_weight(x: float, z: float) -> float:
+	var r: float = sqrt(x * x + z * z)
+	if r < 8.0:
+		return 0.0
+	var ang: float = atan2(x, -z)
+	var best: float = 0.0
+	for deg: float in _RAMP_ANGLES_DEG:
+		var c: float = deg_to_rad(deg)
+		var diff: float = absf(wrapf(ang - c, -PI, PI))
+		if diff >= PI * 0.5:
+			continue
+		var perp: float = r * sin(diff)
+		var half_w: float = lerpf(13.0, 18.0, smoothstep(18.0, 96.0, r))
+		var w: float = 1.0 - smoothstep(half_w * 0.48, half_w, perp)
+		w *= smoothstep(10.0, 18.0, r)
+		w *= 1.0 - smoothstep(ARENA_RADIUS - 22.0, ARENA_RADIUS - 6.0, r)
+		if w > best:
+			best = w
+	return best
+
+
+static func _raw_elevation(x: float, z: float) -> float:
+	var r: float = sqrt(x * x + z * z)
+
+	var macro: float = (
+		sin(x * 0.032 + 0.35) * cos(z * 0.030 - 0.15) * 5.8
+		+ cos(x * 0.022 - z * 0.026 + 0.55) * 4.4
+		+ sin(x * 0.050 + z * 0.042 - 0.80) * 2.2
+	)
+
+	# Lower terrace basin straight ahead along -Z for an immediate cliff overlook from spawn.
+	var vx_f: float = (x + 2.0) / 36.0
+	var vz_f: float = (z + 46.0) / 29.0
+	var vista_basin: float = -exp(-(vx_f * vx_f + vz_f * vz_f)) * 9.5
+
+	# Secondary lower flank basin for dramatic multi-tier verticality.
+	var vx_e: float = (x - 52.0) / 34.0
+	var vz_e: float = (z - 28.0) / 30.0
+	var valley_east: float = -exp(-(vx_e * vx_e + vz_e * vz_e)) * 7.8
+
+	# Tall outer plateau mesas framing the arena skyline.
+	var mx1: float = (x + 56.0) / 34.0
+	var mz1: float = (z + 64.0) / 30.0
+	var m_nw: float = exp(-(mx1 * mx1 + mz1 * mz1)) * 9.2
+
+	var mx2: float = (x - 58.0) / 34.0
+	var mz2: float = (z + 58.0) / 30.0
+	var m_ne: float = exp(-(mx2 * mx2 + mz2 * mz2)) * 8.8
+
+	var mx3: float = (x + 58.0) / 34.0
+	var mz3: float = (z - 52.0) / 32.0
+	var m_sw: float = exp(-(mx3 * mx3 + mz3 * mz3)) * 8.2
+
+	var mx4: float = (x - 4.0) / 38.0
+	var mz4: float = (z - 68.0) / 28.0
+	var m_s: float = exp(-(mx4 * mx4 + mz4 * mz4)) * 7.6
+
+	var base: float = 7.8 + macro + vista_basin + valley_east + m_nw + m_ne + m_sw + m_s
+
+	# Mid-high spawn plateau (flat tier 2 top ~12.4m) with a crisp drop-off straight ahead along -Z.
+	var spawn_h: float = STEP_HEIGHT * 2.22
+	var spawn_blend: float = 1.0 - smoothstep(16.5, 31.0, r)
+	var vista_blend: float = 1.0 - smoothstep(17.5, 25.0, r)
+	var ang: float = atan2(x, -z)
+	var cos_fwd: float = maxf(cos(ang), 0.0)
+	var fwd_lip: float = cos_fwd * cos_fwd
+	var h: float = lerpf(base, spawn_h, lerpf(spawn_blend, vista_blend, fwd_lip))
+
+	# Raised highland rim approaching ARENA_RADIUS.
+	var rim_t: float = smoothstep(ARENA_RADIUS - 26.0, ARENA_RADIUS + 4.0, r)
+	h += rim_t * 6.0
+	return h
 
 
 static func get_height(x: float, z: float) -> float:
 	var r: float = sqrt(x * x + z * z)
+	var raw_h: float = _raw_elevation(x, z)
 
-	# Broad mountain ridges and deep sweeping valleys.
-	var ridges: float = (
-		sin(x * 0.027 + 0.35) * cos(z * 0.025 - 0.25) * 6.8
-		+ sin(x * 0.045 - z * 0.037 + 1.10) * 3.6
-		+ cos(x * 0.020 + z * 0.042 - 0.60) * 2.8
+	# Sharp-shouldered terrace shaper for flat combat plateaus separated by sheer cliff walls.
+	var t: float = raw_h / STEP_HEIGHT
+	var tier: float = floor(t)
+	var frac: float = t - tier
+	var terraced_h: float = (tier + smoothstep(0.74, 0.96, frac)) * STEP_HEIGHT
+
+	# Blend terraced height smoothly back to raw_h inside the 4 wide ramp corridors.
+	var ramp_w: float = _ramp_corridor_weight(x, z)
+	var h: float = lerpf(terraced_h, raw_h, ramp_w)
+
+	# Subtle low-amplitude ground undulation (±0.35m) so plateaus feel natural while staying crisp for kiting.
+	var undulation: float = (
+		sin(x * 0.095 + 0.4) * cos(z * 0.091 - 0.3) * 0.22
+		+ sin(x * 0.043 - z * 0.052 + 1.1) * 0.13
 	)
+	h += undulation
 
-	# Long sweeping downhill ski/slide valleys (primary vista opens straight along -Z).
-	var dx_fwd: float = x + 4.0
-	var dz_fwd: float = z + 48.0
-	var v_fwd: float = exp(-(dx_fwd * dx_fwd + dz_fwd * dz_fwd) / (2.0 * 32.0 * 32.0))
-
-	var dx_east: float = x - 54.0
-	var dz_east: float = z - 22.0
-	var v_east: float = exp(-(dx_east * dx_east + dz_east * dz_east) / (2.0 * 30.0 * 30.0))
-	var valleys: float = -(v_fwd * 6.5 + v_east * 5.2)
-
-	# Flat-topped stepped highland mesas framing the horizon around the arena.
-	var m1: float = exp(-((x + 62.0) * (x + 62.0) + (z - 24.0) * (z - 24.0)) / (2.0 * 29.0 * 29.0))
-	var m2: float = exp(-((x - 46.0) * (x - 46.0) + (z + 64.0) * (z + 64.0)) / (2.0 * 31.0 * 31.0))
-	var m3: float = exp(-((x + 48.0) * (x + 48.0) + (z + 72.0) * (z + 72.0)) / (2.0 * 27.0 * 27.0))
-	var m4: float = exp(-((x - 10.0) * (x - 10.0) + (z - 70.0) * (z - 70.0)) / (2.0 * 31.0 * 31.0))
-	var mesas: float = (
-		_mesa_profile(m1) * 12.5
-		+ _mesa_profile(m2) * 12.5
-		+ _mesa_profile(m3) * 11.5
-		+ _mesa_profile(m4) * 11.5
-	)
-
-	# Gentle secondary roll detail so slopes stay organic and fun to carve.
-	var detail: float = sin(x * 0.082 + 0.4) * cos(z * 0.078 - 0.5) * 0.75
-
-	var raw_h: float = ridges + valleys + mesas + detail + 1.5
-
-	# Clear, scenic central spawn hilltop plateau (~+7.2m) overlooking valleys and ridges.
-	var spawn_blend: float = 1.0 - smoothstep(10.5, 36.0, r)
-	var spawn_height: float = 7.2
-	var h: float = lerpf(raw_h, spawn_height, spawn_blend)
-
-	# Raised highland bowl rim approaching ARENA_RADIUS.
-	var rim_t: float = smoothstep(ARENA_RADIUS - 24.0, ARENA_RADIUS + 4.0, r)
-	var rim: float = rim_t * rim_t * 9.5
-
-	# Continuation slope beyond the playable boundary so ridges frame the sky.
-	var outer_rise: float = maxf(r - ARENA_RADIUS, 0.0) * 0.28
-
-	return h + rim + outer_rise
+	# Continuation rise beyond the playable ring so cliffs frame the foggy horizon.
+	var outer_rise: float = maxf(r - ARENA_RADIUS, 0.0) * 0.24
+	return h + outer_rise
 
 
 static func get_normal(x: float, z: float) -> Vector3:

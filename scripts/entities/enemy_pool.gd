@@ -80,6 +80,8 @@ func _build_multimeshes() -> void:
 	var skel_mesh: ArrayMesh = load(SKELETON_MESH_PATH)
 	if skel_mesh == null:
 		push_error("Failed to load baked skeleton mesh: " + SKELETON_MESH_PATH)
+	else:
+		skel_mesh = _recolor_skeleton_mesh(skel_mesh)
 
 	var shader: Shader = load(SKELETON_SHADER_PATH)
 	_enemy_mat = ShaderMaterial.new()
@@ -88,12 +90,17 @@ func _build_multimeshes() -> void:
 	_enemy_mat.set_shader_parameter("shoulder_x", SKELETON_SHOULDER_X)
 	_enemy_mat.set_shader_parameter("arm_top_y", SKELETON_ARM_TOP_Y)
 
+	# Godot gl_compatibility bug #125906 workaround:
+	# use_custom_data=true with use_colors=false forces vertex COLOR.rgb to black (0,0,0) on GLES3.
+	# Both flags must be enabled BEFORE assigning instance_count, and every slot initialized to WHITE.
 	_enemy_mm = MultiMesh.new()
 	_enemy_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_enemy_mm.use_colors = false
+	_enemy_mm.use_colors = true
 	_enemy_mm.use_custom_data = true
 	_enemy_mm.mesh = skel_mesh
 	_enemy_mm.instance_count = CombatConfig.MAX_ENEMIES
+	for i: int in range(CombatConfig.MAX_ENEMIES):
+		_enemy_mm.set_instance_color(i, Color.WHITE)
 	_enemy_mm.visible_instance_count = 0
 
 	_enemy_mmi = MultiMeshInstance3D.new()
@@ -133,10 +140,88 @@ func _build_multimeshes() -> void:
 	add_child(_shadow_mmi)
 
 
+func _recolor_skeleton_mesh(src_mesh: ArrayMesh) -> ArrayMesh:
+	if src_mesh == null or src_mesh.get_surface_count() == 0:
+		return src_mesh
+	var arrays: Array = src_mesh.surface_get_arrays(0)
+	if arrays.is_empty():
+		return src_mesh
+	var verts_v = arrays[Mesh.ARRAY_VERTEX]
+	var cols_v = arrays[Mesh.ARRAY_COLOR]
+	if verts_v == null or cols_v == null:
+		return src_mesh
+
+	var verts: PackedVector3Array = verts_v
+	var cols: PackedColorArray = cols_v
+	var out_cols := PackedColorArray()
+	out_cols.resize(cols.size())
+
+	var bone_ivory := Color.html("#F2EBD9")
+	var charcoal := Color.html("#1F1A17")
+	var weathered_iron := Color.html("#7A8591")
+	var leather := Color.html("#5C4332")
+
+	for i: int in range(cols.size()):
+		var c: Color = cols[i]
+		var v: Vector3 = verts[i]
+		var lum: float = c.r * 0.299 + c.g * 0.587 + c.b * 0.114
+		var out_c: Color
+
+		# Recessed eye sockets & deepest crevices.
+		if lum < 0.18:
+			out_c = charcoal
+		# Leather belt and sword hilt.
+		elif c.r > c.b + 0.10 and c.r < 0.55:
+			var leather_shade: float = clampf(0.88 + (lum - 0.25) * 0.65, 0.85, 1.08)
+			out_c = Color(
+				clampf(leather.r * leather_shade, 0.0, 1.0),
+				clampf(leather.g * leather_shade, 0.0, 1.0),
+				clampf(leather.b * leather_shade, 0.0, 1.0),
+				1.0
+			)
+		# Cool slate armor, pauldrons, joints, and boots.
+		elif c.b > c.r + 0.02 and lum < 0.55:
+			if v.y < 0.34 or lum < 0.26:
+				out_c = charcoal.lerp(weathered_iron, 0.38)
+			else:
+				var iron_shade: float = clampf(0.84 + (lum - 0.26) * 0.90, 0.82, 1.08)
+				out_c = Color(
+					clampf(weathered_iron.r * iron_shade, 0.0, 1.0),
+					clampf(weathered_iron.g * iron_shade, 0.0, 1.0),
+					clampf(weathered_iron.b * iron_shade, 0.0, 1.0),
+					1.0
+				)
+		# Weathered iron sword blade.
+		elif c.b > c.r + 0.04 and lum >= 0.55:
+			var blade_t: float = clampf((lum - 0.55) / 0.32, 0.0, 1.0)
+			out_c = weathered_iron.lerp(bone_ivory, lerpf(0.18, 0.38, blade_t))
+		# Skull, ribcage, and limbs -> high-contrast warm bone-ivory with facet shading kept crisp.
+		else:
+			var bone_t: float = clampf((lum - 0.52) / 0.38, 0.0, 1.0)
+			var shade: float = lerpf(0.82, 1.0, bone_t)
+			out_c = Color(
+				clampf(bone_ivory.r * shade, 0.0, 1.0),
+				clampf(bone_ivory.g * shade, 0.0, 1.0),
+				clampf(bone_ivory.b * shade, 0.0, 1.0),
+				1.0
+			)
+		out_c.a = 1.0
+		out_cols[i] = out_c
+
+	arrays[Mesh.ARRAY_COLOR] = out_cols
+	var rebuilt := ArrayMesh.new()
+	rebuilt.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return rebuilt
+
+
 func get_skeleton_mesh() -> ArrayMesh:
 	if _enemy_mm != null and _enemy_mm.mesh is ArrayMesh:
 		return _enemy_mm.mesh as ArrayMesh
 	return load(SKELETON_MESH_PATH) as ArrayMesh
+
+
+func get_skeleton_material() -> ShaderMaterial:
+	return _enemy_mat
 
 
 func prepare_warmup(front_pos: Vector3) -> void:
@@ -144,6 +229,7 @@ func prepare_warmup(front_pos: Vector3) -> void:
 		return
 	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
 	_enemy_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+	_enemy_mm.set_instance_color(0, Color.WHITE)
 	_enemy_mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
 	_enemy_mm.visible_instance_count = maxi(active_count, 1)
 	_shadow_mm.set_instance_transform(0, Transform3D(tiny, front_pos))

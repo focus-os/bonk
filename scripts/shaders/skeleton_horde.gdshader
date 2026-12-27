@@ -33,8 +33,10 @@ void vertex() {
 }
 
 void fragment() {
+	float ndv = 1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0);
+	float rim = (ndv * ndv * ndv) * 0.20;
 	ALBEDO = mix(v_color, vec3(1.0), v_flash);
-	ROUGHNESS = 0.96;
+	EMISSION = v_color * rim + vec3(0.9) * v_flash;
+	ROUGHNESS = 0.92;
 	METALLIC = 0.0;
-	EMISSION = vec3(0.75) * v_flash;
 }

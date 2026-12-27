@@ -16,14 +16,14 @@ const STICK_RADIUS: float = 68.0
 const STICK_NUB_RADIUS: float = 28.0
 const STICK_DEADZONE: float = 0.12
 
-const JUMP_RADIUS: float = 56.0
-const JUMP_HIT_PADDING: float = 18.0
-const JUMP_MARGIN_RIGHT: float = 44.0
-const JUMP_MARGIN_BOTTOM: float = 44.0
+const JUMP_RADIUS: float = 52.0
+const JUMP_HIT_PADDING: float = 12.0
+const JUMP_MARGIN_RIGHT: float = 32.0
+const JUMP_MARGIN_BOTTOM: float = 30.0
 
-const SLIDE_RADIUS: float = 48.0
-const SLIDE_HIT_PADDING: float = 16.0
-const SLIDE_OFFSET_FROM_JUMP := Vector2(-128.0, 8.0)
+const SLIDE_RADIUS: float = 43.0
+const SLIDE_HIT_PADDING: float = 10.0
+const SLIDE_OFFSET_FROM_JUMP := Vector2(-114.0, -48.0)
 
 const LOOK_YAW_SENS: float = 0.0062
 const LOOK_PITCH_SENS: float = 0.0046
@@ -1041,18 +1041,18 @@ func _draw_overlay(canvas: Control) -> void:
 
 	var font: Font = ThemeDB.fallback_font
 
-	# Bottom-right Slide button (~96px diameter, nestled beside Jump).
+	# Bottom-right Slide button (~86px diameter, tucked in an arc upper-left of Jump).
 	var slide_center: Vector2 = _get_slide_center(vp_size)
 	var slide_pressed: bool = _slide_finger_id != -1 or _slide_key_held
 	var slide_draw_r: float = SLIDE_RADIUS * (0.93 if slide_pressed else 1.0)
-	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.74) if slide_pressed else Color(0.06, 0.09, 0.14, 0.46)
-	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.94) if slide_pressed else Color(0.68, 0.90, 1.0, 0.56)
+	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.68) if slide_pressed else Color(0.05, 0.08, 0.12, 0.36)
+	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.92) if slide_pressed else Color(0.72, 0.92, 1.0, 0.56)
 
 	canvas.draw_circle(slide_center, slide_draw_r, slide_fill)
-	canvas.draw_arc(slide_center, slide_draw_r, 0.0, TAU, 44, slide_ring, 3.2, true)
+	canvas.draw_arc(slide_center, slide_draw_r, 0.0, TAU, 44, slide_ring, 2.6, true)
 	if font != null:
 		var s_text: String = "SLIDE"
-		var s_size: int = 19
+		var s_size: int = 16
 		var s_dim: Vector2 = font.get_string_size(s_text, HORIZONTAL_ALIGNMENT_CENTER, -1.0, s_size)
 		canvas.draw_string(
 			font,
@@ -1061,22 +1061,22 @@ func _draw_overlay(canvas: Control) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1.0,
 			s_size,
-			Color(1.0, 1.0, 1.0, 0.94)
+			Color(1.0, 1.0, 1.0, 0.92)
 		)
 
-	# Bottom-right Jump button (~112px diameter).
+	# Bottom-right Jump button (~104px diameter, anchored in the corner).
 	var jump_center: Vector2 = _get_jump_center(vp_size)
 	var is_pressed: bool = _jump_finger_id != -1 or _jump_flash_timer > 0.0
 	var draw_radius: float = JUMP_RADIUS * (0.93 if is_pressed else 1.0)
-	var fill_color: Color = Color(0.98, 0.56, 0.24, 0.72) if is_pressed else Color(0.06, 0.09, 0.14, 0.46)
-	var ring_color: Color = Color(1.0, 0.94, 0.82, 0.92) if is_pressed else Color(1.0, 1.0, 1.0, 0.58)
+	var fill_color: Color = Color(0.98, 0.56, 0.24, 0.68) if is_pressed else Color(0.05, 0.08, 0.12, 0.38)
+	var ring_color: Color = Color(1.0, 0.94, 0.82, 0.92) if is_pressed else Color(1.0, 1.0, 1.0, 0.60)
 
 	canvas.draw_circle(jump_center, draw_radius, fill_color)
-	canvas.draw_arc(jump_center, draw_radius, 0.0, TAU, 48, ring_color, 3.5, true)
+	canvas.draw_arc(jump_center, draw_radius, 0.0, TAU, 48, ring_color, 3.0, true)
 
 	if font != null:
 		var text: String = "JUMP"
-		var font_size: int = 22
+		var font_size: int = 20
 		var text_size: Vector2 = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1.0, font_size)
 		var text_pos := Vector2(
 			jump_center.x - text_size.x * 0.5,
