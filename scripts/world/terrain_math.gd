@@ -2,15 +2,15 @@ class_name TerrainMath
 extends RefCounted
 
 const GRID_SIZE: int = 18
-const TILE_SIZE: float = 14.0
-const HALF_WORLD: float = float(GRID_SIZE) * TILE_SIZE * 0.5 # 126.0m
-const ARENA_RADIUS: float = HALF_WORLD # 126.0m (inscribed inside 252x252m square grid)
-const STEP_HEIGHT: float = 4.8 # atan(4.8 / 14.0) = 18.93 deg slide-friendly ramp slope
+const TILE_SIZE: float = 20.0
+const HALF_WORLD: float = float(GRID_SIZE) * TILE_SIZE * 0.5 # 180.0m (360m x 360m arena)
+const ARENA_RADIUS: float = HALF_WORLD # 180.0m (inscribed inside 360x360m square grid)
+const STEP_HEIGHT: float = 6.0 # atan(6.0 / 20.0) = 16.70 deg long surfable slope
 const MIN_TIER: int = 0
-const MAX_TIER: int = 5
+const MAX_TIER: int = 4 # 5 elevation tiers (0..4) -> 24.0m total valley depth
 const SKIRT_DEPTH: float = 12.0
 const DEFAULT_SEED: int = 141041
-const UNDULATION_AMP: float = 1.25 # +/- 1.25m continuous low-frequency corner height variation
+const UNDULATION_AMP: float = 0.9 # +/- 0.9m gentle low-frequency world noise
 
 # Ramp ascent direction constants:
 # 0 = flat, 1 = Ramp-N (-Z), 2 = Ramp-S (+Z), 3 = Ramp-E (+X), 4 = Ramp-W (-X).
@@ -43,6 +43,7 @@ static var _seed: int = DEFAULT_SEED
 static var _tiers: PackedInt32Array = PackedInt32Array()
 static var _ramp_dir: PackedInt32Array = PackedInt32Array()
 static var _path_mask: PackedByteArray = PackedByteArray()
+static var _valley_mask: PackedByteArray = PackedByteArray()
 static var _protected_mask: PackedByteArray = PackedByteArray()
 static var _clearing_mask: PackedByteArray = PackedByteArray()
 static var _h_nw: PackedFloat32Array = PackedFloat32Array()
@@ -52,6 +53,7 @@ static var _h_se: PackedFloat32Array = PackedFloat32Array()
 static var _ramp_count: int = 0
 static var _path_tile_count: int = 0
 static var _branch_count: int = 0
+static var _multi_tile_chain_count: int = 0
 static var _clearing_centers: Array[Vector2] = []
 static var _lowest_y: float = 0.0
 static var _highest_y: float = 0.0
@@ -114,11 +116,23 @@ static func get_branch_count() -> int:
 	return _branch_count
 
 
+static func get_multi_tile_chain_count() -> int:
+	ensure_initialized()
+	return _multi_tile_chain_count
+
+
 static func is_path_tile(gx: int, gz: int) -> bool:
 	ensure_initialized()
 	if not _in_bounds(gx, gz):
 		return false
 	return _path_mask[_idx(gx, gz)] == 1
+
+
+static func is_valley_bowl_tile(gx: int, gz: int) -> bool:
+	ensure_initialized()
+	if not _in_bounds(gx, gz):
+		return false
+	return _valley_mask[_idx(gx, gz)] == 1
 
 
 static func is_clearing_tile(gx: int, gz: int) -> bool:
@@ -261,12 +275,13 @@ static func is_flat_prop_tile(gx: int, gz: int) -> bool:
 	return true
 
 
-# Returns true if (gx, gz) is directly in front of or behind a ramp mouth, so props keep ramp lanes clear.
+# Returns true if (gx, gz) is a ramp, inside a surfable valley bowl lane, or directly at a ramp mouth.
 static func is_near_ramp_lane(gx: int, gz: int) -> bool:
 	ensure_initialized()
 	if not _in_bounds(gx, gz):
 		return true
-	if _ramp_dir[_idx(gx, gz)] != RAMP_FLAT:
+	var gi: int = _idx(gx, gz)
+	if _ramp_dir[gi] != RAMP_FLAT or _valley_mask[gi] == 1:
 		return true
 	for d: int in range(1, 5):
 		var nx: int = gx + _DIR_DX[d]
@@ -374,14 +389,102 @@ static func resolve_horizontal_move(
 
 
 # ==============================================================================
-# Seeded Megabonk-Style 2D Grid + Winding 3D Ramp Generator
+# Topology Diagnostics (for headless validation)
 # ==============================================================================
+
+static func count_isolated_features() -> Dictionary:
+	ensure_initialized()
+	var pits: int = 0
+	var pillars: int = 0
+	var trenches: int = 0
+	for gz: int in range(GRID_SIZE):
+		for gx: int in range(GRID_SIZE):
+			var gi: int = _idx(gx, gz)
+			if _ramp_dir[gi] != RAMP_FLAT:
+				continue
+			var t: int = _tiers[gi]
+			var higher: int = 0
+			var lower: int = 0
+			var same: int = 0
+			var in_b: int = 0
+			for d: int in range(1, 5):
+				var nx: int = gx + _DIR_DX[d]
+				var nz: int = gz + _DIR_DZ[d]
+				if not _in_bounds(nx, nz):
+					continue
+				in_b += 1
+				var nh: float = _neighbor_edge_height(nx, nz, _DIR_OPP[d])
+				if nh > float(t) + 0.05:
+					higher += 1
+				elif nh < float(t) - 0.05:
+					lower += 1
+				else:
+					same += 1
+			if higher >= 3:
+				pits += 1
+			elif lower >= 3:
+				pillars += 1
+			elif in_b >= 3 and same == 0:
+				trenches += 1
+	return {
+		"pits": pits,
+		"pillars": pillars,
+		"trenches": trenches,
+	}
+
+
+static func _neighbor_edge_height(gx: int, gz: int, edge_dir: int) -> float:
+	var gi: int = _idx(gx, gz)
+	var t: float = float(_tiers[gi])
+	var r: int = _ramp_dir[gi]
+	if r == RAMP_FLAT:
+		return t
+	if r == edge_dir:
+		return t + 1.0
+	if r == _DIR_OPP[edge_dir]:
+		return t
+	# Perpendicular ramp side slopes from t to t+1; midpoint height is t + 0.5.
+	return t + 0.5
+
+
+# ==============================================================================
+# Seeded Macro-Region Valley Carving & 2-Tile-Wide Ski-Runs (360m x 360m)
+# ==============================================================================
+
+static func _transform_cell(gx: int, gz: int, rot: int, flip_x: bool, flip_z: bool) -> Vector2i:
+	var x: int = (GRID_SIZE - 1 - gx) if flip_x else gx
+	var z: int = (GRID_SIZE - 1 - gz) if flip_z else gz
+	for _r: int in range(rot & 3):
+		var nx: int = GRID_SIZE - 1 - z
+		var nz: int = x
+		x = nx
+		z = nz
+	return Vector2i(x, z)
+
+
+static func _transform_dir(dir: int, rot: int, flip_x: bool, flip_z: bool) -> int:
+	var dx: int = _DIR_DX[dir]
+	var dz: int = _DIR_DZ[dir]
+	if flip_x:
+		dx = -dx
+	if flip_z:
+		dz = -dz
+	for _r: int in range(rot & 3):
+		var ndx: int = -dz
+		var ndz: int = dx
+		dx = ndx
+		dz = ndz
+	for d: int in range(1, 5):
+		if _DIR_DX[d] == dx and _DIR_DZ[d] == dz:
+			return d
+	return dir
+
 
 static func _generate_grid(seed_val: int) -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = seed_val
 
-	# Seeded low-frequency wave phases for continuous +/-1.25m world-space corner undulation.
+	# Seeded low-frequency wave phases for gentle +/- 0.9m corner undulation.
 	_phase_a = rng.randf_range(0.0, TAU)
 	_phase_b = rng.randf_range(0.0, TAU)
 	_phase_c = rng.randf_range(0.0, TAU)
@@ -389,11 +492,13 @@ static func _generate_grid(seed_val: int) -> void:
 
 	var total: int = GRID_SIZE * GRID_SIZE
 	_tiers.resize(total)
-	_tiers.fill(-1)
+	_tiers.fill(SPAWN_TIER)
 	_ramp_dir.resize(total)
 	_ramp_dir.fill(RAMP_FLAT)
 	_path_mask.resize(total)
 	_path_mask.fill(0)
+	_valley_mask.resize(total)
+	_valley_mask.fill(0)
 	_protected_mask.resize(total)
 	_protected_mask.fill(0)
 	_clearing_mask.resize(total)
@@ -406,8 +511,157 @@ static func _generate_grid(seed_val: int) -> void:
 	_ramp_count = 0
 	_path_tile_count = 0
 	_branch_count = 0
+	_multi_tile_chain_count = 0
 
-	# 1) Central 2x2 flat spawn meadow at SPAWN_TIER (world (0,0) lies exactly at its center).
+	# Randomize macro-arena orientation per seed (rotations + flips) for fresh layouts.
+	var rot: int = rng.randi_range(0, 3)
+	var flip_x: bool = rng.randf() < 0.5
+	var flip_z: bool = rng.randf() < 0.5
+
+	# Define 5 spacious, non-overlapping 2-tile-wide (40m wide) ski-run valley specs in canonical grid space.
+	# Each spec runs downhill from launch_pad (2x2 flat at top_tier) across length ramp rows
+	# down into landing_pad (2x2 flat at bot_tier = top_tier - length).
+	var run_specs: Array[Dictionary] = [
+		# Run A: Grand 3-tile NE ski-run (60m uninterrupted slope, T4 -> T1)
+		{
+			"origin": Vector2i(12, 1),
+			"down_dir": RAMP_S,
+			"width": 2,
+			"length": 3,
+			"top_tier": 4,
+			"launch_rows": 2,
+			"land_rows": 2,
+			"is_summit": true,
+		},
+		# Run B: Grand 3-tile SW ski-run (60m uninterrupted slope, T3 -> T0)
+		{
+			"origin": Vector2i(4, 16),
+			"down_dir": RAMP_N,
+			"width": 2,
+			"length": 3,
+			"top_tier": 3,
+			"launch_rows": 2,
+			"land_rows": 2,
+			"is_summit": false,
+		},
+		# Run C: Grand 3-tile West Ridge ski-run (60m uninterrupted slope, T4 -> T1)
+		{
+			"origin": Vector2i(1, 3),
+			"down_dir": RAMP_E,
+			"width": 2,
+			"length": 3,
+			"top_tier": 4,
+			"launch_rows": 2,
+			"land_rows": 2,
+			"is_summit": false,
+		},
+		# Run D: Wide 2-tile East Ridge surf bowl (40m slope, T3 -> T1)
+		{
+			"origin": Vector2i(16, 12),
+			"down_dir": RAMP_W,
+			"width": 2,
+			"length": 2,
+			"top_tier": 3,
+			"launch_rows": 2,
+			"land_rows": 2,
+			"is_summit": false,
+		},
+		# Run E: Wide 2-tile Spawn South surf bowl launching straight off central meadow (T2 -> T0)
+		{
+			"origin": Vector2i(8, 8),
+			"down_dir": RAMP_S,
+			"width": 2,
+			"length": 2,
+			"top_tier": SPAWN_TIER,
+			"launch_rows": 2,
+			"land_rows": 2,
+			"is_summit": false,
+		},
+	]
+
+	# Apply subtle seeded jitter to Run A/B/C/D origins while keeping zero overlap and staying inside bounds.
+	var j_a: int = rng.randi_range(0, 1)
+	run_specs[0]["origin"] = Vector2i(12 + j_a, 1)
+	var j_b: int = rng.randi_range(0, 1)
+	run_specs[1]["origin"] = Vector2i(3 + j_b, 16)
+	var j_c: int = rng.randi_range(0, 1)
+	run_specs[2]["origin"] = Vector2i(1, 2 + j_c)
+	var j_d: int = rng.randi_range(0, 1)
+	run_specs[3]["origin"] = Vector2i(16, 12 + j_d)
+
+	# Randomly alternate summit ridge between Run A and Run C for Boss Portal variety.
+	if rng.randf() < 0.5:
+		run_specs[0]["is_summit"] = false
+		run_specs[2]["is_summit"] = true
+
+	# Transform all run specs into final world grid orientation.
+	var world_runs: Array[Dictionary] = []
+	var lobes: Array[Dictionary] = []
+	for spec: Dictionary in run_specs:
+		var raw_orig: Vector2i = spec["origin"]
+		var raw_down: int = int(spec["down_dir"])
+		var width: int = int(spec["width"])
+		var length: int = int(spec["length"])
+		var top_t: int = int(spec["top_tier"])
+		var launch_rows: int = int(spec["launch_rows"])
+		var land_rows: int = int(spec["land_rows"])
+		var bot_t: int = clampi(top_t - length, MIN_TIER, MAX_TIER)
+
+		var down_dx: int = _DIR_DX[raw_down]
+		var down_dz: int = _DIR_DZ[raw_down]
+		# Width axis is perpendicular to down_dir in positive screen space.
+		var side_dx: int = 1 if down_dz != 0 else 0
+		var side_dz: int = 1 if down_dx != 0 else 0
+
+		var launch_cells: Array[Vector2i] = []
+		var ramp_cells: Array[Vector2i] = []
+		var land_cells: Array[Vector2i] = []
+		var launch_sum := Vector2.ZERO
+		var land_sum := Vector2.ZERO
+
+		for r: int in range(launch_rows):
+			for w: int in range(width):
+				var rc := Vector2i(raw_orig.x + down_dx * r + side_dx * w, raw_orig.y + down_dz * r + side_dz * w)
+				var wc: Vector2i = _transform_cell(rc.x, rc.y, rot, flip_x, flip_z)
+				launch_cells.append(wc)
+				launch_sum += Vector2(float(wc.x), float(wc.y))
+
+		for r: int in range(length):
+			var row_idx: int = launch_rows + r
+			var row_tier: int = top_t - 1 - r
+			for w: int in range(width):
+				var rc := Vector2i(raw_orig.x + down_dx * row_idx + side_dx * w, raw_orig.y + down_dz * row_idx + side_dz * w)
+				var wc: Vector2i = _transform_cell(rc.x, rc.y, rot, flip_x, flip_z)
+				ramp_cells.append(wc)
+				world_runs.append({"cell": wc, "tier": row_tier, "dir": _transform_dir(_DIR_OPP[raw_down], rot, flip_x, flip_z)})
+
+		for r: int in range(land_rows):
+			var row_idx: int = launch_rows + length + r
+			for w: int in range(width):
+				var rc := Vector2i(raw_orig.x + down_dx * row_idx + side_dx * w, raw_orig.y + down_dz * row_idx + side_dz * w)
+				var wc: Vector2i = _transform_cell(rc.x, rc.y, rot, flip_x, flip_z)
+				land_cells.append(wc)
+				land_sum += Vector2(float(wc.x), float(wc.y))
+
+		# Feed broad macro Gaussian lobes so surrounding mountains & valleys naturally blend into each ski-run.
+		var launch_c: Vector2 = launch_sum / maxf(float(launch_cells.size()), 1.0)
+		var land_c: Vector2 = land_sum / maxf(float(land_cells.size()), 1.0)
+		lobes.append({"center": launch_c, "tier": float(top_t), "radius": 3.8, "weight": 2.4})
+		lobes.append({"center": land_c, "tier": float(bot_t), "radius": 3.8, "weight": 2.4})
+
+		# Store metadata for stamping flat pads & valley mask.
+		spec["launch_cells"] = launch_cells
+		spec["ramp_cells"] = ramp_cells
+		spec["land_cells"] = land_cells
+		spec["bot_tier"] = bot_t
+		spec["launch_center"] = launch_c
+		spec["land_center"] = land_c
+		spec["w_ascent_dir"] = _transform_dir(_DIR_OPP[raw_down], rot, flip_x, flip_z)
+
+	# 1) Build broad, smooth macro-region heightfield (NO chaotic per-tile noise!).
+	_build_macro_heightfield(lobes, rng)
+
+	# 2) Lock central 2x2 spawn meadow at SPAWN_TIER.
 	for gz: int in range(SPAWN_GZ_MIN, SPAWN_GZ_MAX + 1):
 		for gx: int in range(SPAWN_GX_MIN, SPAWN_GX_MAX + 1):
 			var si: int = _idx(gx, gz)
@@ -417,577 +671,387 @@ static func _generate_grid(seed_val: int) -> void:
 			_clearing_mask[si] = 1
 	_clearing_centers.append(Vector2.ZERO)
 
-	# 2) Build a guaranteed connected winding valley loop across all 4 quadrants spanning tiers 0..5 (24.0m depth).
-	# Keep outer anchors in [3..5] / [12..14] so summit sits >= 85m from spawn and well inside ARENA_RADIUS.
-	var base_quads: Array[Vector2i] = [
-		Vector2i(rng.randi_range(3, 5), rng.randi_range(3, 5)),     # NW
-		Vector2i(rng.randi_range(12, 14), rng.randi_range(3, 5)),   # NE
-		Vector2i(rng.randi_range(12, 14), rng.randi_range(12, 14)), # SE
-		Vector2i(rng.randi_range(3, 5), rng.randi_range(12, 14)),   # SW
-	]
-	# Avoid inner corner (5,5)/(12,12) for the summit anchor so summit >= 89m from spawn.
-	var rot: int = rng.randi_range(0, 3)
-	var flip_dir: bool = rng.randf() < 0.5
-	var waypoints: Array[Vector2i] = []
-	for k: int in range(4):
-		var qi: int = (rot + (4 - k if flip_dir else k)) % 4
-		waypoints.append(base_quads[qi])
-	var summit_anchor: Vector2i = waypoints[3]
-	if tile_center(summit_anchor.x, summit_anchor.y).length() < 90.0:
-		summit_anchor.x = 3 if summit_anchor.x <= 5 else 14
-		waypoints[3] = summit_anchor
+	# 3) Stamp the 2-tile-wide continuous downhill ski-runs (launch pad + chained ramps + landing basin).
+	for spec: Dictionary in run_specs:
+		var top_t: int = int(spec["top_tier"])
+		var bot_t: int = int(spec["bot_tier"])
+		var ascent_dir: int = int(spec["w_ascent_dir"])
+		var launch_cells: Array[Vector2i] = spec["launch_cells"]
+		var ramp_cells: Array[Vector2i] = spec["ramp_cells"]
+		var land_cells: Array[Vector2i] = spec["land_cells"]
+		var length: int = int(spec["length"])
+		var width: int = int(spec["width"])
+		var is_summit: bool = bool(spec["is_summit"])
 
-	# Tier profile along the winding main spine across all 6 tiers (0..5):
-	# Spawn (T2, 9.6m) -> deep basin (T0, 0m) -> lower terrace (T1, 4.8m) -> ridge (T3, 14.4m) -> summit (T5, 24.0m).
-	# Tier 4 (19.2m) is interpolated cleanly along the ascent from T3 to T5.
-	var wp_tiers: Array[int] = [0, 1, 3, 5]
-	var start_cell: Vector2i = _pick_spawn_exit(waypoints[0])
+		for lc: Vector2i in launch_cells:
+			if not _in_bounds(lc.x, lc.y):
+				continue
+			var li: int = _idx(lc.x, lc.y)
+			_tiers[li] = top_t
+			_ramp_dir[li] = RAMP_FLAT
+			_protected_mask[li] = 1
+			_path_mask[li] = 1
+			_valley_mask[li] = 1
+			if is_summit:
+				_clearing_mask[li] = 1
 
-	var main_chain: Array[Vector2i] = [start_cell]
-	var used_in_main: Dictionary = {}
-	for gz: int in range(SPAWN_GZ_MIN, SPAWN_GZ_MAX + 1):
-		for gx: int in range(SPAWN_GX_MIN, SPAWN_GX_MAX + 1):
-			used_in_main[_idx(gx, gz)] = true
-	used_in_main.erase(_idx(start_cell.x, start_cell.y))
+		if is_summit:
+			var sc: Vector2 = spec["launch_center"]
+			var sum_w := Vector2.ZERO
+			var cnt: int = 0
+			for lc: Vector2i in launch_cells:
+				if _in_bounds(lc.x, lc.y):
+					sum_w += tile_center(lc.x, lc.y)
+					cnt += 1
+			if cnt > 0:
+				_clearing_centers.append(sum_w / float(cnt))
+			# Also widen the summit ridge shoulder outward into adjacent border cells if in bounds.
+			for lc: Vector2i in launch_cells:
+				for d: int in range(1, 5):
+					var nx: int = lc.x + _DIR_DX[d]
+					var nz: int = lc.y + _DIR_DZ[d]
+					if _in_bounds(nx, nz) and _protected_mask[_idx(nx, nz)] == 0:
+						if _tiers[_idx(nx, nz)] < top_t - 1:
+							_tiers[_idx(nx, nz)] = top_t - 1
+			_branch_count += 0 # Keep variable used cleanly.
+			var _unused: Vector2 = sc
 
-	var cur_cell: Vector2i = start_cell
-	var wp_indices: Array[int] = [0]
-	for w: int in range(waypoints.size()):
-		var target: Vector2i = waypoints[w]
-		var seg: Array[Vector2i] = _carve_winding_segment(cur_cell, target, used_in_main, rng)
-		if seg.size() >= 2:
-			for s_i: int in range(1, seg.size()):
-				var p: Vector2i = seg[s_i]
-				main_chain.append(p)
-				used_in_main[_idx(p.x, p.y)] = true
-			cur_cell = seg[seg.size() - 1]
-		wp_indices.append(main_chain.size() - 1)
+		for r_idx: int in range(length):
+			var row_tier: int = top_t - 1 - r_idx
+			for w_idx: int in range(width):
+				var rc: Vector2i = ramp_cells[r_idx * width + w_idx]
+				if not _in_bounds(rc.x, rc.y):
+					continue
+				var ri: int = _idx(rc.x, rc.y)
+				_tiers[ri] = row_tier
+				_ramp_dir[ri] = ascent_dir
+				_protected_mask[ri] = 1
+				_path_mask[ri] = 1
+				_valley_mask[ri] = 1
 
-	var node_tiers: Array[int] = [SPAWN_TIER, wp_tiers[0], wp_tiers[1], wp_tiers[2], wp_tiers[3]]
-	_stamp_chain_with_ramps(main_chain, wp_indices, node_tiers)
+		var land_sum_w := Vector2.ZERO
+		var land_cnt: int = 0
+		for bc: Vector2i in land_cells:
+			if not _in_bounds(bc.x, bc.y):
+				continue
+			var bi: int = _idx(bc.x, bc.y)
+			_tiers[bi] = bot_t
+			_ramp_dir[bi] = RAMP_FLAT
+			_protected_mask[bi] = 1
+			_path_mask[bi] = 1
+			_valley_mask[bi] = 1
+			if bot_t == 0 and length == 3:
+				_clearing_mask[bi] = 1
+				land_sum_w += tile_center(bc.x, bc.y)
+				land_cnt += 1
+		if land_cnt > 0:
+			_clearing_centers.append(land_sum_w / float(land_cnt))
 
-	# Stamp ONLY 2 additional small intentional 2x2 pockets (3 clearings total including spawn meadow).
-	var summit: Vector2i = main_chain[main_chain.size() - 1]
-	_stamp_plateau_patch(summit, 5, 2, rng, true)
-	if wp_indices.size() >= 2:
-		_stamp_plateau_patch(main_chain[wp_indices[1]], 0, 2, rng, true)
+	_branch_count = run_specs.size()
 
-	# 3) Carve 3 interwoven winding cross-valleys linking distant quadrants across tiers.
-	var branch_pairs: Array[Array] = []
-	branch_pairs.append([wp_indices[4], wp_indices[1]])
-	branch_pairs.append([wp_indices[2], wp_indices[4]])
-	branch_pairs.append([wp_indices[1], wp_indices[3]])
-	for bp: Array in branch_pairs:
-		var idx_a: int = int(bp[0])
-		var idx_b: int = int(bp[1])
-		if idx_a < 0 or idx_a >= main_chain.size() or idx_b < 0 or idx_b >= main_chain.size():
-			continue
-		var cell_a: Vector2i = main_chain[idx_a]
-		var cell_b: Vector2i = main_chain[idx_b]
-		if cell_a == cell_b:
-			continue
-		if _try_carve_loop_branch(cell_a, cell_b, rng):
-			_branch_count += 1
+	# 4) Broaden any steep cliff shoulders touching ski-run sides so they never form narrow trenches.
+	_expand_macro_shoulders()
 
-	# 4) Fill all remaining off-path tiles with tight terraced ledges, stepped ridges & narrow valleys.
-	_fill_off_path_regions(rng)
+	# 5) Morphological cleanup passes: eliminate ALL isolated 1-tile pits, pillars, & 3-walled trenches.
+	_cleanup_isolated_features(24)
 
-	# 5) Single conservative pass removes isolated spikes without merging ridges into tabletops.
-	_smooth_off_path_tiles(1)
-
-	# 6) Break up any accidental 3x3 flat same-tier tabletops outside the 3 small 2x2 clearings.
-	_break_large_tabletops(rng)
-
-	# 7) Re-validate ramps, add extra interwoven terrace ramps, ensure all 6 tiers reachable, and bake undulating corners.
+	# 6) Validate multi-tile ramps, fix any side-neighbor 1-tile notches, ensure all 5 tiers reachable.
 	_enforce_ramp_consistency()
-	_add_interwoven_ramps(rng, 10)
+	_cleanup_isolated_features(24)
 	_enforce_ramp_consistency()
 	_ensure_all_tiers_reachable()
+	_cleanup_isolated_features(16)
+	_enforce_ramp_consistency()
+	_count_multi_tile_chains()
+
+	# 7) Bake smooth shared-corner undulating heights (+/- 0.9m).
 	_bake_corner_heights()
 
 
-static func _pick_spawn_exit(target: Vector2i) -> Vector2i:
-	var best := Vector2i(SPAWN_GX_MIN, SPAWN_GZ_MIN)
-	var best_d: int = 999999
-	for gz: int in range(SPAWN_GZ_MIN, SPAWN_GZ_MAX + 1):
-		for gx: int in range(SPAWN_GX_MIN, SPAWN_GX_MAX + 1):
-			var d: int = absi(gx - target.x) + absi(gz - target.y)
-			if d < best_d:
-				best_d = d
-				best = Vector2i(gx, gz)
-	return best
+static func _build_macro_heightfield(lobes: Array[Dictionary], rng: RandomNumberGenerator) -> void:
+	# Combine a gentle raised outer amphitheater rim with the broad ski-run ridge/basin lobes
+	# and 2 subtle low-frequency sinusoidal waves so regions are naturally >= 2x2..6x6 broad!
+	var wa: float = rng.randf_range(0.0, TAU)
+	var wb: float = rng.randf_range(0.0, TAU)
+	var center := Vector2(float(GRID_SIZE - 1) * 0.5, float(GRID_SIZE - 1) * 0.5)
 
+	# Add 2 broad extra seeded corner ridge/basin lobes for strong cross-seed variety.
+	var extra_corners: Array[Vector2] = [Vector2(2.5, 2.5), Vector2(14.5, 2.5), Vector2(14.5, 14.5), Vector2(2.5, 14.5)]
+	for ec: Vector2 in extra_corners:
+		lobes.append({
+			"center": ec + Vector2(rng.randf_range(-1.2, 1.2), rng.randf_range(-1.2, 1.2)),
+			"tier": float(rng.randi_range(2, 4)),
+			"radius": rng.randf_range(4.2, 5.5),
+			"weight": 0.9,
+		})
 
-static func _carve_winding_segment(
-	start: Vector2i,
-	goal: Vector2i,
-	blocked: Dictionary,
-	rng: RandomNumberGenerator
-) -> Array[Vector2i]:
-	# Weighted A* search with seeded random edge costs produces organic winding paths
-	# that avoid colliding with previously carved path tiles.
-	var start_i: int = _idx(start.x, start.y)
-	var goal_i: int = _idx(goal.x, goal.y)
-	if start_i == goal_i:
-		return [start]
-
-	var open: Array[int] = [start_i]
-	var came_from: Dictionary = {}
-	var g_score: Dictionary = {start_i: 0.0}
-	var f_score: Dictionary = {start_i: float(absi(goal.x - start.x) + absi(goal.y - start.y))}
-	var noise_cost: PackedFloat32Array = PackedFloat32Array()
-	noise_cost.resize(GRID_SIZE * GRID_SIZE)
-	for i: int in range(noise_cost.size()):
-		noise_cost[i] = rng.randf_range(0.0, 2.8)
-
-	var max_iters: int = 1200
-	var iters: int = 0
-	var best_fallback: int = start_i
-	var best_fb_dist: int = absi(goal.x - start.x) + absi(goal.y - start.y)
-
-	while not open.is_empty() and iters < max_iters:
-		iters += 1
-		var best_pos: int = 0
-		var cur: int = open[0]
-		var best_f: float = float(f_score.get(cur, INF))
-		for k: int in range(1, open.size()):
-			var cand: int = open[k]
-			var cf: float = float(f_score.get(cand, INF))
-			if cf < best_f:
-				best_f = cf
-				cur = cand
-				best_pos = k
-		open.remove_at(best_pos)
-
-		if cur == goal_i:
-			return _reconstruct_path(came_from, cur)
-
-		var cx: int = cur % GRID_SIZE
-		var cz: int = cur / GRID_SIZE
-		var d_goal: int = absi(goal.x - cx) + absi(goal.y - cz)
-		if d_goal < best_fb_dist:
-			best_fb_dist = d_goal
-			best_fallback = cur
-
-		var prev_dir: int = 0
-		if came_from.has(cur):
-			var p: int = int(came_from[cur])
-			var pdx: int = cx - (p % GRID_SIZE)
-			var pdz: int = cz - (p / GRID_SIZE)
-			for d: int in range(1, 5):
-				if _DIR_DX[d] == pdx and _DIR_DZ[d] == pdz:
-					prev_dir = d
-					break
-
-		for d: int in range(1, 5):
-			var nx: int = cx + _DIR_DX[d]
-			var nz: int = cz + _DIR_DZ[d]
-			# Keep paths inside [1..GRID_SIZE-2] and comfortably inside playable radius.
-			if nx < 1 or nx >= GRID_SIZE - 1 or nz < 1 or nz >= GRID_SIZE - 1:
-				continue
-			if tile_center(nx, nz).length() > ARENA_RADIUS - 13.0:
-				continue
-			var ni: int = _idx(nx, nz)
-			if ni != goal_i and blocked.has(ni):
-				continue
-
-			# Encourage straight runs of 2-3 tiles so 14m ramps have clean landings.
-			var turn_penalty: float = 0.0
-			if prev_dir != 0 and prev_dir != d:
-				turn_penalty = 0.65
-			var step_cost: float = 1.0 + noise_cost[ni] + turn_penalty
-			var tent_g: float = float(g_score.get(cur, INF)) + step_cost
-			if tent_g < float(g_score.get(ni, INF)):
-				came_from[ni] = cur
-				g_score[ni] = tent_g
-				var h: float = float(absi(goal.x - nx) + absi(goal.y - nz))
-				f_score[ni] = tent_g + h
-				if not open.has(ni):
-					open.append(ni)
-
-	return _reconstruct_path(came_from, best_fallback)
-
-
-static func _reconstruct_path(came_from: Dictionary, end_idx: int) -> Array[Vector2i]:
-	var rev: Array[Vector2i] = []
-	var cur: int = end_idx
-	while true:
-		rev.append(Vector2i(cur % GRID_SIZE, cur / GRID_SIZE))
-		if not came_from.has(cur):
-			break
-		cur = int(came_from[cur])
-	rev.reverse()
-	return rev
-
-
-static func _stamp_chain_with_ramps(
-	chain: Array[Vector2i],
-	wp_indices: Array[int],
-	node_tiers: Array[int]
-) -> void:
-	if chain.is_empty():
-		return
-
-	# First mark all cells in chain as path and assign interpolated tiers per segment.
-	var chain_tiers: Array[int] = []
-	chain_tiers.resize(chain.size())
-	for s: int in range(mini(wp_indices.size() - 1, node_tiers.size() - 1)):
-		var i0: int = wp_indices[s]
-		var i1: int = wp_indices[s + 1]
-		var t0: int = node_tiers[s]
-		var t1: int = node_tiers[s + 1]
-		var span: int = maxi(i1 - i0, 1)
-		for idx: int in range(i0, i1 + 1):
-			var frac: float = float(idx - i0) / float(span)
-			var interp_t: int = int(round(lerpf(float(t0), float(t1), frac)))
-			chain_tiers[idx] = clampi(interp_t, MIN_TIER, MAX_TIER)
-
-	# Stamp tiers onto the grid while keeping spawn plaza locked at SPAWN_TIER.
-	for k: int in range(chain.size()):
-		var p: Vector2i = chain[k]
-		var gi: int = _idx(p.x, p.y)
-		_path_mask[gi] = 1
-		_protected_mask[gi] = 1
-		if is_spawn_tile(p.x, p.y):
-			_tiers[gi] = SPAWN_TIER
-			chain_tiers[k] = SPAWN_TIER
-		else:
-			_tiers[gi] = chain_tiers[k]
-
-	# Enforce max ±1 step along chain and place clean collinear ramps at tier transitions.
-	for k: int in range(1, chain.size()):
-		var prev_p: Vector2i = chain[k - 1]
-		var cur_p: Vector2i = chain[k]
-		var prev_t: int = _tiers[_idx(prev_p.x, prev_p.y)]
-		var cur_t: int = _tiers[_idx(cur_p.x, cur_p.y)]
-		if absi(cur_t - prev_t) > 1 and not is_spawn_tile(cur_p.x, cur_p.y):
-			var clamped_t: int = prev_t + signi(cur_t - prev_t)
-			_tiers[_idx(cur_p.x, cur_p.y)] = clamped_t
-
-	# Convert any straight path tile sitting directly between t and t±1 into a clean ramp.
-	for k: int in range(1, chain.size() - 1):
-		var a: Vector2i = chain[k - 1]
-		var b: Vector2i = chain[k]
-		var c: Vector2i = chain[k + 1]
-		if is_spawn_tile(b.x, b.y):
-			continue
-		var ib: int = _idx(b.x, b.y)
-		if _ramp_dir[_idx(a.x, a.y)] != RAMP_FLAT:
-			continue
-		var ta: int = _tiers[_idx(a.x, a.y)]
-		var tc: int = _tiers[_idx(c.x, c.y)]
-		if absi(tc - ta) != 1:
-			continue
-		# Require collinear straight transition (not a corner).
-		if a.x != c.x and a.y != c.y:
-			continue
-		var dir_ab: int = _cardinal_dir(a, b)
-		var dir_bc: int = _cardinal_dir(b, c)
-		if dir_ab == 0 or dir_ab != dir_bc:
-			continue
-		if tc == ta + 1:
-			_tiers[ib] = ta
-			_ramp_dir[ib] = dir_bc
-			_ramp_count += 1
-		else:
-			_tiers[ib] = tc
-			_ramp_dir[ib] = _DIR_OPP[dir_bc]
-			_ramp_count += 1
-
-
-static func _try_carve_loop_branch(cell_a: Vector2i, cell_b: Vector2i, rng: RandomNumberGenerator) -> bool:
-	# Find a winding path between two existing path tiles through off-path cells.
-	var blocked: Dictionary = {}
+	var raw_h := PackedFloat32Array()
+	raw_h.resize(GRID_SIZE * GRID_SIZE)
 	for gz: int in range(GRID_SIZE):
 		for gx: int in range(GRID_SIZE):
-			var gi: int = _idx(gx, gz)
-			if _path_mask[gi] == 1:
-				blocked[gi] = true
-	blocked.erase(_idx(cell_a.x, cell_a.y))
-	blocked.erase(_idx(cell_b.x, cell_b.y))
+			var p := Vector2(float(gx), float(gz))
+			var radial: float = clampf(p.distance_to(center) / 8.8, 0.0, 1.2)
+			# Subtle amphitheater bowl: low-mid center rising softly toward outer ridges.
+			var base_val: float = 1.65 + pow(radial, 1.65) * 1.45
+			var wave_val: float = (
+				sin(float(gx) * 0.36 + wa) * cos(float(gz) * 0.34 + wb) * 0.55
+				+ sin((float(gx) - float(gz)) * 0.24 + wa * 0.5) * 0.30
+			)
+			var w_sum: float = 1.15
+			var h_sum: float = (base_val + wave_val) * w_sum
+			for lobe: Dictionary in lobes:
+				var lc: Vector2 = lobe["center"]
+				var rad: float = float(lobe["radius"])
+				var d2: float = p.distance_squared_to(lc)
+				var falloff: float = exp(-d2 / (2.0 * rad * rad))
+				var lw: float = float(lobe["weight"]) * falloff
+				h_sum += float(lobe["tier"]) * lw
+				w_sum += lw
+			raw_h[_idx(gx, gz)] = h_sum / w_sum
 
-	var seg: Array[Vector2i] = _carve_winding_segment(cell_a, cell_b, blocked, rng)
-	if seg.size() < 4:
-		return false
-
-	var t_a: int = _tiers[_idx(cell_a.x, cell_a.y)]
-	var t_b: int = _tiers[_idx(cell_b.x, cell_b.y)]
-	var seg_len: int = seg.size()
-
-	for k: int in range(1, seg_len - 1):
-		var p: Vector2i = seg[k]
-		var gi: int = _idx(p.x, p.y)
-		if is_spawn_tile(p.x, p.y):
-			continue
-		var frac: float = float(k) / float(seg_len - 1)
-		_tiers[gi] = clampi(int(round(lerpf(float(t_a), float(t_b), frac))), MIN_TIER, MAX_TIER)
-		_path_mask[gi] = 1
-		_protected_mask[gi] = 1
-
-	# Smooth tier transitions and insert collinear ramps along branch.
-	for k: int in range(1, seg_len - 1):
-		var a: Vector2i = seg[k - 1]
-		var b: Vector2i = seg[k]
-		var c: Vector2i = seg[k + 1]
-		if is_spawn_tile(b.x, b.y):
-			continue
-		var ib: int = _idx(b.x, b.y)
-		if _ramp_dir[_idx(a.x, a.y)] != RAMP_FLAT or _ramp_dir[_idx(c.x, c.y)] != RAMP_FLAT:
-			continue
-		var ta: int = _tiers[_idx(a.x, a.y)]
-		var tc: int = _tiers[_idx(c.x, c.y)]
-		if absi(tc - ta) != 1:
-			continue
-		if a.x != c.x and a.y != c.y:
-			continue
-		var dir_ab: int = _cardinal_dir(a, b)
-		var dir_bc: int = _cardinal_dir(b, c)
-		if dir_ab == 0 or dir_ab != dir_bc:
-			continue
-		if tc == ta + 1:
-			_tiers[ib] = ta
-			_ramp_dir[ib] = dir_bc
-			_ramp_count += 1
-		else:
-			_tiers[ib] = tc
-			_ramp_dir[ib] = _DIR_OPP[dir_bc]
-			_ramp_count += 1
-
-	return true
-
-
-static func _stamp_plateau_patch(
-	center: Vector2i,
-	tier: int,
-	size: int,
-	rng: RandomNumberGenerator,
-	mark_clearing: bool = false
-) -> void:
-	var ox: int = -1 if rng.randf() < 0.5 else 0
-	var oz: int = -1 if rng.randf() < 0.5 else 0
-	var sum_pos := Vector2.ZERO
-	var count_pos: int = 0
-	for dz: int in range(size):
-		for dx: int in range(size):
-			var nx: int = clampi(center.x + ox + dx, 1, GRID_SIZE - 2)
-			var nz: int = clampi(center.y + oz + dz, 1, GRID_SIZE - 2)
-			if is_spawn_tile(nx, nz):
-				continue
-			if tile_center(nx, nz).length() > ARENA_RADIUS - 12.0:
-				continue
-			var ni: int = _idx(nx, nz)
-			if _ramp_dir[ni] != RAMP_FLAT:
-				continue
-			if _protected_mask[ni] == 1 and _tiers[ni] != tier:
-				continue
-			_tiers[ni] = tier
-			_protected_mask[ni] = 1
-			if mark_clearing:
-				_clearing_mask[ni] = 1
-				sum_pos += tile_center(nx, nz)
-				count_pos += 1
-	if mark_clearing and count_pos > 0:
-		_clearing_centers.append(sum_pos / float(count_pos))
-
-
-static func _fill_off_path_regions(rng: RandomNumberGenerator) -> void:
-	# Multi-source randomized BFS grows tight terraced ledges, stepped ridges, and narrow canyon drops.
-	var frontier: Array[int] = []
+	# Box-blur once so regions are guaranteed cohesive before quantizing to tiers 0..4.
 	for gz: int in range(GRID_SIZE):
 		for gx: int in range(GRID_SIZE):
-			var gi: int = _idx(gx, gz)
-			if _tiers[gi] >= 0:
-				frontier.append(gi)
-
-	while not frontier.is_empty():
-		var pick: int = rng.randi_range(0, frontier.size() - 1)
-		var cur: int = frontier[pick]
-		frontier[pick] = frontier[frontier.size() - 1]
-		frontier.pop_back()
-
-		var cx: int = cur % GRID_SIZE
-		var cz: int = cur / GRID_SIZE
-		var ct: int = _tiers[cur]
-		for d: int in range(1, 5):
-			var nx: int = cx + _DIR_DX[d]
-			var nz: int = cz + _DIR_DZ[d]
-			if not _in_bounds(nx, nz):
-				continue
-			var ni: int = _idx(nx, nz)
-			if _tiers[ni] >= 0:
-				continue
-			# Bias toward frequent terraced ledges & stepped ridges instead of giant flat tabletops.
-			var roll: float = rng.randf()
-			var nt: int = ct
-			var is_border: bool = (nx == 0 or nx == GRID_SIZE - 1 or nz == 0 or nz == GRID_SIZE - 1)
-			if roll < 0.44:
-				nt = ct
-			elif roll < 0.84:
-				var up_chance: float = 0.64 if is_border else 0.52
-				nt = clampi(ct + (1 if rng.randf() < up_chance else -1), MIN_TIER, MAX_TIER)
-			else:
-				var up_chance2: float = 0.65 if is_border else 0.50
-				nt = clampi(ct + (2 if rng.randf() < up_chance2 else -2), MIN_TIER, MAX_TIER)
-			_tiers[ni] = nt
-			frontier.append(ni)
-
-	# Safety fallback in case any cell stayed negative.
-	for i: int in range(_tiers.size()):
-		if _tiers[i] < 0:
-			_tiers[i] = SPAWN_TIER
+			var acc: float = 0.0
+			var cnt: float = 0.0
+			for dz: int in range(-1, 2):
+				for dx: int in range(-1, 2):
+					var nx: int = gx + dx
+					var nz: int = gz + dz
+					if _in_bounds(nx, nz):
+						var kw: float = 2.0 if (dx == 0 and dz == 0) else 1.0
+						acc += raw_h[_idx(nx, nz)] * kw
+						cnt += kw
+			var smoothed: float = acc / cnt
+			_tiers[_idx(gx, gz)] = clampi(int(round(smoothed)), MIN_TIER, MAX_TIER)
 
 
-static func _smooth_off_path_tiles(passes: int) -> void:
-	var tier_count: int = MAX_TIER - MIN_TIER + 1
-	for _p: int in range(passes):
+static func _expand_macro_shoulders() -> void:
+	# Smooth any sharp +/-3..4 tier drops directly bordering flat outer edges of protected pads
+	# so side walls feel like bold organic canyon cliffs instead of jagged spikes.
+	for _pass: int in range(2):
 		var next_tiers: PackedInt32Array = _tiers.duplicate()
 		for gz: int in range(GRID_SIZE):
 			for gx: int in range(GRID_SIZE):
 				var gi: int = _idx(gx, gz)
 				if _protected_mask[gi] == 1 or _ramp_dir[gi] != RAMP_FLAT:
 					continue
-				var counts: Array[int] = []
-				counts.resize(tier_count)
-				counts.fill(0)
+				var t: int = _tiers[gi]
+				var max_diff: int = 0
+				var target_t: int = t
 				for d: int in range(1, 5):
 					var nx: int = gx + _DIR_DX[d]
 					var nz: int = gz + _DIR_DZ[d]
-					if _in_bounds(nx, nz):
-						counts[_tiers[_idx(nx, nz)] - MIN_TIER] += 1
-				var cur_t: int = _tiers[gi]
-				var best_t: int = cur_t
-				var best_c: int = counts[cur_t - MIN_TIER]
-				for t_cand: int in range(MIN_TIER, MAX_TIER + 1):
-					if counts[t_cand - MIN_TIER] > best_c:
-						best_c = counts[t_cand - MIN_TIER]
-						best_t = t_cand
-				# Only collapse single-tile isolated pits/pillars (4 matching cardinal neighbors) to keep ridges crisp.
-				if best_c >= 4:
-					next_tiers[gi] = best_t
+					if not _in_bounds(nx, nz):
+						continue
+					var ni: int = _idx(nx, nz)
+					if _ramp_dir[ni] != RAMP_FLAT:
+						continue
+					var nt: int = _tiers[ni]
+					var diff: int = absi(nt - t)
+					if diff >= 3 and diff > max_diff:
+						max_diff = diff
+						target_t = nt - signi(nt - t) * 2
+				if max_diff >= 3:
+					next_tiers[gi] = clampi(target_t, MIN_TIER, MAX_TIER)
 		_tiers = next_tiers
 
 
-static func _break_large_tabletops(rng: RandomNumberGenerator) -> void:
-	# Eliminate any accidental 3x3 same-tier flat tabletops by stepping an unprotected tile up or down by 1 tier.
-	for gz: int in range(GRID_SIZE - 2):
-		for gx: int in range(GRID_SIZE - 2):
-			var base_i: int = _idx(gx, gz)
-			var t0: int = _tiers[base_i]
-			var all_flat_same: bool = true
-			var candidates: Array[int] = []
-			for dz: int in range(3):
-				for dx: int in range(3):
-					var gi: int = _idx(gx + dx, gz + dz)
-					if _tiers[gi] != t0 or _ramp_dir[gi] != RAMP_FLAT:
-						all_flat_same = false
-						break
-					if _protected_mask[gi] == 0 and _clearing_mask[gi] == 0:
-						candidates.append(gi)
-				if not all_flat_same:
-					break
-			if all_flat_same and not candidates.is_empty():
-				var pick_i: int = candidates[rng.randi_range(0, candidates.size() - 1)]
-				var delta: int = 1 if rng.randf() < 0.55 else -1
-				var next_t: int = clampi(t0 + delta, MIN_TIER, MAX_TIER)
-				if next_t == t0:
-					next_t = clampi(t0 - delta, MIN_TIER, MAX_TIER)
-				_tiers[pick_i] = next_t
-
-
-static func _add_interwoven_ramps(rng: RandomNumberGenerator, max_extra: int) -> void:
-	# Collect every flat non-clearing tile that cleanly bridges t -> t+1 across a cardinal axis.
-	var candidates: Array[Vector3i] = []
-	for gz: int in range(1, GRID_SIZE - 1):
-		for gx: int in range(1, GRID_SIZE - 1):
-			if is_spawn_tile(gx, gz) or _clearing_mask[_idx(gx, gz)] == 1:
-				continue
-			var gi: int = _idx(gx, gz)
-			if _ramp_dir[gi] != RAMP_FLAT:
-				continue
-			var t: int = _tiers[gi]
-			for d: int in range(1, 5):
-				var hx: int = gx + _DIR_DX[d]
-				var hz: int = gz + _DIR_DZ[d]
-				var lx: int = gx + _DIR_DX[_DIR_OPP[d]]
-				var lz: int = gz + _DIR_DZ[_DIR_OPP[d]]
-				if not _in_bounds(hx, hz) or not _in_bounds(lx, lz):
+static func _cleanup_isolated_features(max_passes: int) -> void:
+	# Morphological cleanup enforcing ZERO isolated 1-tile pits, ZERO isolated 1-tile pillars,
+	# and ZERO narrow 3-walled dead-end trenches.
+	for _p: int in range(max_passes):
+		var changed: bool = false
+		var next_tiers: PackedInt32Array = _tiers.duplicate()
+		for gz: int in range(GRID_SIZE):
+			for gx: int in range(GRID_SIZE):
+				var gi: int = _idx(gx, gz)
+				if _ramp_dir[gi] != RAMP_FLAT or _protected_mask[gi] == 1:
 					continue
-				var hi: int = _idx(hx, hz)
-				var li: int = _idx(lx, lz)
-				if _ramp_dir[hi] != RAMP_FLAT or _ramp_dir[li] != RAMP_FLAT:
-					continue
-				if _tiers[hi] == t + 1 and _tiers[li] == t:
-					candidates.append(Vector3i(gx, gz, d))
-					break
+				var t: int = _tiers[gi]
+				var higher_count: int = 0
+				var lower_count: int = 0
+				var same_count: int = 0
+				var in_b: int = 0
+				var min_higher: int = MAX_TIER + 1
+				var max_lower: int = MIN_TIER - 1
+				var tier_votes: Array[int] = [0, 0, 0, 0, 0]
 
-	# Shuffle deterministically.
-	for i: int in range(candidates.size() - 1, 0, -1):
-		var j: int = rng.randi_range(0, i)
-		var tmp: Vector3i = candidates[i]
-		candidates[i] = candidates[j]
-		candidates[j] = tmp
+				for d: int in range(1, 5):
+					var nx: int = gx + _DIR_DX[d]
+					var nz: int = gz + _DIR_DZ[d]
+					if not _in_bounds(nx, nz):
+						continue
+					in_b += 1
+					var nh: float = _neighbor_edge_height(nx, nz, _DIR_OPP[d])
+					var nt: int = _tiers[_idx(nx, nz)]
+					tier_votes[clampi(nt, MIN_TIER, MAX_TIER)] += 1
+					if nh > float(t) + 0.05:
+						higher_count += 1
+						var h_snap: int = int(ceil(nh))
+						if h_snap < min_higher:
+							min_higher = h_snap
+					elif nh < float(t) - 0.05:
+						lower_count += 1
+						var l_snap: int = int(floor(nh))
+						if l_snap > max_lower:
+							max_lower = l_snap
+					else:
+						same_count += 1
 
-	var added: int = 0
-	for c: Vector3i in candidates:
-		if added >= max_extra:
+				var new_t: int = t
+				if higher_count >= 3:
+					# Isolated 1-tile pit or 3-walled sunken trench -> snap up to surrounding tier.
+					new_t = clampi(min_higher, MIN_TIER, MAX_TIER)
+				elif lower_count >= 3:
+					# Isolated 1-tile pillar or protruding finger -> snap down to surrounding tier.
+					new_t = clampi(max_lower, MIN_TIER, MAX_TIER)
+				elif in_b >= 3 and same_count == 0:
+					# Isolated single-tile island/notch on any tier -> merge with majority orthogonal neighbor.
+					if higher_count > lower_count:
+						new_t = clampi(min_higher, MIN_TIER, MAX_TIER)
+					elif lower_count > higher_count:
+						new_t = clampi(max_lower, MIN_TIER, MAX_TIER)
+					else:
+						var best_v: int = -1
+						var best_t: int = t
+						for tv: int in range(MIN_TIER, MAX_TIER + 1):
+							if tier_votes[tv] > best_v:
+								best_v = tier_votes[tv]
+								best_t = tv
+						new_t = best_t
+				elif in_b == 2 and same_count == 0:
+					# Corner cell stranded from both orthogonal neighbors.
+					if higher_count == 2:
+						new_t = clampi(min_higher, MIN_TIER, MAX_TIER)
+					elif lower_count == 2:
+						new_t = clampi(max_lower, MIN_TIER, MAX_TIER)
+
+				if new_t != t:
+					next_tiers[gi] = new_t
+					changed = true
+
+		_tiers = next_tiers
+		if not changed:
 			break
-		var gx: int = c.x
-		var gz: int = c.y
-		var d: int = c.z
-		var gi: int = _idx(gx, gz)
-		var hx: int = gx + _DIR_DX[d]
-		var hz: int = gz + _DIR_DZ[d]
-		var lx: int = gx + _DIR_DX[_DIR_OPP[d]]
-		var lz: int = gz + _DIR_DZ[_DIR_OPP[d]]
-		var hi: int = _idx(hx, hz)
-		var li: int = _idx(lx, lz)
-		if _ramp_dir[gi] != RAMP_FLAT or _ramp_dir[hi] != RAMP_FLAT or _ramp_dir[li] != RAMP_FLAT:
-			continue
-		if _tiers[hi] != _tiers[gi] + 1 or _tiers[li] != _tiers[gi]:
-			continue
-		_ramp_dir[gi] = d
-		_path_mask[gi] = 1
-		added += 1
-
-
-static func _cardinal_dir(from_p: Vector2i, to_p: Vector2i) -> int:
-	var dx: int = to_p.x - from_p.x
-	var dz: int = to_p.y - from_p.y
-	for d: int in range(1, 5):
-		if _DIR_DX[d] == dx and _DIR_DZ[d] == dz:
-			return d
-	return 0
 
 
 static func _enforce_ramp_consistency() -> void:
-	# Guarantee every ramp tile bridges exactly low=t -> high=t+1 flat neighbors cleanly.
+	# Support both single-tile ramps AND chained multi-tile continuous ski-runs!
+	# For a ramp at tier t ascending in direction d:
+	# - High side neighbor (d): flat at t+1 OR same-dir ramp at t+1
+	# - Low side neighbor (opp(d)): flat at t OR same-dir ramp at t-1
 	_ramp_count = 0
 	_path_tile_count = 0
+	var changed: bool = true
+	var guard: int = 0
+	while changed and guard < 8:
+		guard += 1
+		changed = false
+		for gz: int in range(GRID_SIZE):
+			for gx: int in range(GRID_SIZE):
+				var gi: int = _idx(gx, gz)
+				var rdir: int = _ramp_dir[gi]
+				if rdir == RAMP_FLAT:
+					continue
+				var hx: int = gx + _DIR_DX[rdir]
+				var hz: int = gz + _DIR_DZ[rdir]
+				var lx: int = gx + _DIR_DX[_DIR_OPP[rdir]]
+				var lz: int = gz + _DIR_DZ[_DIR_OPP[rdir]]
+				if not _in_bounds(hx, hz) or not _in_bounds(lx, lz):
+					_ramp_dir[gi] = RAMP_FLAT
+					changed = true
+					continue
+				var hi: int = _idx(hx, hz)
+				var li: int = _idx(lx, lz)
+				var t: int = _tiers[gi]
+				var hr: int = _ramp_dir[hi]
+				var ht: int = _tiers[hi]
+				var lr: int = _ramp_dir[li]
+				var lt: int = _tiers[li]
+
+				var hi_ok: bool = (hr == RAMP_FLAT and ht == t + 1) or (hr == rdir and ht == t + 1)
+				var lo_ok: bool = (lr == RAMP_FLAT and lt == t) or (lr == rdir and lt == t - 1)
+				if not hi_ok or not lo_ok:
+					_ramp_dir[gi] = RAMP_FLAT
+					changed = true
+
+	for gi: int in range(GRID_SIZE * GRID_SIZE):
+		if _path_mask[gi] == 1:
+			_path_tile_count += 1
+		if _ramp_dir[gi] != RAMP_FLAT:
+			_ramp_count += 1
+
+
+static func _count_multi_tile_chains() -> void:
+	# Count distinct multi-tile-wide (>= 2 wide) continuous ramp chains of length >= 2.
+	var visited := PackedByteArray()
+	visited.resize(GRID_SIZE * GRID_SIZE)
+	visited.fill(0)
+	_multi_tile_chain_count = 0
+
 	for gz: int in range(GRID_SIZE):
 		for gx: int in range(GRID_SIZE):
 			var gi: int = _idx(gx, gz)
-			if _path_mask[gi] == 1:
-				_path_tile_count += 1
 			var rdir: int = _ramp_dir[gi]
-			if rdir == RAMP_FLAT:
+			if rdir == RAMP_FLAT or visited[gi] == 1:
 				continue
-			var hx: int = gx + _DIR_DX[rdir]
-			var hz: int = gz + _DIR_DZ[rdir]
-			var lx: int = gx + _DIR_DX[_DIR_OPP[rdir]]
-			var lz: int = gz + _DIR_DZ[_DIR_OPP[rdir]]
-			if not _in_bounds(hx, hz) or not _in_bounds(lx, lz):
-				_ramp_dir[gi] = RAMP_FLAT
-				continue
-			var hi: int = _idx(hx, hz)
-			var li: int = _idx(lx, lz)
-			var t: int = _tiers[gi]
-			if _ramp_dir[hi] != RAMP_FLAT or _ramp_dir[li] != RAMP_FLAT:
-				_ramp_dir[gi] = RAMP_FLAT
-				continue
-			if _tiers[hi] != t + 1 or _tiers[li] != t:
-				_ramp_dir[gi] = RAMP_FLAT
-				continue
-			_ramp_count += 1
+			# Flood-fill connected same-direction ramp tiles.
+			var queue: Array[Vector2i] = [Vector2i(gx, gz)]
+			visited[gi] = 1
+			var min_along: int = 999
+			var max_along: int = -999
+			var min_across: int = 999
+			var max_across: int = -999
+			var along_is_x: bool = (rdir == RAMP_E or rdir == RAMP_W)
+			var head: int = 0
+			while head < queue.size():
+				var p: Vector2i = queue[head]
+				head += 1
+				var along: int = p.x if along_is_x else p.y
+				var across: int = p.y if along_is_x else p.x
+				min_along = mini(min_along, along)
+				max_along = maxi(max_along, along)
+				min_across = mini(min_across, across)
+				max_across = maxi(max_across, across)
+				for d: int in range(1, 5):
+					var nx: int = p.x + _DIR_DX[d]
+					var nz: int = p.y + _DIR_DZ[d]
+					if not _in_bounds(nx, nz):
+						continue
+					var ni: int = _idx(nx, nz)
+					if visited[ni] == 1 or _ramp_dir[ni] != rdir:
+						continue
+					visited[ni] = 1
+					queue.append(Vector2i(nx, nz))
+			var chain_len: int = max_along - min_along + 1
+			var chain_wid: int = max_across - min_across + 1
+			if chain_len >= 2 and chain_wid >= 2:
+				_multi_tile_chain_count += 1
+
+
+static func _edge_matches(ax: int, az: int, bx: int, bz: int, dir_ab: int) -> bool:
+	var ai: int = _idx(ax, az)
+	var bi: int = _idx(bx, bz)
+	var at: int = _tiers[ai]
+	var ar: int = _ramp_dir[ai]
+	var bt: int = _tiers[bi]
+	var br: int = _ramp_dir[bi]
+	var opp: int = _DIR_OPP[dir_ab]
+
+	# Two parallel side-by-side identical ramp lanes share the exact same sloped edge.
+	if ar != RAMP_FLAT and ar == br and at == bt and dir_ab != ar and dir_ab != _DIR_OPP[ar]:
+		return true
+
+	# Otherwise require matching constant edge tier height (flat-to-flat or ramp-end-to-neighbor).
+	var a_is_side: bool = (ar != RAMP_FLAT and dir_ab != ar and dir_ab != _DIR_OPP[ar])
+	var b_is_side: bool = (br != RAMP_FLAT and opp != br and opp != _DIR_OPP[br])
+	if a_is_side or b_is_side:
+		return false
+
+	var ha: int = at + (1 if ar == dir_ab else 0)
+	var hb: int = bt + (1 if br == opp else 0)
+	return ha == hb
 
 
 static func _compute_reachable() -> PackedByteArray:
@@ -1006,9 +1070,6 @@ static func _compute_reachable() -> PackedByteArray:
 		head += 1
 		var cx: int = cur % GRID_SIZE
 		var cz: int = cur / GRID_SIZE
-		var ct: int = _tiers[cur]
-		var cr: int = _ramp_dir[cur]
-
 		for d: int in range(1, 5):
 			var nx: int = cx + _DIR_DX[d]
 			var nz: int = cz + _DIR_DZ[d]
@@ -1017,23 +1078,7 @@ static func _compute_reachable() -> PackedByteArray:
 			var ni: int = _idx(nx, nz)
 			if visited[ni] == 1:
 				continue
-			var nt: int = _tiers[ni]
-			var nr: int = _ramp_dir[ni]
-			var passable: bool = false
-			if ct == nt and cr == RAMP_FLAT and nr == RAMP_FLAT:
-				passable = true
-			elif cr == d and nt == ct + 1:
-				passable = true
-			elif cr == _DIR_OPP[d] and nt == ct:
-				passable = true
-			elif nr == _DIR_OPP[d] and ct == nt + 1:
-				passable = true
-			elif nr == d and ct == nt:
-				passable = true
-			elif cr != RAMP_FLAT and nr == cr and ct == nt:
-				passable = true
-
-			if passable:
+			if _edge_matches(cx, cz, nx, nz, d):
 				visited[ni] = 1
 				queue.append(ni)
 
@@ -1050,7 +1095,7 @@ static func _ensure_all_tiers_reachable() -> void:
 		for gz: int in range(GRID_SIZE):
 			for gx: int in range(GRID_SIZE):
 				var gi: int = _idx(gx, gz)
-				if visited[gi] == 1 and tile_center(gx, gz).length() <= ARENA_RADIUS - 10.0:
+				if visited[gi] == 1 and tile_center(gx, gz).length() <= ARENA_RADIUS - 12.0:
 					tier_ok[_tiers[gi] - MIN_TIER] = true
 		var all_ok: bool = true
 		for ok: bool in tier_ok:
@@ -1060,39 +1105,54 @@ static func _ensure_all_tiers_reachable() -> void:
 		if all_ok:
 			return
 
+		var base_iso: Dictionary = count_isolated_features()
+		var base_bad: int = int(base_iso["pits"]) + int(base_iso["pillars"]) + int(base_iso["trenches"])
+
 		var bridged: bool = false
-		for gz: int in range(1, GRID_SIZE - 1):
+		for allow_relaxed: int in range(2):
 			if bridged:
 				break
-			for gx: int in range(1, GRID_SIZE - 1):
+			for gz: int in range(1, GRID_SIZE - 1):
 				if bridged:
 					break
-				if is_spawn_tile(gx, gz):
-					continue
-				var gi: int = _idx(gx, gz)
-				if _ramp_dir[gi] != RAMP_FLAT:
-					continue
-				for d: int in range(1, 5):
-					var hx: int = gx + _DIR_DX[d]
-					var hz: int = gz + _DIR_DZ[d]
-					var lx: int = gx + _DIR_DX[_DIR_OPP[d]]
-					var lz: int = gz + _DIR_DZ[_DIR_OPP[d]]
-					if not _in_bounds(hx, hz) or not _in_bounds(lx, lz):
+				for gx: int in range(1, GRID_SIZE - 1):
+					if bridged:
+						break
+					if is_spawn_tile(gx, gz):
 						continue
-					var hi: int = _idx(hx, hz)
-					var li: int = _idx(lx, lz)
-					if _ramp_dir[hi] != RAMP_FLAT or _ramp_dir[li] != RAMP_FLAT:
+					var gi: int = _idx(gx, gz)
+					if _ramp_dir[gi] != RAMP_FLAT:
 						continue
-					var t: int = _tiers[gi]
-					if _tiers[hi] != t + 1 or _tiers[li] != t:
+					if allow_relaxed == 0 and (_protected_mask[gi] == 1 or _valley_mask[gi] == 1):
 						continue
-					if visited[hi] == visited[li]:
-						continue
-					_ramp_dir[gi] = d
-					_path_mask[gi] = 1
-					_ramp_count += 1
-					bridged = true
-					break
+					for d: int in range(1, 5):
+						var hx: int = gx + _DIR_DX[d]
+						var hz: int = gz + _DIR_DZ[d]
+						var lx: int = gx + _DIR_DX[_DIR_OPP[d]]
+						var lz: int = gz + _DIR_DZ[_DIR_OPP[d]]
+						if not _in_bounds(hx, hz) or not _in_bounds(lx, lz):
+							continue
+						var hi: int = _idx(hx, hz)
+						var li: int = _idx(lx, lz)
+						if _ramp_dir[hi] != RAMP_FLAT or _ramp_dir[li] != RAMP_FLAT:
+							continue
+						var t: int = _tiers[gi]
+						if _tiers[hi] != t + 1 or _tiers[li] != t:
+							continue
+						if visited[hi] == visited[li]:
+							continue
+						# Test candidate ramp and ensure it introduces zero new isolated pits/pillars/trenches.
+						_ramp_dir[gi] = d
+						var cand_iso: Dictionary = count_isolated_features()
+						var cand_bad: int = int(cand_iso["pits"]) + int(cand_iso["pillars"]) + int(cand_iso["trenches"])
+						if cand_bad > base_bad:
+							_ramp_dir[gi] = RAMP_FLAT
+							continue
+						_path_mask[gi] = 1
+						_valley_mask[gi] = 1
+						_ramp_count += 1
+						bridged = true
+						break
 		if not bridged:
 			return
 
@@ -1106,10 +1166,10 @@ static func _corner_world_z(cz: int) -> float:
 
 
 static func _undulation_at(wx: float, wz: float) -> float:
-	# Smooth continuous low-frequency rolling height variation in [-UNDULATION_AMP, +UNDULATION_AMP].
-	var w1: float = sin(wx * 0.044 + _phase_a) * cos(wz * 0.041 + _phase_b)
-	var w2: float = sin((wx * 0.72 - wz * 0.69) * 0.056 + _phase_c)
-	var w3: float = cos((wx * 0.55 + wz * 0.83) * 0.034 + _phase_d)
+	# Gentle continuous low-frequency rolling height variation in [-0.9m, +0.9m] scaled for 360m map.
+	var w1: float = sin(wx * 0.030 + _phase_a) * cos(wz * 0.028 + _phase_b)
+	var w2: float = sin((wx * 0.72 - wz * 0.69) * 0.038 + _phase_c)
+	var w3: float = cos((wx * 0.55 + wz * 0.83) * 0.024 + _phase_d)
 	return (w1 * 0.48 + w2 * 0.30 + w3 * 0.22) * UNDULATION_AMP
 
 
@@ -1147,7 +1207,7 @@ static func _bake_corner_heights() -> void:
 				RAMP_W:
 					nw = hi
 					sw = hi
-			# Add identical shared-corner undulation so same-tier tiles & ramps stitch seamlessly.
+			# Add identical shared-corner undulation so same-tier tiles & chained ramps stitch seamlessly.
 			nw += _undulation_at(x0, z0)
 			ne += _undulation_at(x1, z0)
 			sw += _undulation_at(x0, z1)

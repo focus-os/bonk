@@ -1,8 +1,8 @@
 class_name ObjectiveConfig
 extends RefCounted
 
-const CHARGE_SHRINE_COUNT: int = 7
-const GOLD_CHEST_COUNT: int = 12
+const CHARGE_SHRINE_COUNT: int = 9
+const GOLD_CHEST_COUNT: int = 15
 const BOSS_PORTAL_COUNT: int = 1
 
 const SHRINE_RADIUS: float = 3.2
@@ -19,8 +19,8 @@ const GOLD_DROP_MIN: int = 4
 const GOLD_DROP_MAX: int = 7
 
 # Procedural placement constraints (zero hardcoded map coordinates).
-const MIN_DIST_FROM_SPAWN: float = 22.0
-const MIN_DIST_BETWEEN_OBJECTIVES: float = 26.0
+const MIN_DIST_FROM_SPAWN: float = 28.0
+const MIN_DIST_BETWEEN_OBJECTIVES: float = 34.0
 const MAX_SLOPE_DEG: float = 16.0
 const FOOTPRINT_MAX_DY: float = 0.35
 const SHRINE_FOOTPRINT_RADIUS: float = 2.2
@@ -29,7 +29,7 @@ const PORTAL_FOOTPRINT_RADIUS: float = 3.2
 const SHRINE_CLEARANCE_RADIUS: float = 2.8
 const CHEST_CLEARANCE_RADIUS: float = 1.9
 const PORTAL_CLEARANCE_RADIUS: float = 3.8
-const PORTAL_MIN_DIST_FROM_SPAWN: float = 85.0
+const PORTAL_MIN_DIST_FROM_SPAWN: float = 115.0
 
 const GROUND_COLLISION_LAYER_BIT: int = 1 << 7
 const OBSTACLE_COLLISION_LAYER_BIT: int = 1 << 8

@@ -58,13 +58,14 @@ static func _stamp_wrapped_blob(
 
 
 static func _bake_mossy_grass() -> ImageTexture:
-	# Vibrant retro PS1 dappled mossy grass palette (Megabonk highland greens).
+	# Calm, cohesive Megabonk olive-sage grass palette with subtle low-contrast grain
+	# so Gladius, enemies, projectiles, and XP gems pop cleanly.
 	var palette: Array[Color] = [
-		Color.html("#3E7B33"), # 0: vibrant meadow green base
-		Color.html("#4F923D"), # 1: bright sunlit grass cluster
-		Color.html("#2D5D28"), # 2: deep mossy shadow blotch
-		Color.html("#64A442"), # 3: warm lime-moss highlight
-		Color.html("#366C2D"), # 4: rich clover midtone
+		Color.html("#6B894A"), # 0: calm olive-sage meadow base
+		Color.html("#749252"), # 1: soft sunlit sage patch
+		Color.html("#627E43"), # 2: gentle shaded olive patch
+		Color.html("#7C9959"), # 3: subtle warm meadow highlight
+		Color.html("#678447"), # 4: cohesive midtone blend
 	]
 	var grid := PackedInt32Array()
 	grid.resize(TEX_SIZE * TEX_SIZE)
@@ -73,67 +74,65 @@ static func _bake_mossy_grass() -> ImageTexture:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 141001
 
-	# Broad dappled shadow moss patches.
-	for i: int in range(34):
+	# Broad, gentle dappled olive patches (no harsh dark noise squares).
+	for i: int in range(20):
 		_stamp_wrapped_blob(
 			grid,
 			rng.randi_range(0, TEX_SIZE - 1),
 			rng.randi_range(0, TEX_SIZE - 1),
-			rng.randi_range(4, 9),
-			rng.randi_range(4, 8),
+			rng.randi_range(6, 12),
+			rng.randi_range(6, 11),
 			2,
 			17 + i
 		)
 
-	# Midtone clover pockets for soft pixel breakup.
-	for i: int in range(28):
+	# Soft midtone breakup.
+	for i: int in range(22):
 		_stamp_wrapped_blob(
 			grid,
 			rng.randi_range(0, TEX_SIZE - 1),
 			rng.randi_range(0, TEX_SIZE - 1),
-			rng.randi_range(3, 7),
-			rng.randi_range(3, 7),
+			rng.randi_range(5, 11),
+			rng.randi_range(5, 10),
 			4,
 			97 + i
 		)
 
-	# Brighter sunlit grass islands.
-	for i: int in range(32):
+	# Broad sunlit sage islands.
+	for i: int in range(22):
 		_stamp_wrapped_blob(
 			grid,
 			rng.randi_range(0, TEX_SIZE - 1),
 			rng.randi_range(0, TEX_SIZE - 1),
-			rng.randi_range(3, 7),
-			rng.randi_range(3, 6),
+			rng.randi_range(5, 10),
+			rng.randi_range(5, 9),
 			1,
 			181 + i
 		)
 
-	# Sparse crisp lime highlights.
-	for i: int in range(18):
+	# Very soft warm meadow highlights.
+	for i: int in range(12):
 		_stamp_wrapped_blob(
 			grid,
 			rng.randi_range(0, TEX_SIZE - 1),
 			rng.randi_range(0, TEX_SIZE - 1),
-			rng.randi_range(2, 4),
-			rng.randi_range(2, 4),
+			rng.randi_range(4, 7),
+			rng.randi_range(4, 7),
 			3,
 			281 + i
 		)
 
-	# Crisp single-pixel/2px grass blade flecks for authentic 64x64 PS1 crunch.
-	for _i: int in range(140):
+	# Subtle low-contrast 1px grass grain flecks (no harsh bright/dark checkerboard pairs).
+	for _i: int in range(90):
 		var gx: int = rng.randi_range(0, TEX_SIZE - 1)
 		var gy: int = rng.randi_range(0, TEX_SIZE - 1)
-		var tip_col: int = 3 if rng.randf() < 0.48 else 1
-		grid[gy * TEX_SIZE + gx] = tip_col
-		grid[posmod(gy + 1, TEX_SIZE) * TEX_SIZE + gx] = 2
+		grid[gy * TEX_SIZE + gx] = 1 if rng.randf() < 0.52 else 4
 
 	var img: Image = Image.create(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
 	for py: int in range(TEX_SIZE):
 		for px: int in range(TEX_SIZE):
 			var base_c: Color = palette[grid[py * TEX_SIZE + px]]
-			var jitter: float = 0.93 + _hashf(px, py, 709) * 0.14
+			var jitter: float = 0.97 + _hashf(px, py, 709) * 0.06
 			img.set_pixel(
 				px,
 				py,
@@ -294,12 +293,11 @@ static func _bake_earthy_cliff() -> ImageTexture:
 
 
 static func _bake_grass_lip() -> ImageTexture:
-	# 64x64 pixel-art hanging grass rim overhang lip (opaque top dripping down into jagged blades,
-	# dark pixel shadow rim underneath, transparent alpha below for crisp alpha-scissor rendering).
-	var c_bright := Color.html("#5DA042")
-	var c_mid := Color.html("#3E7B33")
-	var c_dark := Color.html("#264D21")
-	var c_shadow := Color.html("#192F16")
+	# 64x64 pixel-art hanging grass rim overhang lip harmonized with the calm olive-sage grass palette.
+	var c_bright := Color.html("#799655")
+	var c_mid := Color.html("#648144")
+	var c_dark := Color.html("#4C6333")
+	var c_shadow := Color.html("#354724")
 
 	var img: Image = Image.create(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
@@ -336,7 +334,7 @@ static func _bake_grass_lip() -> ImageTexture:
 					col = c_mid
 				else:
 					col = c_dark
-			var jitter: float = 0.94 + _hashf(px, py, 677) * 0.12
+			var jitter: float = 0.96 + _hashf(px, py, 677) * 0.08
 			img.set_pixel(
 				px,
 				py,
