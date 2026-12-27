@@ -3,3 +3,9 @@
 
 # Build outputs
 build/
+
+# Android signing keys & secrets (never commit)
+*.keystore
+*.jks
+*.p12
+*.b64
