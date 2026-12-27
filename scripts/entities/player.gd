@@ -1,6 +1,10 @@
 class_name PlayerController
 extends Node3D
 
+signal hp_changed(current_hp: float, max_hp: float)
+signal damaged(amount: float)
+signal died()
+
 const BASE_MOVE_SPEED: float = 11.5
 const DOWNHILL_MAX_BOOST: float = 3.2
 const UPHILL_MAX_PENALTY: float = 1.2
@@ -19,9 +23,17 @@ const PLAYER_RADIUS: float = 1.15
 
 const CAM_OFFSET := Vector3(0.0, 9.2, 14.5)
 const CAM_LOOK_HEIGHT: float = 1.35
-const CAM_LOOK_AHEAD: float = 2.0
-const CAM_FOLLOW_SPEED: float = 7.5
+const CAM_Y_FOLLOW_SPEED: float = 8.0
 const CAM_MIN_HEIGHT_ABOVE_GROUND: float = 2.2
+
+const INVULN_DURATION: float = 0.45
+const HIT_FLASH_DURATION: float = 0.16
+const BODY_BASE_COLOR := Color(0.98, 0.46, 0.20)
+const BODY_FLASH_COLOR := Color(1.0, 0.08, 0.08)
+
+var max_hp: float = 100.0
+var hp: float = 100.0
+var invuln_timer: float = 0.0
 
 var _move_input: Vector2 = Vector2.ZERO
 var _velocity: Vector3 = Vector3.ZERO
@@ -31,14 +43,23 @@ var _jump_buffer_timer: float = 0.0
 var _facing_yaw: float = 0.0
 var _squash_scale: Vector3 = Vector3.ONE
 var _run_phase: float = 0.0
+var _hit_flash_timer: float = 0.0
+
+var _cam_smooth_y: float = 0.0
+var _shake_intensity: float = 0.0
+var _shake_timer: float = 0.0
+var _shake_duration: float = 0.0
+var _shake_rng := RandomNumberGenerator.new()
 
 var _visual_root: Node3D
+var _body_mat: StandardMaterial3D
 var _shadow_mesh: MeshInstance3D
 var _shadow_mat: StandardMaterial3D
 var _camera: Camera3D
 
 
 func _ready() -> void:
+	_shake_rng.seed = 77193
 	_build_visuals()
 	_build_shadow()
 	_build_camera()
@@ -49,6 +70,7 @@ func _ready() -> void:
 	_coyote_timer = COYOTE_TIME
 	reset_camera()
 	_update_shadow()
+	hp_changed.emit(hp, max_hp)
 
 
 func set_move_input(direction: Vector2) -> void:
@@ -59,12 +81,70 @@ func trigger_jump() -> void:
 	_jump_buffer_timer = JUMP_BUFFER_TIME
 
 
+func get_camera() -> Camera3D:
+	return _camera
+
+
+func add_screen_shake(intensity: float, duration: float = 0.14) -> void:
+	if duration <= 0.0 or intensity <= 0.0:
+		return
+	if intensity >= _shake_intensity * (_shake_timer / maxf(_shake_duration, 0.001)):
+		_shake_intensity = intensity
+		_shake_duration = duration
+		_shake_timer = duration
+
+
+func take_damage(amount: float) -> bool:
+	if hp <= 0.0 or invuln_timer > 0.0 or amount <= 0.0:
+		return false
+	hp = maxf(hp - amount, 0.0)
+	invuln_timer = INVULN_DURATION
+	_hit_flash_timer = HIT_FLASH_DURATION
+	if _body_mat != null:
+		_body_mat.albedo_color = BODY_FLASH_COLOR
+	add_screen_shake(0.32, 0.16)
+	hp_changed.emit(hp, max_hp)
+	damaged.emit(amount)
+	if hp <= 0.0:
+		died.emit()
+	return true
+
+
+func reset_player() -> void:
+	var start_y: float = TerrainMath.get_height(0.0, 0.0)
+	global_position = Vector3(0.0, start_y, 0.0)
+	_move_input = Vector2.ZERO
+	_velocity = Vector3.ZERO
+	_grounded = true
+	_coyote_timer = COYOTE_TIME
+	_jump_buffer_timer = 0.0
+	_facing_yaw = 0.0
+	_squash_scale = Vector3.ONE
+	_run_phase = 0.0
+	hp = max_hp
+	invuln_timer = 0.0
+	_hit_flash_timer = 0.0
+	_shake_intensity = 0.0
+	_shake_timer = 0.0
+	_shake_duration = 0.0
+	if _body_mat != null:
+		_body_mat.albedo_color = BODY_BASE_COLOR
+	if _visual_root != null:
+		_visual_root.position.y = 0.0
+		_visual_root.rotation = Vector3.ZERO
+		_visual_root.scale = Vector3.ONE
+	reset_camera()
+	_update_shadow()
+	hp_changed.emit(hp, max_hp)
+
+
 func reset_camera() -> void:
 	if _camera == null:
 		return
 	var desired: Vector3 = global_position + CAM_OFFSET
 	var min_y: float = TerrainMath.get_height(desired.x, desired.z) + CAM_MIN_HEIGHT_ABOVE_GROUND
 	desired.y = maxf(desired.y, min_y)
+	_cam_smooth_y = desired.y
 	_camera.global_position = desired
 	_camera.look_at(global_position + Vector3(0.0, CAM_LOOK_HEIGHT, 0.0), Vector3.UP)
 
@@ -80,15 +160,15 @@ func _build_visuals() -> void:
 	body_mesh.radial_segments = 12
 	body_mesh.rings = 3
 
-	var body_mat := StandardMaterial3D.new()
-	body_mat.albedo_color = Color(0.98, 0.39, 0.21)
-	body_mat.roughness = 1.0
-	body_mat.metallic = 0.0
+	_body_mat = StandardMaterial3D.new()
+	_body_mat.albedo_color = BODY_BASE_COLOR
+	_body_mat.roughness = 1.0
+	_body_mat.metallic = 0.0
 
 	var body := MeshInstance3D.new()
 	body.name = "Body"
 	body.mesh = body_mesh
-	body.material_override = body_mat
+	body.material_override = _body_mat
 	body.position = Vector3(0.0, 0.88, 0.0)
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_visual_root.add_child(body)
@@ -165,6 +245,15 @@ func _build_camera() -> void:
 
 func _physics_process(delta: float) -> void:
 	var dt: float = minf(delta, 0.05)
+
+	if invuln_timer > 0.0:
+		invuln_timer = maxf(invuln_timer - dt, 0.0)
+
+	if _hit_flash_timer > 0.0:
+		_hit_flash_timer = maxf(_hit_flash_timer - dt, 0.0)
+		if _body_mat != null:
+			var t: float = _hit_flash_timer / HIT_FLASH_DURATION
+			_body_mat.albedo_color = BODY_BASE_COLOR.lerp(BODY_FLASH_COLOR, t)
 
 	if _jump_buffer_timer > 0.0:
 		_jump_buffer_timer = maxf(_jump_buffer_timer - dt, 0.0)
@@ -251,7 +340,7 @@ func _physics_process(delta: float) -> void:
 
 	_update_visuals(dt, horiz_vel)
 	_update_shadow()
-	_update_camera(dt, horiz_vel)
+	_update_camera(dt)
 
 
 func _update_visuals(dt: float, horiz_vel: Vector3) -> void:
@@ -300,19 +389,42 @@ func _update_shadow() -> void:
 	_shadow_mesh.global_transform = Transform3D(basis, Vector3(global_position.x, ground_y + 0.05, global_position.z))
 
 
-func _update_camera(dt: float, horiz_vel: Vector3) -> void:
+func _update_camera(dt: float) -> void:
 	if _camera == null:
 		return
-	var look_ahead: Vector3 = Vector3(horiz_vel.x, 0.0, horiz_vel.z).limit_length(BASE_MOVE_SPEED) / BASE_MOVE_SPEED * CAM_LOOK_AHEAD
-	var desired: Vector3 = global_position + CAM_OFFSET + look_ahead * 0.5
-	var min_cam_y: float = TerrainMath.get_height(desired.x, desired.z) + CAM_MIN_HEIGHT_ABOVE_GROUND
-	desired.y = maxf(desired.y, min_cam_y)
 
-	var alpha: float = 1.0 - exp(-CAM_FOLLOW_SPEED * dt)
-	var next_cam: Vector3 = _camera.global_position.lerp(desired, alpha)
-	var safe_y: float = TerrainMath.get_height(next_cam.x, next_cam.z) + CAM_MIN_HEIGHT_ABOVE_GROUND
-	next_cam.y = maxf(next_cam.y, safe_y)
-	_camera.global_position = next_cam
+	# Rigid horizontal lock eliminates trailing latency when starting/stopping/turning.
+	var cam_x: float = global_position.x + CAM_OFFSET.x
+	var cam_z: float = global_position.z + CAM_OFFSET.z
 
-	var look_target: Vector3 = global_position + Vector3(0.0, CAM_LOOK_HEIGHT, 0.0) + look_ahead
+	# Smooth damping only on vertical axis so hills and jumps feel fluid.
+	var desired_y: float = global_position.y + CAM_OFFSET.y
+	var min_cam_y: float = TerrainMath.get_height(cam_x, cam_z) + CAM_MIN_HEIGHT_ABOVE_GROUND
+	desired_y = maxf(desired_y, min_cam_y)
+	var alpha_y: float = 1.0 - exp(-CAM_Y_FOLLOW_SPEED * dt)
+	_cam_smooth_y = lerpf(_cam_smooth_y, desired_y, alpha_y)
+
+	var shake_offset := Vector3.ZERO
+	if _shake_timer > 0.0:
+		_shake_timer = maxf(_shake_timer - dt, 0.0)
+		var decay: float = _shake_timer / maxf(_shake_duration, 0.001)
+		var amp: float = _shake_intensity * decay * decay
+		shake_offset = Vector3(
+			_shake_rng.randf_range(-amp, amp),
+			_shake_rng.randf_range(-amp * 0.7, amp * 0.7),
+			_shake_rng.randf_range(-amp, amp)
+		)
+
+	var final_x: float = cam_x + shake_offset.x
+	var final_z: float = cam_z + shake_offset.z
+	var final_y: float = _cam_smooth_y + shake_offset.y
+	var safe_y: float = TerrainMath.get_height(final_x, final_z) + CAM_MIN_HEIGHT_ABOVE_GROUND
+	final_y = maxf(final_y, safe_y)
+
+	_camera.global_position = Vector3(final_x, final_y, final_z)
+	var look_target := Vector3(
+		global_position.x + shake_offset.x * 0.35,
+		global_position.y + CAM_LOOK_HEIGHT + shake_offset.y * 0.25,
+		global_position.z + shake_offset.z * 0.35
+	)
 	_camera.look_at(look_target, Vector3.UP)
