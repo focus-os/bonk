@@ -108,6 +108,8 @@ func _ready() -> void:
 	player.mantled.connect(_on_player_mantled)
 	player.slide_puff_requested.connect(_on_player_slide_puff)
 	player.run_puff_requested.connect(_on_player_run_puff)
+	player.speed_streak_requested.connect(_on_player_speed_streak)
+	player.bhop_dust_requested.connect(_on_player_bhop_dust)
 
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)
@@ -254,6 +256,18 @@ func _on_player_run_puff(world_pos: Vector3, move_dir: Vector3) -> void:
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	vfx_pool.spawn_run_puff(world_pos, move_dir)
+
+
+func _on_player_speed_streak(world_pos: Vector3, move_dir: Vector3, speed_ratio: float) -> void:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
+		return
+	vfx_pool.spawn_speed_streak(world_pos, move_dir, speed_ratio)
+
+
+func _on_player_bhop_dust(world_pos: Vector3, move_dir: Vector3, speed_ratio: float) -> void:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
+		return
+	vfx_pool.spawn_bhop_landing_dust(world_pos, move_dir, speed_ratio)
 
 
 func _on_player_landed(impact_speed: float) -> void:
