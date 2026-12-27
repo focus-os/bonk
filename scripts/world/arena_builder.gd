@@ -1,13 +1,18 @@
 class_name ArenaBuilder
 extends Node3D
 
-const TREE_COUNT: int = 165
-const ROCK_COUNT: int = 120
-const LOG_COUNT: int = 45
-const LANDMARK_MIN_COUNT: int = 10
-const LANDMARK_MAX_COUNT: int = 14
-const GRASS_TUFT_COUNT: int = 300
-const SPAWN_CLEARING_RADIUS: float = 16.0
+const TREE_COUNT: int = 400
+const ROCK_COUNT: int = 212
+const BUSH_COUNT: int = 160
+const LOG_COUNT: int = 48
+const STUMP_COUNT: int = 27
+const LANDMARK_MIN_COUNT: int = 18
+const LANDMARK_MAX_COUNT: int = 22
+const GRASS_TUFT_COUNT: int = 380
+const SPAWN_CLEARING_RADIUS: float = 14.5
+const POCKET_CLEARING_RADIUS: float = 10.5
+const CLUTTER_VIS_RANGE_END: float = 72.0
+const CLUTTER_VIS_RANGE_MARGIN: float = 10.0
 const LIP_OUTWARD_OFFSET: float = 0.05
 const LIP_MAX_DEPTH: float = 1.15
 const GRASS_UV_METERS: float = 4.5
@@ -114,7 +119,7 @@ func get_prop_counts() -> Dictionary:
 
 
 func get_playable_radius() -> float:
-	return TerrainMath.ARENA_RADIUS - 12.0
+	return TerrainMath.ARENA_RADIUS - 10.0
 
 
 func get_playable_bounds() -> Rect2:
@@ -124,11 +129,11 @@ func get_playable_bounds() -> Rect2:
 
 func _build_environment() -> void:
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color.html("#2D5F7D")
-	sky_mat.sky_horizon_color = Color.html("#4E7F96")
+	sky_mat.sky_top_color = Color.html("#5EA8DC")
+	sky_mat.sky_horizon_color = Color.html("#7DB8D6")
 	sky_mat.sky_curve = 0.16
-	sky_mat.ground_horizon_color = Color.html("#45738A")
-	sky_mat.ground_bottom_color = Color.html("#2F5568")
+	sky_mat.ground_horizon_color = Color.html("#6CABCC")
+	sky_mat.ground_bottom_color = Color.html("#4A7E99")
 	sky_mat.ground_curve = 0.25
 	sky_mat.sun_angle_max = 32.0
 	sky_mat.sun_curve = 0.16
@@ -140,18 +145,18 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_color = Color.html("#6D9EB3")
-	env.ambient_light_sky_contribution = 0.55
-	env.ambient_light_energy = 0.92
+	env.ambient_light_color = Color.html("#8EC0D6")
+	env.ambient_light_sky_contribution = 0.58
+	env.ambient_light_energy = 0.96
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = false
 	env.adjustment_enabled = false
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color.html("#4A7A91")
-	env.fog_depth_begin = 34.0
-	env.fog_depth_end = 155.0
-	env.fog_depth_curve = 1.15
+	env.fog_light_color = Color.html("#6CABCC")
+	env.fog_depth_begin = 30.0
+	env.fog_depth_end = 132.0
+	env.fog_depth_curve = 1.08
 	env.fog_sky_affect = 0.0
 
 	var world_env := WorldEnvironment.new()
@@ -201,7 +206,7 @@ func _get_cell_corners_with_rim(gx: int, gz: int, gs: int) -> Vector4:
 	if gx >= 0 and gx < gs and gz >= 0 and gz < gs:
 		return TerrainMath.get_tile_corners(gx, gz)
 
-	# Non-playable outer canyon rim rings (1..RIM_RING_COUNT outside border tiles).
+	# Non-playable outer 2-ring towering enclosed canyon rim (16m-30m above border tiles).
 	var bx: int = clampi(gx, 0, gs - 1)
 	var bz: int = clampi(gz, 0, gs - 1)
 	var border_base: float = TerrainMath.get_tile_base_height(bx, bz)
@@ -211,11 +216,29 @@ func _get_cell_corners_with_rim(gx: int, gz: int, gs: int) -> Vector4:
 	var blend_n: float = clampf(h_noise * 0.62 + wave * 0.38, 0.0, 1.0)
 	var rise: float
 	if ring == 1:
-		rise = lerpf(18.0, 26.0, blend_n)
+		rise = lerpf(16.0, 23.0, blend_n)
 	else:
-		rise = lerpf(26.0, 36.0, blend_n)
+		rise = lerpf(23.0, 30.0, blend_n)
 	var rim_y: float = border_base + rise
 	return Vector4(rim_y, rim_y, rim_y, rim_y)
+
+
+func _grass_corner_tint(wx: float, wz: float, h: float, low_y: float, span_y: float, is_ramp: bool) -> Color:
+	var ht: float = clampf((h - low_y) / maxf(span_y, 0.001), 0.0, 1.0)
+	var und_n: float = clampf(TerrainMath.get_undulation_at(wx, wz) / TerrainMath.UNDULATION_AMP * 0.5 + 0.5, 0.0, 1.0)
+	var blend: float = clampf(ht * 0.78 + und_n * 0.22, 0.0, 1.0)
+	# Richer mossy green in valley floors -> brighter sunlit green on upper ridges.
+	var valley_col := Color(0.76, 0.89, 0.74, 1.0)
+	var ridge_col := Color(1.16, 1.18, 0.96, 1.0)
+	var c: Color = valley_col.lerp(ridge_col, blend)
+	if is_ramp:
+		c = Color(
+			clampf(c.r * 1.10, 0.0, 1.25),
+			clampf(c.g * 1.05, 0.0, 1.25),
+			clampf(c.b * 0.84, 0.0, 1.25),
+			1.0
+		)
+	return c
 
 
 func _build_terrain() -> void:
@@ -231,13 +254,14 @@ func _build_terrain() -> void:
 	var gs: int = TerrainMath.GRID_SIZE
 	var ts: float = TerrainMath.TILE_SIZE
 	var skirt_y: float = TerrainMath.get_skirt_y()
+	var low_y: float = TerrainMath.get_lowest_y()
+	var span_y: float = maxf(TerrainMath.get_highest_y() - low_y, 1.0)
 	var outer_min: int = -RIM_RING_COUNT
 	var outer_max: int = gs + RIM_RING_COUNT - 1
 
-	var ramp_tint := Color(1.12, 1.06, 0.84)
 	var wall_top_tint := Color(1.04, 1.00, 0.94)
-	var wall_bot_tint := Color(0.76, 0.71, 0.68)
-	var rim_top_tint := Color(0.78, 0.86, 0.82, 1.0)
+	var wall_bot_tint := Color(0.72, 0.66, 0.62)
+	var rim_top_tint := Color(0.78, 0.88, 0.80, 1.0)
 
 	for gz: int in range(outer_min, outer_max + 1):
 		var z0: float = TerrainMath.tile_min_z(gz)
@@ -264,23 +288,13 @@ func _build_terrain() -> void:
 			var col_sw: Color
 
 			if is_playable:
-				var tier: int = TerrainMath.get_tile_tier(gx, gz)
-				var rdir: int = TerrainMath.get_ramp_dir(gx, gz)
-				var tier_val: float = lerpf(0.88, 1.12, float(tier) / float(TerrainMath.MAX_TIER))
-				var base_tint := Color(tier_val, tier_val, tier_val, 1.0)
-				if rdir != TerrainMath.RAMP_FLAT:
-					base_tint = Color(
-						clampf(tier_val * ramp_tint.r, 0.0, 1.25),
-						clampf(tier_val * ramp_tint.g, 0.0, 1.25),
-						clampf(tier_val * ramp_tint.b, 0.0, 1.25),
-						1.0
-					)
-				col_nw = base_tint * _corner_top_ao(gx, gz, 0, 0, h_nw)
-				col_ne = base_tint * _corner_top_ao(gx, gz, 1, 0, h_ne)
-				col_se = base_tint * _corner_top_ao(gx, gz, 1, 1, h_se)
-				col_sw = base_tint * _corner_top_ao(gx, gz, 0, 1, h_sw)
+				var is_ramp: bool = TerrainMath.get_ramp_dir(gx, gz) != TerrainMath.RAMP_FLAT
+				col_nw = _grass_corner_tint(x0, z0, h_nw, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 0, 0, h_nw)
+				col_ne = _grass_corner_tint(x1, z0, h_ne, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 1, 0, h_ne)
+				col_se = _grass_corner_tint(x1, z1, h_se, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 1, 1, h_se)
+				col_sw = _grass_corner_tint(x0, z1, h_sw, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 0, 1, h_sw)
 			else:
-				var rim_shade: float = lerpf(0.88, 1.04, _rim_hash01(gx + 19, gz - 11))
+				var rim_shade: float = lerpf(0.86, 1.06, _rim_hash01(gx + 19, gz - 11))
 				var rc := Color(rim_top_tint.r * rim_shade, rim_top_tint.g * rim_shade, rim_top_tint.b * rim_shade, 1.0)
 				col_nw = rc
 				col_ne = rc
@@ -562,34 +576,36 @@ func _add_uv_quad(
 	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2, uv_d: Vector2,
 	col_a: Color, col_b: Color, col_c: Color, col_d: Color
 ) -> void:
-	var normal: Vector3 = (c - a).cross(b - a).normalized()
-
-	st.set_normal(normal)
+	# Exact NW->SE diagonal matching TerrainMath.get_height_at and 2-prism colliders:
+	# Triangle 0: (NW=a, NE=b, SE=c), Triangle 1: (NW=a, SE=c, SW=d).
+	var n0: Vector3 = (c - a).cross(b - a).normalized()
+	st.set_normal(n0)
 	st.set_uv(uv_a)
 	st.set_color(col_a)
 	st.add_vertex(a)
 
-	st.set_normal(normal)
+	st.set_normal(n0)
 	st.set_uv(uv_b)
 	st.set_color(col_b)
 	st.add_vertex(b)
 
-	st.set_normal(normal)
+	st.set_normal(n0)
 	st.set_uv(uv_c)
 	st.set_color(col_c)
 	st.add_vertex(c)
 
-	st.set_normal(normal)
+	var n1: Vector3 = (d - a).cross(c - a).normalized()
+	st.set_normal(n1)
 	st.set_uv(uv_a)
 	st.set_color(col_a)
 	st.add_vertex(a)
 
-	st.set_normal(normal)
+	st.set_normal(n1)
 	st.set_uv(uv_c)
 	st.set_color(col_c)
 	st.add_vertex(c)
 
-	st.set_normal(normal)
+	st.set_normal(n1)
 	st.set_uv(uv_d)
 	st.set_color(col_d)
 	st.add_vertex(d)
@@ -601,7 +617,7 @@ func _add_uv_quad(
 
 func _collect_prop_tiles(require_clear_ramp_lane: bool = true) -> Array[Vector2i]:
 	var tiles: Array[Vector2i] = []
-	var max_r: float = get_playable_radius() + 2.0
+	var max_r: float = TerrainMath.ARENA_RADIUS - 3.5
 	for gz: int in range(TerrainMath.GRID_SIZE):
 		for gx: int in range(TerrainMath.GRID_SIZE):
 			if not TerrainMath.is_flat_prop_tile(gx, gz):
@@ -615,105 +631,357 @@ func _collect_prop_tiles(require_clear_ramp_lane: bool = true) -> Array[Vector2i
 	return tiles
 
 
+func _is_cliff_edge_tile(gx: int, gz: int) -> bool:
+	var t: int = TerrainMath.get_tile_tier(gx, gz)
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for d: Vector2i in dirs:
+		var nx: int = gx + d.x
+		var nz: int = gz + d.y
+		if nx < 0 or nx >= TerrainMath.GRID_SIZE or nz < 0 or nz >= TerrainMath.GRID_SIZE:
+			return true
+		if TerrainMath.get_tile_tier(nx, nz) != t:
+			return true
+	return false
+
+
+func _is_cliff_base_tile(gx: int, gz: int) -> bool:
+	var t: int = TerrainMath.get_tile_tier(gx, gz)
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for d: Vector2i in dirs:
+		var nx: int = gx + d.x
+		var nz: int = gz + d.y
+		if nx < 0 or nx >= TerrainMath.GRID_SIZE or nz < 0 or nz >= TerrainMath.GRID_SIZE:
+			return true
+		if TerrainMath.get_tile_tier(nx, nz) > t:
+			return true
+	return false
+
+
+func _is_in_clearing_zone(pos2: Vector2, pad: float = 0.0) -> bool:
+	if pos2.length() < SPAWN_CLEARING_RADIUS + pad:
+		return true
+	var centers: Array[Vector2] = TerrainMath.get_clearing_centers()
+	for ci: int in range(1, centers.size()):
+		if pos2.distance_to(centers[ci]) < POCKET_CLEARING_RADIUS + pad:
+			return true
+	return false
+
+
+func _is_on_valid_flat_spot(pos2: Vector2, max_r: float) -> bool:
+	if pos2.length() > max_r:
+		return false
+	if absf(pos2.x) > TerrainMath.HALF_WORLD - 2.2 or absf(pos2.y) > TerrainMath.HALF_WORLD - 2.2:
+		return false
+	var gx: int = TerrainMath.world_to_tile_x(pos2.x)
+	var gz: int = TerrainMath.world_to_tile_z(pos2.y)
+	if not TerrainMath.is_flat_prop_tile(gx, gz):
+		return false
+	if TerrainMath.is_clearing_tile(gx, gz):
+		return false
+	# Keep a clean navigable lane directly through ramp mouths without emptying entire neighbor tiles.
+	var cx: float = TerrainMath.tile_center(gx, gz).x
+	var cz: float = TerrainMath.tile_center(gx, gz).y
+	var lx: float = pos2.x - cx
+	var lz: float = pos2.y - cz
+	var half_t: float = TerrainMath.TILE_SIZE * 0.5
+	var lane_half_w: float = 3.6
+	var lane_depth: float = 4.6
+	if gz > 0 and TerrainMath.get_ramp_dir(gx, gz - 1) in [TerrainMath.RAMP_N, TerrainMath.RAMP_S]:
+		if absf(lx) < lane_half_w and lz < -half_t + lane_depth:
+			return false
+	if gz < TerrainMath.GRID_SIZE - 1 and TerrainMath.get_ramp_dir(gx, gz + 1) in [TerrainMath.RAMP_N, TerrainMath.RAMP_S]:
+		if absf(lx) < lane_half_w and lz > half_t - lane_depth:
+			return false
+	if gx < TerrainMath.GRID_SIZE - 1 and TerrainMath.get_ramp_dir(gx + 1, gz) in [TerrainMath.RAMP_E, TerrainMath.RAMP_W]:
+		if absf(lz) < lane_half_w and lx > half_t - lane_depth:
+			return false
+	if gx > 0 and TerrainMath.get_ramp_dir(gx - 1, gz) in [TerrainMath.RAMP_E, TerrainMath.RAMP_W]:
+		if absf(lz) < lane_half_w and lx < -half_t + lane_depth:
+			return false
+	return true
+
+
+func _pick_near_cliff_point(
+	tile: Vector2i,
+	rng: RandomNumberGenerator,
+	want_base: bool,
+	edge_margin: float
+) -> Vector2:
+	var gx: int = tile.x
+	var gz: int = tile.y
+	var t: int = TerrainMath.get_tile_tier(gx, gz)
+	var c: Vector2 = TerrainMath.tile_center(gx, gz)
+	var half_t: float = TerrainMath.TILE_SIZE * 0.5
+	var edge_dirs: Array[Vector2i] = []
+	var dirs: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+	for d: Vector2i in dirs:
+		var nx: int = gx + d.x
+		var nz: int = gz + d.y
+		var out_of_grid: bool = (nx < 0 or nx >= TerrainMath.GRID_SIZE or nz < 0 or nz >= TerrainMath.GRID_SIZE)
+		if out_of_grid:
+			edge_dirs.append(d)
+			continue
+		var nt: int = TerrainMath.get_tile_tier(nx, nz)
+		if want_base and nt > t:
+			edge_dirs.append(d)
+		elif not want_base and nt != t:
+			edge_dirs.append(d)
+	if edge_dirs.is_empty():
+		return Vector2(
+			c.x + rng.randf_range(-half_t + 1.8, half_t - 1.8),
+			c.y + rng.randf_range(-half_t + 1.8, half_t - 1.8)
+		)
+	var chosen: Vector2i = edge_dirs[rng.randi_range(0, edge_dirs.size() - 1)]
+	var off: float = rng.randf_range(half_t - edge_margin, half_t - 1.25)
+	var tang: float = rng.randf_range(-half_t + 1.6, half_t - 1.6)
+	if chosen.x != 0:
+		return Vector2(c.x + float(chosen.x) * off, c.y + tang)
+	return Vector2(c.x + tang, c.y + float(chosen.y) * off)
+
+
 func _build_props() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = TerrainMath.get_seed() ^ 0x51A9F3
 
-	var prop_tiles: Array[Vector2i] = _collect_prop_tiles(true)
 	var flat_tiles: Array[Vector2i] = _collect_prop_tiles(false)
-	var placed_positions: Array[Vector2] = []
-	var ts_half: float = TerrainMath.TILE_SIZE * 0.5
-	var max_r: float = TerrainMath.ARENA_RADIUS - 5.5
+	var edge_tiles: Array[Vector2i] = []
+	var cliff_base_tiles: Array[Vector2i] = []
+	var inner_tiles: Array[Vector2i] = []
+	for tile: Vector2i in flat_tiles:
+		if TerrainMath.is_clearing_tile(tile.x, tile.y):
+			continue
+		if _is_cliff_edge_tile(tile.x, tile.y):
+			edge_tiles.append(tile)
+		if _is_cliff_base_tile(tile.x, tile.y):
+			cliff_base_tiles.append(tile)
+		else:
+			inner_tiles.append(tile)
 
-	# 1) Towering forest trees (10m-16m tall) on flat tiles with clear lanes around ramps.
+	var placed_trees: Array[Vector2] = []
+	var placed_rocks: Array[Vector2] = []
+	var placed_logs: Array[Vector2] = []
+	var ts_half: float = TerrainMath.TILE_SIZE * 0.5
+	var max_r: float = TerrainMath.ARENA_RADIUS - 3.2
+
+	# Build 18 organic grove centers weighted heavily toward valley edges & ridge crests.
+	var grove_centers: Array[Vector2] = []
+	var grove_pool: Array[Vector2i] = edge_tiles if edge_tiles.size() >= 18 else flat_tiles
+	for _gi: int in range(18):
+		if grove_pool.is_empty():
+			break
+		var gt: Vector2i = grove_pool[rng.randi_range(0, grove_pool.size() - 1)]
+		var gc: Vector2 = TerrainMath.tile_center(gt.x, gt.y) + Vector2(
+			rng.randf_range(-ts_half * 0.45, ts_half * 0.45),
+			rng.randf_range(-ts_half * 0.45, ts_half * 0.45)
+		)
+		if not _is_in_clearing_zone(gc, -2.0):
+			grove_centers.append(gc)
+
+	# 1) Dense Forest Trees (380-420 instances, target 400; 9.5m-14.5m tall).
+	# Clustered heavily in organic forest groves and lining cliff rims/ridge crests.
 	var tree_transforms: Array[Transform3D] = []
 	var tree_colors: Array[Color] = []
 	var attempts: int = 0
-	while tree_transforms.size() < TREE_COUNT and attempts < 14000 and not prop_tiles.is_empty():
+	var min_tree_dist: float = 4.6
+	while tree_transforms.size() < TREE_COUNT and attempts < 45000 and not flat_tiles.is_empty():
 		attempts += 1
-		var tile: Vector2i = prop_tiles[rng.randi_range(0, prop_tiles.size() - 1)]
-		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
-		var pos2 := Vector2(
-			c.x + rng.randf_range(-ts_half * 0.72, ts_half * 0.72),
-			c.y + rng.randf_range(-ts_half * 0.72, ts_half * 0.72)
-		)
-		var dist: float = pos2.length()
-		if dist < SPAWN_CLEARING_RADIUS + 3.0 or dist > max_r:
+		if attempts == 18000:
+			min_tree_dist = 4.0
+		elif attempts == 30000:
+			min_tree_dist = 3.5
+
+		var pos2: Vector2
+		var mode: float = rng.randf()
+		if mode < 0.62 and not grove_centers.is_empty():
+			var gc: Vector2 = grove_centers[rng.randi_range(0, grove_centers.size() - 1)]
+			var ang: float = rng.randf_range(0.0, TAU)
+			var rad: float = sqrt(rng.randf()) * rng.randf_range(10.0, 22.0)
+			pos2 = gc + Vector2(cos(ang) * rad, sin(ang) * rad)
+		elif mode < 0.88 and not edge_tiles.is_empty():
+			var et: Vector2i = edge_tiles[rng.randi_range(0, edge_tiles.size() - 1)]
+			pos2 = _pick_near_cliff_point(et, rng, false, 4.6)
+		else:
+			var ft: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+			var c: Vector2 = TerrainMath.tile_center(ft.x, ft.y)
+			pos2 = Vector2(
+				c.x + rng.randf_range(-ts_half + 1.5, ts_half - 1.5),
+				c.y + rng.randf_range(-ts_half + 1.5, ts_half - 1.5)
+			)
+
+		if _is_in_clearing_zone(pos2, 0.5):
 			continue
-		if _is_too_close(pos2, placed_positions, 10.5):
+		if not _is_on_valid_flat_spot(pos2, max_r):
 			continue
-		placed_positions.append(pos2)
+		if _is_too_close(pos2, placed_trees, min_tree_dist):
+			continue
+
+		placed_trees.append(pos2)
 		_tree_positions.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s: float = rng.randf_range(0.84, 1.24)
-		var sy: float = rng.randf_range(0.80, 1.28)
+		var s: float = rng.randf_range(0.78, 1.14)
+		var sy: float = rng.randf_range(0.76, 1.15) # base 12.6m -> 9.58m..14.49m tall
 		var yaw: float = rng.randf_range(0.0, TAU)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, sy, s))
-		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.18, pos2.y)))
+		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.22, pos2.y)))
 		# Trunk-only collider so Gladius runs freely underneath elevated canopies.
-		_obstacle_records.append({"pos": pos2, "y": h, "radius": 0.95 * s, "height": 7.0 * sy})
+		_obstacle_records.append({"pos": pos2, "y": h, "radius": 0.78 * s, "height": 6.5 * sy})
 
-		var tint: float = rng.randf_range(0.86, 1.08)
-		tree_colors.append(Color(tint * rng.randf_range(0.92, 1.04), tint, tint * rng.randf_range(0.88, 1.02)))
+		var tint: float = rng.randf_range(0.84, 1.09)
+		tree_colors.append(Color(tint * rng.randf_range(0.90, 1.04), tint, tint * rng.randf_range(0.86, 1.02)))
 
-	# 2) Giant jagged mossy boulders (2.5m-5.5m tall, towering over Gladius).
+	# 2) Jagged Boulders (200-220 instances, target 212; 1.8m-4.6m tall).
+	# Clustered heavily at cliff bases and tucked around tree groves.
 	var rock_transforms: Array[Transform3D] = []
 	var rock_colors: Array[Color] = []
 	attempts = 0
-	var rock_pool: Array[Vector2i] = prop_tiles if prop_tiles.size() >= 10 else flat_tiles
-	while rock_transforms.size() < ROCK_COUNT and attempts < 14000 and not rock_pool.is_empty():
+	var min_rock_dist: float = 3.0
+	while rock_transforms.size() < ROCK_COUNT and attempts < 36000 and not flat_tiles.is_empty():
 		attempts += 1
-		var tile: Vector2i = rock_pool[rng.randi_range(0, rock_pool.size() - 1)]
-		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
-		var pos2 := Vector2(
-			c.x + rng.randf_range(-ts_half * 0.74, ts_half * 0.74),
-			c.y + rng.randf_range(-ts_half * 0.74, ts_half * 0.74)
-		)
-		var dist: float = pos2.length()
-		if dist < SPAWN_CLEARING_RADIUS or dist > max_r:
-			continue
-		if _is_too_close(pos2, placed_positions, 6.8):
-			continue
-		placed_positions.append(pos2)
-		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s_xz: float = rng.randf_range(0.82, 1.48)
-		var s_y: float = rng.randf_range(0.66, 1.44) # base height 3.8m -> 2.5m..5.5m tall
-		var yaw: float = rng.randf_range(0.0, TAU)
-		var basis := Basis.from_euler(Vector3(rng.randf_range(-0.07, 0.07), yaw, rng.randf_range(-0.07, 0.07))).scaled(
-			Vector3(s_xz * rng.randf_range(0.88, 1.22), s_y, s_xz * rng.randf_range(0.88, 1.22))
-		)
-		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.28 * s_y, pos2.y)))
-		_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.85 * s_xz, "height": 3.5 * s_y})
+		if attempts == 15000:
+			min_rock_dist = 2.4
+		elif attempts == 25000:
+			min_rock_dist = 2.0
 
-		var shade: float = rng.randf_range(0.84, 1.08)
+		var pos2: Vector2
+		var mode: float = rng.randf()
+		if mode < 0.56 and not cliff_base_tiles.is_empty():
+			var bt: Vector2i = cliff_base_tiles[rng.randi_range(0, cliff_base_tiles.size() - 1)]
+			pos2 = _pick_near_cliff_point(bt, rng, true, 3.8)
+		elif mode < 0.88 and not placed_trees.is_empty():
+			var anchor: Vector2 = placed_trees[rng.randi_range(0, placed_trees.size() - 1)]
+			var ang: float = rng.randf_range(0.0, TAU)
+			var rad: float = rng.randf_range(2.2, 4.8)
+			pos2 = anchor + Vector2(cos(ang) * rad, sin(ang) * rad)
+		else:
+			var ft: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+			var c: Vector2 = TerrainMath.tile_center(ft.x, ft.y)
+			pos2 = Vector2(
+				c.x + rng.randf_range(-ts_half + 1.4, ts_half - 1.4),
+				c.y + rng.randf_range(-ts_half + 1.4, ts_half - 1.4)
+			)
+
+		if _is_in_clearing_zone(pos2, -0.5):
+			continue
+		if not _is_on_valid_flat_spot(pos2, max_r):
+			continue
+		if _is_too_close(pos2, placed_trees, 2.2):
+			continue
+		if _is_too_close(pos2, placed_rocks, min_rock_dist):
+			continue
+
+		placed_rocks.append(pos2)
+		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
+		var s_y: float = rng.randf_range(0.48, 1.21) # base height 3.8m -> 1.82m..4.60m tall
+		var s_xz: float = rng.randf_range(0.66, 1.24)
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var basis := Basis.from_euler(Vector3(rng.randf_range(-0.08, 0.08), yaw, rng.randf_range(-0.08, 0.08))).scaled(
+			Vector3(s_xz * rng.randf_range(0.86, 1.20), s_y, s_xz * rng.randf_range(0.86, 1.20))
+		)
+		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.24 * s_y, pos2.y)))
+		_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.42 * s_xz, "height": 3.4 * s_y})
+
+		var shade: float = rng.randf_range(0.82, 1.09)
 		rock_colors.append(Color(shade * 0.98, shade, shade * 1.03))
 
-	# 3) Mossy fallen logs (~45 across the forest floor).
+	# 3) Chunky Low-Poly Bushes / Ferns (160 instances, NON-COLLIDING, visibility_range_end = 72m).
+	# Grouped tightly around tree trunks, boulders, and cliff bases for lush cohesive ground cover.
+	var bush_transforms: Array[Transform3D] = []
+	var bush_colors: Array[Color] = []
+	attempts = 0
+	while bush_transforms.size() < BUSH_COUNT and attempts < 14000 and not flat_tiles.is_empty():
+		attempts += 1
+		var pos2: Vector2
+		var mode: float = rng.randf()
+		if mode < 0.45 and not placed_trees.is_empty():
+			var anchor: Vector2 = placed_trees[rng.randi_range(0, placed_trees.size() - 1)]
+			var ang: float = rng.randf_range(0.0, TAU)
+			var rad: float = rng.randf_range(1.3, 3.6)
+			pos2 = anchor + Vector2(cos(ang) * rad, sin(ang) * rad)
+		elif mode < 0.78 and not placed_rocks.is_empty():
+			var anchor: Vector2 = placed_rocks[rng.randi_range(0, placed_rocks.size() - 1)]
+			var ang: float = rng.randf_range(0.0, TAU)
+			var rad: float = rng.randf_range(1.4, 3.4)
+			pos2 = anchor + Vector2(cos(ang) * rad, sin(ang) * rad)
+		elif not cliff_base_tiles.is_empty():
+			var bt: Vector2i = cliff_base_tiles[rng.randi_range(0, cliff_base_tiles.size() - 1)]
+			pos2 = _pick_near_cliff_point(bt, rng, true, 3.2)
+		else:
+			var ft: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+			pos2 = TerrainMath.tile_center(ft.x, ft.y)
+
+		if not _is_on_valid_flat_spot(pos2, max_r):
+			continue
+		if _is_in_clearing_zone(pos2, -3.2):
+			continue
+		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
+		var s: float = rng.randf_range(0.76, 1.38)
+		var sy: float = s * rng.randf_range(0.78, 1.24)
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, sy, s))
+		bush_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.08, pos2.y)))
+		var bc: Color = Color.html("#2D6B2A").lerp(Color.html("#5CA340"), rng.randf())
+		var bshade: float = rng.randf_range(0.86, 1.08)
+		bush_colors.append(Color(clampf(bc.r * bshade, 0.0, 1.0), clampf(bc.g * bshade, 0.0, 1.0), clampf(bc.b * bshade, 0.0, 1.0)))
+
+	# 4) Mossy Fallen Logs (48) & Stumps (27) = 75 instances clustered in groves.
 	var log_transforms: Array[Transform3D] = []
 	var log_colors: Array[Color] = []
 	attempts = 0
-	while log_transforms.size() < LOG_COUNT and attempts < 8000 and not prop_tiles.is_empty():
+	while log_transforms.size() < LOG_COUNT and attempts < 14000 and not placed_trees.is_empty():
 		attempts += 1
-		var tile: Vector2i = prop_tiles[rng.randi_range(0, prop_tiles.size() - 1)]
-		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
-		var pos2 := Vector2(
-			c.x + rng.randf_range(-ts_half * 0.65, ts_half * 0.65),
-			c.y + rng.randf_range(-ts_half * 0.65, ts_half * 0.65)
-		)
-		var dist: float = pos2.length()
-		if dist < SPAWN_CLEARING_RADIUS + 2.5 or dist > max_r - 2.0:
+		var anchor: Vector2 = placed_trees[rng.randi_range(0, placed_trees.size() - 1)]
+		var ang: float = rng.randf_range(0.0, TAU)
+		var rad: float = rng.randf_range(2.6, 7.2)
+		var pos2: Vector2 = anchor + Vector2(cos(ang) * rad, sin(ang) * rad)
+		if _is_in_clearing_zone(pos2, 0.5):
 			continue
-		if _is_too_close(pos2, placed_positions, 7.8):
+		if not _is_on_valid_flat_spot(pos2, max_r - 1.5):
 			continue
-		placed_positions.append(pos2)
+		if _is_too_close(pos2, placed_trees, 2.3):
+			continue
+		if _is_too_close(pos2, placed_rocks, 2.6):
+			continue
+		if _is_too_close(pos2, placed_logs, 4.5):
+			continue
+		placed_logs.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s: float = rng.randf_range(0.92, 1.38)
+		var s: float = rng.randf_range(0.82, 1.24)
 		var yaw: float = rng.randf_range(0.0, TAU)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s, s))
-		log_transforms.append(Transform3D(basis, Vector3(pos2.x, h + 0.36 * s, pos2.y)))
-		_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.85 * s, "height": 1.45 * s})
-		var lshade: float = rng.randf_range(0.86, 1.08)
+		log_transforms.append(Transform3D(basis, Vector3(pos2.x, h + 0.32 * s, pos2.y)))
+		_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.65 * s, "height": 1.35 * s})
+		var lshade: float = rng.randf_range(0.84, 1.08)
 		log_colors.append(Color(lshade, lshade * 0.98, lshade * 0.95))
+
+	var stump_transforms: Array[Transform3D] = []
+	var stump_colors: Array[Color] = []
+	attempts = 0
+	while stump_transforms.size() < STUMP_COUNT and attempts < 10000 and not placed_trees.is_empty():
+		attempts += 1
+		var anchor: Vector2 = placed_trees[rng.randi_range(0, placed_trees.size() - 1)]
+		var ang: float = rng.randf_range(0.0, TAU)
+		var rad: float = rng.randf_range(2.2, 6.2)
+		var pos2: Vector2 = anchor + Vector2(cos(ang) * rad, sin(ang) * rad)
+		if _is_in_clearing_zone(pos2, 0.5):
+			continue
+		if not _is_on_valid_flat_spot(pos2, max_r - 1.0):
+			continue
+		if _is_too_close(pos2, placed_trees, 2.0):
+			continue
+		if _is_too_close(pos2, placed_rocks, 2.0):
+			continue
+		if _is_too_close(pos2, placed_logs, 3.0):
+			continue
+		placed_logs.append(pos2)
+		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
+		var s: float = rng.randf_range(0.80, 1.32)
+		var sy: float = rng.randf_range(0.78, 1.28)
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, sy, s))
+		stump_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.08, pos2.y)))
+		_obstacle_records.append({"pos": pos2, "y": h, "radius": 0.92 * s, "height": 1.15 * sy})
+		var sshade: float = rng.randf_range(0.85, 1.08)
+		stump_colors.append(Color(sshade, sshade * 0.98, sshade * 0.94))
 
 	var prop_mat := StandardMaterial3D.new()
 	prop_mat.vertex_color_use_as_albedo = true
@@ -737,11 +1005,16 @@ func _build_props() -> void:
 
 	_add_multimesh("RoundCanopyTrees", _build_round_canopy_tree_mesh(), tree_mat_override, tree_transforms, tree_colors)
 	_add_multimesh("Rocks", _build_rock_mesh(), prop_mat, rock_transforms, rock_colors)
+	_add_multimesh("Bushes", _build_bush_mesh(), prop_mat, bush_transforms, bush_colors, CLUTTER_VIS_RANGE_END)
 	_add_multimesh("FallenLogs", _build_fallen_log_mesh(), prop_mat, log_transforms, log_colors)
+	_add_multimesh("TreeStumps", _build_stump_mesh(), prop_mat, stump_transforms, stump_colors)
 
 	_prop_counts["trees"] = tree_transforms.size()
 	_prop_counts["rocks"] = rock_transforms.size()
-	_prop_counts["logs"] = log_transforms.size()
+	_prop_counts["bushes"] = bush_transforms.size()
+	_prop_counts["logs"] = log_transforms.size() + stump_transforms.size()
+	_prop_counts["fallen_logs"] = log_transforms.size()
+	_prop_counts["stumps"] = stump_transforms.size()
 
 
 func _build_landmarks() -> void:
@@ -749,7 +1022,7 @@ func _build_landmarks() -> void:
 	rng.seed = TerrainMath.get_seed() ^ 0x909137
 
 	var target_count: int = rng.randi_range(LANDMARK_MIN_COUNT, LANDMARK_MAX_COUNT)
-	var prop_tiles: Array[Vector2i] = _collect_prop_tiles(true)
+	var prop_tiles: Array[Vector2i] = _collect_prop_tiles(false)
 	var placed: Array[Vector2] = []
 
 	var arch_transforms: Array[Transform3D] = []
@@ -761,22 +1034,35 @@ func _build_landmarks() -> void:
 
 	var attempts: int = 0
 	var total_placed: int = 0
-	while total_placed < target_count and attempts < 6000 and not prop_tiles.is_empty():
+	var min_ruin_dist: float = 18.0
+	var min_tree_dist: float = 3.8
+	while total_placed < target_count and attempts < 14000 and not prop_tiles.is_empty():
 		attempts += 1
+		if attempts == 6000:
+			min_ruin_dist = 13.5
+			min_tree_dist = 2.6
+		elif attempts == 10000:
+			min_ruin_dist = 10.0
+			min_tree_dist = 1.8
+
 		var tile: Vector2i = prop_tiles[rng.randi_range(0, prop_tiles.size() - 1)]
-		var pos2: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
-		var dist: float = pos2.length()
-		if dist < 28.0 or dist > get_playable_radius() - 8.0:
+		if TerrainMath.is_clearing_tile(tile.x, tile.y):
 			continue
-		if _is_too_close(pos2, placed, 28.0):
+		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+		var pos2: Vector2 = c + Vector2(rng.randf_range(-2.6, 2.6), rng.randf_range(-2.6, 2.6))
+		if pos2.length() < 20.0 or pos2.length() > get_playable_radius() - 3.0:
 			continue
-		if _is_too_close(pos2, _tree_positions, 7.5):
+		if not _is_on_valid_flat_spot(pos2, get_playable_radius() - 2.0):
+			continue
+		if _is_too_close(pos2, placed, min_ruin_dist):
+			continue
+		if _is_too_close(pos2, _tree_positions, min_tree_dist):
 			continue
 		placed.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var s: float = rng.randf_range(0.84, 1.18)
-		var sy: float = rng.randf_range(0.80, 1.24)
+		var s: float = rng.randf_range(0.80, 1.15)
+		var sy: float = rng.randf_range(0.78, 1.22)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, sy, s))
 		var xform := Transform3D(basis, Vector3(pos2.x, h - 0.25, pos2.y))
 		var shade: float = rng.randf_range(0.88, 1.06)
@@ -789,16 +1075,16 @@ func _build_landmarks() -> void:
 			# Twin pillar colliders so Gladius runs cleanly underneath the towering archway.
 			var right_dir := Vector2(cos(yaw), -sin(yaw))
 			var half_span: float = 3.25 * s
-			_obstacle_records.append({"pos": pos2 - right_dir * half_span, "y": h, "radius": 1.1 * s, "height": 9.2 * sy})
-			_obstacle_records.append({"pos": pos2 + right_dir * half_span, "y": h, "radius": 1.1 * s, "height": 9.2 * sy})
+			_obstacle_records.append({"pos": pos2 - right_dir * half_span, "y": h, "radius": 1.05 * s, "height": 9.2 * sy})
+			_obstacle_records.append({"pos": pos2 + right_dir * half_span, "y": h, "radius": 1.05 * s, "height": 9.2 * sy})
 		elif kind == 1:
 			pillar_transforms.append(xform)
 			pillar_colors.append(col)
-			_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.65 * s, "height": 9.2 * sy})
+			_obstacle_records.append({"pos": pos2, "y": h, "radius": 1.55 * s, "height": 9.2 * sy})
 		else:
 			tower_transforms.append(xform)
 			tower_colors.append(col)
-			_obstacle_records.append({"pos": pos2, "y": h, "radius": 3.4 * s, "height": 9.5 * sy})
+			_obstacle_records.append({"pos": pos2, "y": h, "radius": 3.1 * s, "height": 9.5 * sy})
 		total_placed += 1
 
 	var landmark_mat := StandardMaterial3D.new()
@@ -821,20 +1107,35 @@ func _build_grass_tufts() -> void:
 	var transforms: Array[Transform3D] = []
 	var colors: Array[Color] = []
 	var ts_half: float = TerrainMath.TILE_SIZE * 0.5
-	var max_r_sq: float = (TerrainMath.ARENA_RADIUS - 5.0) * (TerrainMath.ARENA_RADIUS - 5.0)
+	var max_r_sq: float = (TerrainMath.ARENA_RADIUS - 3.5) * (TerrainMath.ARENA_RADIUS - 3.5)
 	var attempts: int = 0
-	while transforms.size() < GRASS_TUFT_COUNT and attempts < 8000 and not flat_tiles.is_empty():
+	while transforms.size() < GRASS_TUFT_COUNT and attempts < 12000 and not flat_tiles.is_empty():
 		attempts += 1
-		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
-		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
-		var px: float = c.x + rng.randf_range(-ts_half * 0.85, ts_half * 0.85)
-		var pz: float = c.y + rng.randf_range(-ts_half * 0.85, ts_half * 0.85)
+		var px: float
+		var pz: float
+		if rng.randf() < 0.62 and not _tree_positions.is_empty():
+			var anchor: Vector2 = _tree_positions[rng.randi_range(0, _tree_positions.size() - 1)]
+			var ang: float = rng.randf_range(0.0, TAU)
+			var rad: float = rng.randf_range(1.1, 5.2)
+			px = anchor.x + cos(ang) * rad
+			pz = anchor.y + sin(ang) * rad
+		else:
+			var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+			var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+			px = c.x + rng.randf_range(-ts_half * 0.85, ts_half * 0.85)
+			pz = c.y + rng.randf_range(-ts_half * 0.85, ts_half * 0.85)
 		if px * px + pz * pz > max_r_sq:
 			continue
+		if absf(px) > TerrainMath.HALF_WORLD - 2.0 or absf(pz) > TerrainMath.HALF_WORLD - 2.0:
+			continue
+		var gx: int = TerrainMath.world_to_tile_x(px)
+		var gz: int = TerrainMath.world_to_tile_z(pz)
+		if not TerrainMath.is_flat_tile(gx, gz):
+			continue
 		var h: float = TerrainMath.get_height(px, pz)
-		var s: float = rng.randf_range(0.85, 1.48)
+		var s: float = rng.randf_range(0.85, 1.52)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.90, 1.35), s))
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.90, 1.38), s))
 		transforms.append(Transform3D(basis, Vector3(px, h - 0.04, pz)))
 		var base_col := Color.html("#366C2D").lerp(Color.html("#5EA342"), rng.randf())
 		var shade: float = rng.randf_range(0.88, 1.10)
@@ -847,7 +1148,7 @@ func _build_grass_tufts() -> void:
 	grass_mat.metallic = 0.0
 	grass_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
-	_add_multimesh("GrassTufts", _build_grass_tuft_mesh(), grass_mat, transforms, colors)
+	_add_multimesh("GrassTufts", _build_grass_tuft_mesh(), grass_mat, transforms, colors, CLUTTER_VIS_RANGE_END)
 	_prop_counts["tufts"] = transforms.size()
 
 
@@ -856,7 +1157,8 @@ func _add_multimesh(
 	mesh: ArrayMesh,
 	mat: Material,
 	transforms: Array[Transform3D],
-	colors: Array[Color]
+	colors: Array[Color],
+	vis_range_end: float = 0.0
 ) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -872,6 +1174,10 @@ func _add_multimesh(
 	mmi.multimesh = mm
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if vis_range_end > 0.0:
+		mmi.visibility_range_end = vis_range_end
+		mmi.visibility_range_end_margin = CLUTTER_VIS_RANGE_MARGIN
+		mmi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_SELF
 	add_child(mmi)
 	return mmi
 
@@ -982,6 +1288,40 @@ func _build_fallen_log_mesh() -> ArrayMesh:
 	# Blocky moss patches clinging to the top of the fallen log.
 	_add_box_prism(st, Vector3(-0.85, 0.42, 0.06), Vector3(0.72, 0.14, 0.34), moss)
 	_add_box_prism(st, Vector3(1.05, 0.38, -0.08), Vector3(0.56, 0.13, 0.30), moss.lightened(0.08))
+	return st.commit()
+
+
+func _build_bush_mesh() -> ArrayMesh:
+	# Chunky low-poly PS1 bush / fern cluster (non-colliding lush forest floor cover).
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_add_blocky_canopy_lobe(st, Vector3(0.0, 0.58, 0.0), Vector3(0.92, 0.68, 0.90), Color(0.58, 0.68, 0.56), Color(1.0, 1.0, 0.96))
+	_add_blocky_canopy_lobe(st, Vector3(0.58, 0.40, 0.28), Vector3(0.58, 0.46, 0.56), Color(0.52, 0.62, 0.50), Color(0.92, 0.96, 0.88))
+	_add_blocky_canopy_lobe(st, Vector3(-0.52, 0.44, -0.26), Vector3(0.62, 0.48, 0.58), Color(0.54, 0.64, 0.52), Color(0.96, 1.0, 0.92))
+	return st.commit()
+
+
+func _build_stump_mesh() -> ArrayMesh:
+	# Chunky mossy tree stump (~1.15m tall).
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var bark_dark := Color.html("#472C1A")
+	var bark_mid := Color.html("#674227")
+	var wood_top := Color.html("#AC875B")
+	var moss := Color.html("#458436")
+
+	_add_cylinder_prism(st, 0.0, 0.38, 1.08, 0.82, 7, bark_dark)
+	_add_cylinder_prism(st, 0.36, 1.12, 0.82, 0.72, 7, bark_mid)
+	var sides: int = 7
+	var center_top := Vector3(0.0, 1.12, 0.0)
+	for i: int in range(sides):
+		var a0: float = TAU * float(i) / float(sides)
+		var a1: float = TAU * float(i + 1) / float(sides)
+		var p0 := Vector3(cos(a0) * 0.72, 1.12, sin(a0) * 0.72)
+		var p1 := Vector3(cos(a1) * 0.72, 1.12, sin(a1) * 0.72)
+		_add_flat_tri(st, center_top, p1, p0, wood_top)
+	_add_box_prism(st, Vector3(0.45, 0.0, 0.42), Vector3(0.32, 0.24, 0.28), moss)
+	_add_box_prism(st, Vector3(-0.32, 1.08, -0.22), Vector3(0.28, 0.12, 0.26), moss.lightened(0.08))
 	return st.commit()
 
 
@@ -1262,7 +1602,8 @@ func _build_terrain_colliders() -> void:
 	var wall_top_y: float = TerrainMath.get_highest_y() + PERIMETER_WALL_TOP_PAD
 	_tile_collider_count = 0
 
-	# 1) One solid full-depth ConvexPolygonShape3D prism per grid cell.
+	# 1) Two solid full-depth 6-vertex ConvexPolygonShape3D triangular prisms per grid cell
+	# matching the exact NW->SE visual mesh diagonal: (NW, NE, SE) and (NW, SE, SW).
 	for gz: int in range(gs):
 		var z0: float = TerrainMath.tile_min_z(gz)
 		var z1: float = z0 + ts
@@ -1271,21 +1612,34 @@ func _build_terrain_colliders() -> void:
 			var x1: float = x0 + ts
 			var ch: Vector4 = TerrainMath.get_tile_corners(gx, gz) # (h_nw, h_ne, h_sw, h_se)
 
-			var prism := ConvexPolygonShape3D.new()
-			prism.points = PackedVector3Array([
+			var prism_a := ConvexPolygonShape3D.new()
+			prism_a.points = PackedVector3Array([
 				Vector3(x0, bottom_y, z0),
 				Vector3(x1, bottom_y, z0),
 				Vector3(x1, bottom_y, z1),
-				Vector3(x0, bottom_y, z1),
 				Vector3(x0, ch.x, z0),
 				Vector3(x1, ch.y, z0),
 				Vector3(x1, ch.w, z1),
+			])
+			var cs_a := CollisionShape3D.new()
+			cs_a.name = "TilePrismA_%d_%d" % [gx, gz]
+			cs_a.shape = prism_a
+			_ground_collider.add_child(cs_a)
+
+			var prism_b := ConvexPolygonShape3D.new()
+			prism_b.points = PackedVector3Array([
+				Vector3(x0, bottom_y, z0),
+				Vector3(x1, bottom_y, z1),
+				Vector3(x0, bottom_y, z1),
+				Vector3(x0, ch.x, z0),
+				Vector3(x1, ch.w, z1),
 				Vector3(x0, ch.z, z1),
 			])
-			var cs := CollisionShape3D.new()
-			cs.name = "TilePrism_%d_%d" % [gx, gz]
-			cs.shape = prism
-			_ground_collider.add_child(cs)
+			var cs_b := CollisionShape3D.new()
+			cs_b.name = "TilePrismB_%d_%d" % [gx, gz]
+			cs_b.shape = prism_b
+			_ground_collider.add_child(cs_b)
+
 			_tile_collider_count += 1
 
 	# 2) Invisible perimeter walls strictly outside [-HALF_WORLD, +HALF_WORLD] so neither

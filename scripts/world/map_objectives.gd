@@ -30,7 +30,7 @@ var _last_reported_active: bool = false
 
 # Shared low-draw-call materials (zero dynamic OmniLight3Ds).
 var _stone_mat: StandardMaterial3D
-var _beacon_mat: StandardMaterial3D
+var _beacon_mat: ShaderMaterial
 var _burst_ring_mat: StandardMaterial3D
 var _chest_wood_mat: StandardMaterial3D
 var _chest_gleam_mat: StandardMaterial3D
@@ -66,13 +66,20 @@ func _build_shared_assets() -> void:
 
 	_chest_wood_mat = _stone_mat
 
-	_beacon_mat = StandardMaterial3D.new()
-	_beacon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_beacon_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_beacon_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-	_beacon_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_beacon_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_beacon_mat.albedo_color = SHRINE_COLOR_BEACON
+	var beacon_shader := Shader.new()
+	beacon_shader.code = """shader_type spatial;
+render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled;
+
+uniform vec4 beacon_color : source_color = vec4(0.32, 0.96, 1.0, 0.44);
+
+void fragment() {
+	ALBEDO = beacon_color.rgb * COLOR.rgb;
+	ALPHA = beacon_color.a * COLOR.a;
+}
+"""
+	_beacon_mat = ShaderMaterial.new()
+	_beacon_mat.shader = beacon_shader
+	_beacon_mat.set_shader_parameter("beacon_color", SHRINE_COLOR_BEACON)
 
 	_chest_gleam_mat = StandardMaterial3D.new()
 	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -158,7 +165,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(ppos.x, ppos.z))
 		_spawn_boss_portal(ppos, player_spawn)
 
-	# 2) Spawn 4 Charge Shrines spaced cleanly across the arena.
+	# 2) Spawn 7 Charge Shrines spaced cleanly across the arena.
 	var shrine_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
 		arena,
@@ -168,10 +175,10 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		_rng,
 		{
 			"min_dist_from_spawn": ObjectiveConfig.MIN_DIST_FROM_SPAWN,
-			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES + 4.0,
+			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES + 2.0,
 			"clearance_radius": ObjectiveConfig.SHRINE_CLEARANCE_RADIUS,
 			"footprint_radius": ObjectiveConfig.SHRINE_FOOTPRINT_RADIUS,
-			"max_attempts": 1200,
+			"max_attempts": 1800,
 		}
 	)
 	for si: int in range(shrine_hits.size()):
@@ -180,7 +187,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(spos.x, spos.z))
 		_spawn_shrine(si, spos)
 
-	# 3) Spawn 5 Gold Chests spaced cleanly across the arena.
+	# 3) Spawn 12 Gold Chests spaced cleanly across the arena.
 	var chest_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
 		arena,
@@ -190,10 +197,10 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		_rng,
 		{
 			"min_dist_from_spawn": 14.0,
-			"min_dist_between": 14.0,
+			"min_dist_between": 12.0,
 			"clearance_radius": ObjectiveConfig.CHEST_CLEARANCE_RADIUS,
 			"footprint_radius": ObjectiveConfig.CHEST_FOOTPRINT_RADIUS,
-			"max_attempts": 1200,
+			"max_attempts": 1800,
 		}
 	)
 	for ci: int in range(chest_hits.size()):

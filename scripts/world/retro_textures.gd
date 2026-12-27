@@ -150,92 +150,144 @@ static func _bake_mossy_grass() -> ImageTexture:
 
 
 static func _bake_earthy_cliff() -> ImageTexture:
-	# Warm earthy brown PS1 cliff strata with dark rock seams and soil speckles.
-	var c_mid := Color.html("#7A5236")
-	var c_warm := Color.html("#916240")
-	var c_dark := Color.html("#4A301F")
-	var c_deep := Color.html("#372317")
-	var c_rock := Color.html("#645143")
-	var tones: Array[Color] = [c_mid, c_warm, c_rock, c_dark]
-
-	# Horizontal strata summing exactly to 64px (seamless vertical tiling).
-	var row_heights: Array[int] = [10, 8, 12, 8, 10, 8, 8]
-	var row_top: Array[int] = []
-	var row_bot: Array[int] = []
-	var acc: int = 0
-	for rh: int in row_heights:
-		row_top.append(acc)
-		acc += rh
-		row_bot.append(acc)
+	# Chunky 64x64 seamless PS1 natural canyon cliff texture:
+	# layered warm dirt, wavy dark soil seams, and embedded mossy stones (zero brick mortar lines).
+	var palette: Array[Color] = [
+		Color.html("#7D5335"), # 0: warm canyon dirt base
+		Color.html("#946642"), # 1: sunlit clay/ochre band
+		Color.html("#644129"), # 2: shaded rich earth
+		Color.html("#4A2F1D"), # 3: dark soil seam / crevice
+		Color.html("#382316"), # 4: deep crevice shadow
+		Color.html("#6A5B4E"), # 5: embedded stone midtone
+		Color.html("#817162"), # 6: embedded stone highlight
+		Color.html("#447435"), # 7: mossy stone tuft
+		Color.html("#588E40"), # 8: bright moss fleck
+	]
+	var grid := PackedInt32Array()
+	grid.resize(TEX_SIZE * TEX_SIZE)
+	grid.fill(0)
 
 	var rng := RandomNumberGenerator.new()
-	rng.seed = 141002
+	rng.seed = 141502
+
+	# 1) Seamless wavy horizontal sedimentary earth strata (no straight horizontal lines).
+	for py: int in range(TEX_SIZE):
+		for px: int in range(TEX_SIZE):
+			var u: float = float(px) * TAU / float(TEX_SIZE)
+			var v: float = float(py) * TAU / float(TEX_SIZE)
+			var warp: float = (
+				sin(u * 2.0 + 0.4) * 3.2
+				+ cos(u * 3.0 - 1.1) * 1.9
+				+ sin(u * 5.0 + 2.3) * 0.9
+			)
+			var wy: float = fposmod(float(py) + warp, float(TEX_SIZE))
+			var band_val: float = sin(wy * TAU / 16.0) + 0.45 * cos(wy * TAU / 8.0 + sin(u * 2.0) * 0.8)
+			var noise: float = (_hashf(px, py, 211) - 0.5) * 0.35 + 0.25 * sin(u * 4.0 + v * 2.0)
+			var s: float = band_val + noise
+			var col_idx: int = 0
+			if s > 0.72:
+				col_idx = 1
+			elif s > -0.25:
+				col_idx = 0
+			elif s > -0.92:
+				col_idx = 2
+			else:
+				col_idx = 3
+			grid[py * TEX_SIZE + px] = col_idx
+
+	# 2) Organic dappled clay & dark soil patches breaking up horizontal bands.
+	for i: int in range(26):
+		var c_idx: int = 2 if (i % 3 != 0) else 1
+		_stamp_wrapped_blob(
+			grid,
+			rng.randi_range(0, TEX_SIZE - 1),
+			rng.randi_range(0, TEX_SIZE - 1),
+			rng.randi_range(3, 8),
+			rng.randi_range(2, 4),
+			c_idx,
+			401 + i
+		)
+
+	# 3) Wavy dark soil/root seams (organic short crevices, never rectangular grids).
+	for i: int in range(14):
+		var sx: int = rng.randi_range(0, TEX_SIZE - 1)
+		var sy: int = rng.randi_range(0, TEX_SIZE - 1)
+		var length: int = rng.randi_range(6, 16)
+		var cur_y: int = sy
+		for step: int in range(length):
+			var wx: int = posmod(sx + step, TEX_SIZE)
+			var wy: int = posmod(cur_y, TEX_SIZE)
+			grid[wy * TEX_SIZE + wx] = 4 if (step % 3 != 0) else 3
+			if step % 2 == 1 and _hashf(wx, wy, 523 + i) > 0.55:
+				grid[posmod(wy + 1, TEX_SIZE) * TEX_SIZE + wx] = 3
+			var drift: float = _hashf(step, i, 541)
+			if drift < 0.24:
+				cur_y -= 1
+			elif drift > 0.76:
+				cur_y += 1
+
+	# 4) Embedded chunky stones with subtle shadow bottom and highlight top + mossy cap flecks.
+	for i: int in range(18):
+		var cx: int = rng.randi_range(0, TEX_SIZE - 1)
+		var cy: int = rng.randi_range(0, TEX_SIZE - 1)
+		var rx: int = rng.randi_range(2, 5)
+		var ry: int = rng.randi_range(2, 4)
+		# Shadow lip below stone.
+		_stamp_wrapped_blob(grid, cx, posmod(cy + 1, TEX_SIZE), rx, ry, 4, 601 + i)
+		# Stone body.
+		_stamp_wrapped_blob(grid, cx, cy, rx, ry, 5, 651 + i)
+		# Sunlit upper rim of stone.
+		for dx: int in range(-rx + 1, rx):
+			if _hashf(posmod(cx + dx, TEX_SIZE), cy, 701 + i) > 0.25:
+				var hx: int = posmod(cx + dx, TEX_SIZE)
+				var hy: int = posmod(cy - ry + 1, TEX_SIZE)
+				if grid[hy * TEX_SIZE + hx] == 5:
+					grid[hy * TEX_SIZE + hx] = 6
+		# Occasional moss tufts clinging to the upper edge of embedded stones.
+		if rng.randf() < 0.58:
+			var mrx: int = maxi(1, rx - 1)
+			var mry: int = 1
+			_stamp_wrapped_blob(grid, cx, posmod(cy - ry + 1, TEX_SIZE), mrx, mry, 7, 751 + i)
+			if rng.randf() < 0.55:
+				var mx: int = posmod(cx + rng.randi_range(-mrx, mrx), TEX_SIZE)
+				var my: int = posmod(cy - ry + 1, TEX_SIZE)
+				grid[my * TEX_SIZE + mx] = 8
+
+	# 5) Loose cliff moss pockets tucked into soil seams.
+	for i: int in range(10):
+		var mx: int = rng.randi_range(0, TEX_SIZE - 1)
+		var my: int = rng.randi_range(0, TEX_SIZE - 1)
+		_stamp_wrapped_blob(grid, mx, my, rng.randi_range(1, 3), 1, 7, 811 + i)
+		if rng.randf() < 0.6:
+			grid[my * TEX_SIZE + mx] = 8
+
+	# 6) Chunky PS1 grit & pebble flecks.
+	for _i: int in range(95):
+		var px: int = rng.randi_range(0, TEX_SIZE - 1)
+		var py: int = rng.randi_range(0, TEX_SIZE - 1)
+		var r: float = rng.randf()
+		if r < 0.35:
+			grid[py * TEX_SIZE + px] = 4
+		elif r < 0.68:
+			grid[py * TEX_SIZE + px] = 1
+		else:
+			grid[py * TEX_SIZE + px] = 6
 
 	var img: Image = Image.create(TEX_SIZE, TEX_SIZE, false, Image.FORMAT_RGBA8)
-
-	for r_idx: int in range(row_heights.size()):
-		var y0: int = row_top[r_idx]
-		var y1: int = row_bot[r_idx]
-		var rh: int = y1 - y0
-		var num_blocks: int = 3 if (r_idx % 2 == 0) else 4
-		var offset_x: int = (r_idx * 13) % TEX_SIZE
-		var block_w: int = int(floor(float(TEX_SIZE) / float(num_blocks)))
-
-		var block_colors: Array[Color] = []
-		for _bi: int in range(num_blocks):
-			var pick: float = rng.randf()
-			if pick < 0.42:
-				block_colors.append(tones[0])
-			elif pick < 0.72:
-				block_colors.append(tones[1])
-			elif pick < 0.88:
-				block_colors.append(tones[2])
-			else:
-				block_colors.append(tones[3])
-
-		for py: int in range(y0, y1):
-			var local_y: int = py - y0
-			var is_bottom_seam: bool = (local_y == rh - 1)
-			var is_top_bevel: bool = (local_y == 0)
-			for px: int in range(TEX_SIZE):
-				var sx: int = posmod(px + offset_x, TEX_SIZE)
-				var bi: int = mini(sx / block_w, num_blocks - 1)
-				var local_x: int = sx - bi * block_w
-				var is_v_seam: bool = (local_x == 0)
-				var wobble_seam: bool = (local_y >= rh - 2) and (_hashf(px >> 1, r_idx, 331) > 0.76)
-
-				var col: Color
-				if is_bottom_seam or wobble_seam:
-					col = c_deep
-				elif is_v_seam:
-					col = c_dark
-				else:
-					col = block_colors[bi]
-					if is_top_bevel:
-						col = col.lightened(0.14)
-					elif local_x == 1:
-						col = col.lightened(0.06)
-					elif local_x == block_w - 1:
-						col = col.darkened(0.10)
-
-					var rock_jitter: float = 0.91 + _hashf(px, py, 919 + r_idx) * 0.18
-					col = Color(
-						clampf(col.r * rock_jitter, 0.0, 1.0),
-						clampf(col.g * rock_jitter, 0.0, 1.0),
-						clampf(col.b * rock_jitter, 0.0, 1.0),
-						1.0
-					)
-
-				img.set_pixel(px, py, col)
-
-	# Small embedded earthy pebbles for crisp retro texture detail.
-	for _i: int in range(42):
-		var px: int = rng.randi_range(0, TEX_SIZE - 2)
-		var py: int = rng.randi_range(0, TEX_SIZE - 2)
-		var pebble: Color = c_rock.lightened(0.12) if rng.randf() < 0.5 else c_dark.lightened(0.08)
-		img.set_pixel(px, py, pebble)
-		img.set_pixel(px + 1, py, pebble.darkened(0.08))
-		img.set_pixel(px, py + 1, pebble.darkened(0.16))
+	for py: int in range(TEX_SIZE):
+		for px: int in range(TEX_SIZE):
+			var base_c: Color = palette[grid[py * TEX_SIZE + px]]
+			var jitter: float = 0.92 + _hashf(px, py, 919) * 0.16
+			img.set_pixel(
+				px,
+				py,
+				Color(
+					clampf(base_c.r * jitter, 0.0, 1.0),
+					clampf(base_c.g * jitter, 0.0, 1.0),
+					clampf(base_c.b * jitter, 0.0, 1.0),
+					1.0
+				)
+			)
 
 	img.generate_mipmaps()
 	return ImageTexture.create_from_image(img)
