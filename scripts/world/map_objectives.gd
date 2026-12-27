@@ -8,7 +8,7 @@ signal objectives_spawned(summary: Dictionary)
 
 const SHRINE_RING_SHADER_PATH: String = "res://scripts/shaders/shrine_ring.gdshader"
 
-const SHRINE_COLOR_BEACON := Color(0.28, 0.94, 1.0, 0.22)
+const SHRINE_COLOR_BEACON := Color(0.32, 0.96, 1.0, 0.44)
 const SHRINE_COLOR_CRYSTAL_ON := Color(0.35, 0.96, 1.0, 1.0)
 const SHRINE_COLOR_CRYSTAL_OFF := Color(0.34, 0.40, 0.44, 1.0)
 const CHEST_COLOR_AFFORD := Color(1.0, 0.88, 0.28, 1.0)
@@ -69,6 +69,7 @@ func _build_shared_assets() -> void:
 	_beacon_mat = StandardMaterial3D.new()
 	_beacon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_beacon_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_beacon_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 	_beacon_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_beacon_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_beacon_mat.albedo_color = SHRINE_COLOR_BEACON
@@ -721,9 +722,9 @@ func _build_beacon_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var segs: int = 8
-	var r_bot: float = 0.42
-	var r_top: float = 0.16
-	var h: float = 24.0
+	var r_bot: float = 0.72
+	var r_top: float = 0.26
+	var h: float = 34.0
 	var c_bot := Color(1.0, 1.0, 1.0, 1.0)
 	var c_top := Color(1.0, 1.0, 1.0, 0.0)
 	for i: int in range(segs):
