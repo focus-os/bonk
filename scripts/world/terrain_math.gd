@@ -223,8 +223,10 @@ static func resolve_horizontal_move(
 			res_x = to_x
 		else:
 			var from_hx: float = _max_footprint_height(from_x, res_z, radius)
-			if cand_hx < from_hx:
-				# Allow moving away from an overlapping wall ledge.
+			var from_cx: float = get_height(from_x, res_z)
+			var cand_cx: float = get_height(to_x, res_z)
+			if cand_hx < from_hx and (cand_cx <= limit_y or cand_cx < from_cx):
+				# Allow moving away from an overlapping wall ledge without entering another solid terrace.
 				res_x = to_x
 			elif from_hx <= limit_y:
 				# Binary-search flush against the vertical cliff face.
@@ -245,7 +247,9 @@ static func resolve_horizontal_move(
 			res_z = to_z
 		else:
 			var from_hz: float = _max_footprint_height(res_x, from_z, radius)
-			if cand_hz < from_hz:
+			var from_cz: float = get_height(res_x, from_z)
+			var cand_cz: float = get_height(res_x, to_z)
+			if cand_hz < from_hz and (cand_cz <= limit_y or cand_cz < from_cz):
 				res_z = to_z
 			elif from_hz <= limit_y:
 				var lo: float = from_z

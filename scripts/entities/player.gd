@@ -37,6 +37,7 @@ const SLIDE_OFFSET_Y: float = 0.30
 const SLIDE_BACK_LEAN_DEG: float = -24.0
 
 const GRAVITY: float = -28.0
+const MAX_FALL_SPEED: float = 30.0
 const JUMP_IMPULSE: float = 11.5
 const DOUBLE_JUMP_IMPULSE: float = 10.8
 const DOUBLE_JUMP_SPEED_KICK: float = 2.4
@@ -48,6 +49,10 @@ const GROUND_SNAP_TOLERANCE: float = 0.35
 const PLAYER_RADIUS: float = 1.15
 const LEDGE_MANTLE_HEIGHT: float = 0.90
 const LEDGE_MANTLE_COOLDOWN: float = 0.18
+const CEILING_GUARD_RAY_TOP: float = 20.0
+const CEILING_GUARD_RAY_PAD: float = 0.10
+const CEILING_GUARD_PENETRATION_THRESHOLD: float = 0.40
+const CEILING_GUARD_EJECT_OFFSET: float = 0.05
 
 const STOP_MOTION_FPS: float = 12.0
 const STOP_MOTION_STEP: float = 1.0 / STOP_MOTION_FPS
@@ -63,10 +68,13 @@ const CAM_DISTANCE: float = 10.0
 const CAM_MIN_DISTANCE: float = 3.6
 const CAM_PIVOT_HEIGHT: float = 1.48
 const CAM_TERRAIN_CLEARANCE: float = 1.0
+const CAM_MIN_GRASS_CLEARANCE: float = 0.45
+const CAM_WALL_PADDING: float = 0.65
 const CAM_DIST_PULL_IN_SPEED: float = 16.0
 const CAM_DIST_RECOVER_SPEED: float = 6.5
 const CAM_Y_LIFT_SPEED: float = 10.0
-const CAM_MAX_WALL_LIFT: float = 2.6
+const CAM_Y_LIFT_RECOVER_SPEED: float = 6.5
+const CAM_MAX_WALL_LIFT: float = 5.8
 const CAM_FOV: float = 70.0
 const CAM_BOOST_FOV: float = 75.0
 const CAM_FOV_LERP_SPEED: float = 7.5
@@ -717,9 +725,9 @@ func _physics_process(delta: float) -> void:
 			_squash_scale = Vector3(0.78, 1.28, 0.78)
 			jumped.emit(global_position, true)
 
-	# Gravity and analytical position integration.
+	# Gravity and analytical position integration (clamped to safe terminal speed).
 	if not _grounded:
-		_velocity.y += GRAVITY * dt
+		_velocity.y = maxf(_velocity.y + GRAVITY * dt, -MAX_FALL_SPEED)
 
 	var next_pos: Vector3 = global_position + _velocity * dt
 
@@ -823,6 +831,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_grounded = false
 
+	next_pos = _apply_terrain_ceiling_guard(next_pos)
 	global_position = next_pos
 
 	if _attack_anim_timer > 0.0:
@@ -908,13 +917,53 @@ func _update_visuals(dt: float, horiz_vel: Vector3, terrain_normal: Vector3) -> 
 		_run_puff_timer = 0.0
 		_step_anim_12fps("idle", dt, 1.0)
 
-	_visual_offset_y = lerpf(_visual_offset_y, target_offset_y, 1.0 - exp(-16.0 * dt))
+	_visual_offset_y = maxf(lerpf(_visual_offset_y, target_offset_y, 1.0 - exp(-16.0 * dt)), 0.0)
 	_bank_angle = lerp_angle(_bank_angle, target_bank, 1.0 - exp(-12.0 * dt))
 
 	_visual_root.position.y = _visual_offset_y
 	_visual_root.scale = _visual_root.scale.lerp(target_scale, 1.0 - exp(-18.0 * dt))
 	_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, lean_x, 1.0 - exp(-14.0 * dt))
 	_visual_root.rotation.z = _bank_angle
+
+
+func _apply_terrain_ceiling_guard(pos: Vector3) -> Vector3:
+	# Lightweight per-tick terrain-only safety net against ending up underneath a solid terrace.
+	# Queries strictly ObjectiveConfig.GROUND_COLLISION_LAYER_BIT (ignores enemies/props/trees).
+	var top_y: float = -INF
+	var has_hit: bool = false
+
+	if is_inside_tree():
+		var world: World3D = get_world_3d()
+		if world != null:
+			var space_state: PhysicsDirectSpaceState3D = world.direct_space_state
+			if space_state != null:
+				var query := PhysicsRayQueryParameters3D.create(
+					Vector3(pos.x, pos.y + CEILING_GUARD_RAY_TOP, pos.z),
+					Vector3(pos.x, pos.y + CEILING_GUARD_RAY_PAD, pos.z),
+					ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
+				)
+				query.collide_with_bodies = true
+				query.collide_with_areas = false
+				query.hit_from_inside = true
+				var hit: Dictionary = space_state.intersect_ray(query)
+				if not hit.is_empty():
+					top_y = (hit["position"] as Vector3).y
+					has_hit = true
+
+	var analytic_y: float = TerrainMath.get_height(pos.x, pos.z)
+	if not has_hit or analytic_y > top_y:
+		top_y = analytic_y
+		has_hit = true
+
+	# If feet are > 0.4m below a solid terrace surface directly above, eject cleanly onto the roof.
+	# (Future intentional bridges/arches should live on a separate collision layer.)
+	if has_hit and (top_y - pos.y) > CEILING_GUARD_PENETRATION_THRESHOLD:
+		pos.y = top_y + CEILING_GUARD_EJECT_OFFSET
+		if _velocity.y < 0.0:
+			_velocity.y = 0.0
+		_grounded = true
+		_jumps_remaining = max_jumps
+	return pos
 
 
 func _update_shadow() -> void:
@@ -946,9 +995,29 @@ func _apply_camera_transform(dt: float) -> void:
 	var sin_p: float = sin(cam_pitch)
 	var back_dir := Vector3(sin(cam_yaw) * cos_p, sin_p, cos(cam_yaw) * cos_p)
 
-	# Check terrain clearance along the orbit arm so sheer cliff walls never block the view.
+	# Continuous terrain-wall raycast along the orbit arm so vertical brick walls pull the
+	# camera smoothly in instead of clipping inside, and release cleanly once clear.
 	var safe_dist: float = cam_distance
-	for frac: float in [0.30, 0.48, 0.66, 0.84, 1.0]:
+	if is_inside_tree():
+		var world: World3D = get_world_3d()
+		if world != null:
+			var space_state: PhysicsDirectSpaceState3D = world.direct_space_state
+			if space_state != null:
+				var ray_end: Vector3 = pivot + back_dir * cam_distance
+				var ray_q := PhysicsRayQueryParameters3D.create(
+					pivot,
+					ray_end,
+					ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
+				)
+				ray_q.collide_with_bodies = true
+				ray_q.collide_with_areas = false
+				var hit: Dictionary = space_state.intersect_ray(ray_q)
+				if not hit.is_empty():
+					var hit_dist: float = pivot.distance_to(hit["position"] as Vector3)
+					safe_dist = minf(safe_dist, maxf(CAM_MIN_DISTANCE, hit_dist - CAM_WALL_PADDING))
+
+	# Dense height-field probes guarantee clearance even before physics broadphase syncs.
+	for frac: float in [0.25, 0.40, 0.55, 0.70, 0.85, 1.0]:
 		var probe_d: float = cam_distance * frac
 		var probe: Vector3 = pivot + back_dir * probe_d
 		var min_y: float = TerrainMath.get_height(probe.x, probe.z) + CAM_TERRAIN_CLEARANCE
@@ -974,12 +1043,15 @@ func _apply_camera_transform(dt: float) -> void:
 			_shake_rng.randf_range(-amp, amp)
 		)
 
-	# Smooth vertical terrain clearance lift so backing into a cliff wall never snaps overhead.
+	# Smooth vertical terrain clearance lift so brushing a vertical brick wall clears the lip,
+	# then smoothly eases back down to 0.0 (default pitch/height) once clear.
 	var desired_cam_pos: Vector3 = pivot + back_dir * _cam_current_dist
-	var min_cam_y: float = TerrainMath.get_height(desired_cam_pos.x, desired_cam_pos.z) + CAM_TERRAIN_CLEARANCE
+	var cam_ground_y: float = TerrainMath.get_height(desired_cam_pos.x, desired_cam_pos.z)
+	var min_cam_y: float = cam_ground_y + CAM_TERRAIN_CLEARANCE
 	var target_lift: float = clampf(min_cam_y - desired_cam_pos.y, 0.0, CAM_MAX_WALL_LIFT)
 	if dt > 0.0:
-		_cam_current_y_lift = lerpf(_cam_current_y_lift, target_lift, 1.0 - exp(-CAM_Y_LIFT_SPEED * dt))
+		var lift_rate: float = CAM_Y_LIFT_SPEED if target_lift > _cam_current_y_lift else CAM_Y_LIFT_RECOVER_SPEED
+		_cam_current_y_lift = lerpf(_cam_current_y_lift, target_lift, 1.0 - exp(-lift_rate * dt))
 	else:
 		_cam_current_y_lift = target_lift
 
@@ -999,6 +1071,9 @@ func _apply_camera_transform(dt: float) -> void:
 	_camera.fov = _cam_current_fov
 
 	var cam_pos: Vector3 = desired_cam_pos + Vector3(0.0, _cam_current_y_lift, 0.0) + shake_offset
+	var hard_min_y: float = cam_ground_y + CAM_MIN_GRASS_CLEARANCE
+	if cam_pos.y < hard_min_y:
+		cam_pos.y = hard_min_y
 	_camera.global_position = cam_pos
 	var look_target: Vector3 = pivot + Vector3(shake_offset.x * 0.30, shake_offset.y * 0.25, shake_offset.z * 0.30)
 	_camera.look_at(look_target, Vector3.UP)

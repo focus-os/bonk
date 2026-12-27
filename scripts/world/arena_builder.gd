@@ -7,6 +7,7 @@ const LANDMARK_COUNT: int = 26
 const SPAWN_CLEARING_RADIUS: float = 13.5
 const RING_SEGMENTS: int = 96
 const GRASS_TUFT_COUNT: int = 240
+const SOLID_TERRAIN_BOTTOM_Y: float = -3.5
 
 const TREE_DITHER_SHADER_PATH: String = "res://scripts/shaders/tree_dither.gdshader"
 
@@ -1009,18 +1010,108 @@ func _add_flat_tri(
 
 
 func _build_objective_colliders() -> void:
-	# Dedicated non-interfering collision layers used strictly for one-time spawn raycasts
-	# and overlap checks so gameplay physics remain pure analytical math at 60 FPS.
-	if _terrain_mesh != null:
-		_ground_collider = StaticBody3D.new()
-		_ground_collider.name = "TerrainCollider"
-		_ground_collider.collision_layer = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
-		_ground_collider.collision_mask = 0
-		var ground_shape := CollisionShape3D.new()
-		ground_shape.name = "TerrainTrimeshShape"
-		ground_shape.shape = _terrain_mesh.create_trimesh_shape()
-		_ground_collider.add_child(ground_shape)
-		add_child(_ground_collider)
+	# Build solid full-depth collision volumes (NO thin-shell trimesh / NO hollow cavities)
+	# on the dedicated static terrain layer for objective placement raycasts,
+	# the player surface-snap safety net, and camera wall-clip probes.
+	_ground_collider = StaticBody3D.new()
+	_ground_collider.name = "TerrainCollider"
+	_ground_collider.collision_layer = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
+	_ground_collider.collision_mask = 0
+
+	var gs: int = TerrainMath.GRID_SIZE
+	var claimed := PackedByteArray()
+	claimed.resize(gs * gs)
+	claimed.fill(0)
+
+	# 1) Greedy-merge contiguous flat tiles of the same tier into solid full-depth BoxShape3Ds.
+	var box_idx: int = 0
+	for gz: int in range(gs):
+		for gx: int in range(gs):
+			var flat_i: int = gz * gs + gx
+			if claimed[flat_i] == 1:
+				continue
+			if TerrainMath.get_ramp_dir(gx, gz) != TerrainMath.RAMP_FLAT:
+				continue
+			var tier: int = TerrainMath.get_tile_tier(gx, gz)
+
+			# Expand maximally along +X.
+			var gx_end: int = gx + 1
+			while gx_end < gs:
+				var ni: int = gz * gs + gx_end
+				if claimed[ni] == 1:
+					break
+				if TerrainMath.get_ramp_dir(gx_end, gz) != TerrainMath.RAMP_FLAT:
+					break
+				if TerrainMath.get_tile_tier(gx_end, gz) != tier:
+					break
+				gx_end += 1
+
+			# Expand maximally along +Z while the whole row matches tier & is flat/unclaimed.
+			var gz_end: int = gz + 1
+			while gz_end < gs:
+				var row_ok: bool = true
+				for rx: int in range(gx, gx_end):
+					var ri: int = gz_end * gs + rx
+					if claimed[ri] == 1 or TerrainMath.get_ramp_dir(rx, gz_end) != TerrainMath.RAMP_FLAT or TerrainMath.get_tile_tier(rx, gz_end) != tier:
+						row_ok = false
+						break
+				if not row_ok:
+					break
+				gz_end += 1
+
+			for cz: int in range(gz, gz_end):
+				for cx: int in range(gx, gx_end):
+					claimed[cz * gs + cx] = 1
+
+			var x0: float = TerrainMath.tile_min_x(gx)
+			var x1: float = TerrainMath.tile_min_x(gx_end)
+			var z0: float = TerrainMath.tile_min_z(gz)
+			var z1: float = TerrainMath.tile_min_z(gz_end)
+			var top_y: float = float(tier) * TerrainMath.STEP_HEIGHT
+			var height: float = top_y - SOLID_TERRAIN_BOTTOM_Y
+
+			var box := BoxShape3D.new()
+			box.size = Vector3(x1 - x0, height, z1 - z0)
+			var cs := CollisionShape3D.new()
+			cs.name = "TerraceBox_%d_T%d" % [box_idx, tier]
+			cs.shape = box
+			cs.position = Vector3((x0 + x1) * 0.5, SOLID_TERRAIN_BOTTOM_Y + height * 0.5, (z0 + z1) * 0.5)
+			_ground_collider.add_child(cs)
+			box_idx += 1
+
+	# 2) Build closed solid ConvexPolygonShape3D wedge prisms for every ramp tile.
+	var ramp_idx: int = 0
+	for gz: int in range(gs):
+		for gx: int in range(gs):
+			if TerrainMath.get_ramp_dir(gx, gz) == TerrainMath.RAMP_FLAT:
+				continue
+			var x0: float = TerrainMath.tile_min_x(gx)
+			var x1: float = TerrainMath.tile_min_x(gx + 1)
+			var z0: float = TerrainMath.tile_min_z(gz)
+			var z1: float = TerrainMath.tile_min_z(gz + 1)
+			var h00: float = TerrainMath.get_tile_corner_height(gx, gz, 0.0, 0.0)
+			var h10: float = TerrainMath.get_tile_corner_height(gx, gz, 1.0, 0.0)
+			var h11: float = TerrainMath.get_tile_corner_height(gx, gz, 1.0, 1.0)
+			var h01: float = TerrainMath.get_tile_corner_height(gx, gz, 0.0, 1.0)
+
+			var wedge := ConvexPolygonShape3D.new()
+			wedge.points = PackedVector3Array([
+				Vector3(x0, SOLID_TERRAIN_BOTTOM_Y, z0),
+				Vector3(x1, SOLID_TERRAIN_BOTTOM_Y, z0),
+				Vector3(x1, SOLID_TERRAIN_BOTTOM_Y, z1),
+				Vector3(x0, SOLID_TERRAIN_BOTTOM_Y, z1),
+				Vector3(x0, h00, z0),
+				Vector3(x1, h10, z0),
+				Vector3(x1, h11, z1),
+				Vector3(x0, h01, z1),
+			])
+			var cs := CollisionShape3D.new()
+			cs.name = "RampWedge_%d" % ramp_idx
+			cs.shape = wedge
+			_ground_collider.add_child(cs)
+			ramp_idx += 1
+
+	add_child(_ground_collider)
 
 	_obstacle_collider = StaticBody3D.new()
 	_obstacle_collider.name = "ObstacleColliders"
