@@ -8,6 +8,7 @@ signal landed(impact_speed: float)
 signal jumped(world_pos: Vector3, is_double_jump: bool)
 signal mantled(world_pos: Vector3)
 signal slide_puff_requested(world_pos: Vector3, move_dir: Vector3)
+signal run_puff_requested(world_pos: Vector3, move_dir: Vector3)
 
 const BASE_MOVE_SPEED: float = 11.5
 const DOWNHILL_MAX_BOOST: float = 3.6
@@ -18,7 +19,7 @@ const ACCEL_AIR: float = 34.0
 const DECEL_AIR: float = 5.5
 const HIGH_SPEED_AIR_DRAG: float = 1.6
 const TURN_SPEED: float = 16.0
-const MAX_SPRINT_LEAN_DEG: float = 14.0
+const MAX_SPRINT_LEAN_DEG: float = 10.0
 const MAX_BANK_DEG: float = 12.0
 const BANK_STRENGTH: float = 0.26
 
@@ -30,8 +31,9 @@ const SLIDE_FLAT_DECEL: float = 5.6
 const SLIDE_MAX_SPEED: float = 24.5
 const SLIDE_STEER_RATE: float = 5.2
 const SLIDE_PUFF_INTERVAL: float = 0.075
-const SLIDE_OFFSET_Y: float = -0.32
-const SLIDE_BACK_LEAN_DEG: float = 26.0
+const RUN_PUFF_INTERVAL: float = 0.165
+const SLIDE_OFFSET_Y: float = 0.18
+const SLIDE_BACK_LEAN_DEG: float = 6.0
 
 const GRAVITY: float = -28.0
 const JUMP_IMPULSE: float = 11.5
@@ -48,9 +50,9 @@ const LEDGE_MANTLE_COOLDOWN: float = 0.18
 
 const STOP_MOTION_FPS: float = 12.0
 const STOP_MOTION_STEP: float = 1.0 / STOP_MOTION_FPS
-const AIR_RISE_POSE_TIME: float = 0.18
-const AIR_FALL_POSE_TIME: float = 0.52
-const SLIDE_POSE_TIME: float = 0.22
+const LAND_ANIM_DURATION: float = 0.26
+const HIT_ANIM_DURATION: float = 0.28
+const ATTACK_ANIM_MAX_DURATION: float = 0.42
 
 const CAM_DEFAULT_YAW: float = 0.0
 const CAM_DEFAULT_PITCH_DEG: float = 26.0
@@ -58,7 +60,7 @@ const CAM_MIN_PITCH_DEG: float = -14.0
 const CAM_MAX_PITCH_DEG: float = 42.0
 const CAM_DISTANCE: float = 10.0
 const CAM_MIN_DISTANCE: float = 3.6
-const CAM_PIVOT_HEIGHT: float = 1.85
+const CAM_PIVOT_HEIGHT: float = 1.48
 const CAM_TERRAIN_CLEARANCE: float = 1.0
 const CAM_DIST_PULL_IN_SPEED: float = 16.0
 const CAM_DIST_RECOVER_SPEED: float = 6.5
@@ -74,11 +76,16 @@ const AUTO_TURN_RATE: float = 1.0
 const BASE_MAX_HP: float = 100.0
 const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
-const HERO_MODEL_PATH: String = "res://assets/kaykit/Barbarian.glb"
-const HERO_TEX_PATH: String = "res://assets/kaykit/barbarian_texture.png"
+const HERO_MODEL_PATH: String = "res://assets/models/gladius.glb"
 const HERO_RIM_SHADER_PATH: String = "res://scripts/shaders/hero_rim.gdshader"
-const HERO_MODEL_SCALE: float = 0.85
-const HERO_HIDDEN_MESHES: Array[String] = ["1H_Axe_Offhand", "2H_Axe", "Mug"]
+# Gladius raw height is ~0.968m -> scale Y = 1.91 gives ~1.85m tall knight.
+# Trim horizontal X/Z width by ~10% relative to Y for a lean, athletic Megabonk silhouette.
+const HERO_TARGET_HEIGHT: float = 1.85
+const HERO_HEIGHT_SCALE: float = 1.91
+const HERO_WIDTH_RATIO: float = 0.90
+const HERO_FLOOR_OFFSET_Y: float = 0.03
+const HERO_RIM_POWER: float = 3.2
+const HERO_RIM_STRENGTH: float = 0.72
 
 var max_hp: float = BASE_MAX_HP
 var hp: float = BASE_MAX_HP
@@ -105,6 +112,7 @@ var _slide_tap_timer: float = 0.0
 var _is_sliding: bool = false
 var _slide_dir: Vector3 = Vector3.FORWARD
 var _slide_puff_timer: float = 0.0
+var _run_puff_timer: float = 0.0
 
 var _facing_yaw: float = 0.0
 var _bank_angle: float = 0.0
@@ -113,9 +121,14 @@ var _visual_offset_y: float = 0.0
 var _hit_flash_timer: float = 0.0
 var _current_anim: String = ""
 var _anim_accum: float = 0.0
-var _held_pose_key: String = ""
 var _anim_step_count: int = 0
-var _running_anim_len: float = 0.8
+var _anim_clip_pos: float = 0.0
+var _anim_map: Dictionary = {}
+var _right_hand_bone_name: String = ""
+var _attack_anim_timer: float = 0.0
+var _hit_anim_timer: float = 0.0
+var _land_anim_timer: float = 0.0
+var _is_dead: bool = false
 
 var _cam_current_dist: float = CAM_DISTANCE
 var _cam_current_y_lift: float = 0.0
@@ -127,8 +140,12 @@ var _shake_rng := RandomNumberGenerator.new()
 
 var _visual_root: Node3D
 var _hero_instance: Node3D
+var _skeleton: Skeleton3D
 var _anim_player: AnimationPlayer
 var _hero_mat: ShaderMaterial
+var _sword_attachment: BoneAttachment3D
+var _sword_mesh: MeshInstance3D
+var _sword_mat: ShaderMaterial
 var _shadow_mesh: MeshInstance3D
 var _shadow_mat: StandardMaterial3D
 var _camera: Camera3D
@@ -223,6 +240,22 @@ func get_hero_material() -> ShaderMaterial:
 	return _hero_mat
 
 
+func get_hero_instance() -> Node3D:
+	return _hero_instance
+
+
+func get_anim_map() -> Dictionary:
+	return _anim_map
+
+
+func get_right_hand_bone_name() -> String:
+	return _right_hand_bone_name
+
+
+func get_sword_attachment() -> BoneAttachment3D:
+	return _sword_attachment
+
+
 func get_horizontal_speed() -> float:
 	return Vector2(_velocity.x, _velocity.z).length()
 
@@ -239,6 +272,18 @@ func _get_camera_relative_move() -> Vector3:
 
 func get_camera() -> Camera3D:
 	return _camera
+
+
+func trigger_attack() -> void:
+	if _is_dead or _is_sliding or not _grounded:
+		return
+	# Play full-body melee slash when standing or moving lightly so sprinting legs stay lively.
+	if get_horizontal_speed() < 3.2 and _anim_map.has("attack"):
+		var clip_name: String = str(_anim_map["attack"])
+		if _anim_player != null and _anim_player.has_animation(clip_name):
+			var clip_len: float = _anim_player.get_animation(clip_name).length
+			_attack_anim_timer = clampf(clip_len, 0.24, ATTACK_ANIM_MAX_DURATION)
+			_set_anim_clip(clip_name, true)
 
 
 func apply_max_hp_bonus(bonus: float) -> void:
@@ -269,7 +314,16 @@ func take_damage(amount: float) -> bool:
 	hp_changed.emit(hp, max_hp)
 	damaged.emit(amount)
 	if hp <= 0.0:
+		_is_dead = true
+		_attack_anim_timer = 0.0
+		_hit_anim_timer = 0.0
+		_land_anim_timer = 0.0
+		if _anim_map.has("death"):
+			_set_anim_clip(str(_anim_map["death"]), true)
 		died.emit()
+	elif _grounded and not _is_sliding and _anim_map.has("hit"):
+		_hit_anim_timer = HIT_ANIM_DURATION
+		_set_anim_clip(str(_anim_map["hit"]), true)
 	return true
 
 
@@ -289,6 +343,7 @@ func reset_player() -> void:
 	_is_sliding = false
 	_slide_dir = Vector3.FORWARD
 	_slide_puff_timer = 0.0
+	_run_puff_timer = 0.0
 	_facing_yaw = 0.0
 	_bank_angle = 0.0
 	_squash_scale = Vector3.ONE
@@ -299,15 +354,19 @@ func reset_player() -> void:
 	hp = BASE_MAX_HP
 	invuln_timer = 0.0
 	_hit_flash_timer = 0.0
+	_is_dead = false
+	_attack_anim_timer = 0.0
+	_hit_anim_timer = 0.0
+	_land_anim_timer = 0.0
 	_shake_intensity = 0.0
 	_shake_timer = 0.0
 	_shake_duration = 0.0
 	_apply_hit_flash(0.0)
 	_current_anim = ""
 	_anim_accum = 0.0
-	_held_pose_key = ""
 	_anim_step_count = 0
-	_set_anim_clip("Idle")
+	_anim_clip_pos = 0.0
+	_set_anim_state("idle")
 	if _visual_root != null:
 		_visual_root.position.y = 0.0
 		_visual_root.rotation = Vector3.ZERO
@@ -341,93 +400,134 @@ func _build_visuals() -> void:
 		var inst: Node = hero_scene.instantiate()
 		if inst is Node3D:
 			_hero_instance = inst
-			_hero_instance.name = "KayKitHero"
-			# KayKit Barbarian faces +Z; rotate 180° so front aligns with -Z facing yaw.
+			_hero_instance.name = "GladiusHero"
+			# Gladius faces +Z in local rig space; rotate 180 deg so front aligns with -Z facing yaw.
 			_hero_instance.rotation.y = PI
-			_hero_instance.scale = Vector3.ONE * HERO_MODEL_SCALE
-			_hero_instance.position = Vector3.ZERO
+			# Scale ~1.85m tall with slightly slender (~10% narrower) X/Z silhouette.
+			var xz_scale: float = HERO_HEIGHT_SCALE * HERO_WIDTH_RATIO
+			_hero_instance.scale = Vector3(xz_scale, HERO_HEIGHT_SCALE, xz_scale)
+			_hero_instance.position = Vector3(0.0, HERO_FLOOR_OFFSET_Y, 0.0)
 			_visual_root.add_child(_hero_instance)
 
-			var hero_tex: Texture2D = load(HERO_TEX_PATH)
 			var rim_shader: Shader = load(HERO_RIM_SHADER_PATH)
 
+			# Preserve Gladius's embedded weathered pixel-painted steel texture (+ optional normal map)
+			# with nearest-neighbor mipmapped filtering, matte PS1 roughness, and subtle cyan Fresnel rim.
 			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
 			for node: Node in meshes:
 				var mi: MeshInstance3D = node
 				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				if HERO_HIDDEN_MESHES.has(mi.name):
-					mi.visible = false
-					continue
 				if _hero_mat == null and rim_shader != null:
-					var albedo_tex: Texture2D = hero_tex
-					if albedo_tex == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+					var albedo_tex: Texture2D = null
+					var normal_tex: Texture2D = null
+					if mi.mesh != null and mi.mesh.get_surface_count() > 0:
 						var base_mat: Material = mi.mesh.surface_get_material(0)
 						if base_mat is StandardMaterial3D:
-							albedo_tex = (base_mat as StandardMaterial3D).albedo_texture
+							var sm := base_mat as StandardMaterial3D
+							albedo_tex = sm.albedo_texture
+							if sm.normal_enabled and sm.normal_texture != null:
+								normal_tex = sm.normal_texture
 					_hero_mat = ShaderMaterial.new()
 					_hero_mat.shader = rim_shader
 					if albedo_tex != null:
 						_hero_mat.set_shader_parameter("albedo_tex", albedo_tex)
+					if normal_tex != null:
+						_hero_mat.set_shader_parameter("normal_tex", normal_tex)
+						_hero_mat.set_shader_parameter("use_normal_map", 1.0)
+						_hero_mat.set_shader_parameter("normal_depth", 0.55)
+					else:
+						_hero_mat.set_shader_parameter("use_normal_map", 0.0)
 					_hero_mat.set_shader_parameter("rim_color", Color(0.25, 0.92, 1.0))
-					_hero_mat.set_shader_parameter("rim_power", 2.5)
-					_hero_mat.set_shader_parameter("rim_strength", 1.0)
+					_hero_mat.set_shader_parameter("rim_power", HERO_RIM_POWER)
+					_hero_mat.set_shader_parameter("rim_strength", HERO_RIM_STRENGTH)
 					_hero_mat.set_shader_parameter("hit_flash", 0.0)
 				if _hero_mat != null:
 					mi.material_override = _hero_mat
 
+			# Inspect Skeleton3D & attach slender retro knight sword to Mixamo right-hand bone.
+			var skel_nodes: Array[Node] = _hero_instance.find_children("*", "Skeleton3D", true, false)
+			if not skel_nodes.is_empty():
+				_skeleton = skel_nodes[0] as Skeleton3D
+				_right_hand_bone_name = MixamoAnimMap.find_right_hand_bone(_skeleton)
+				if _right_hand_bone_name != "":
+					_sword_attachment = BoneAttachment3D.new()
+					_sword_attachment.name = "RightHandAttachment"
+					_sword_attachment.bone_name = _right_hand_bone_name
+					_skeleton.add_child(_sword_attachment)
+
+					_sword_mesh = RetroSword.build_sword_instance(rim_shader)
+					if _sword_mesh.material_override is ShaderMaterial:
+						_sword_mat = _sword_mesh.material_override as ShaderMaterial
+					_sword_attachment.add_child(_sword_mesh)
+				else:
+					push_warning("Right-hand bone not found on Gladius skeleton.")
+
+			# Inspect & resolve AnimationPlayer via shared Mixamo animation map.
 			var anim_nodes: Array[Node] = _hero_instance.find_children("*", "AnimationPlayer", true, false)
 			if not anim_nodes.is_empty():
-				_anim_player = anim_nodes[0]
+				_anim_player = anim_nodes[0] as AnimationPlayer
 				_anim_player.speed_scale = 0.0
-				for loop_name: String in ["Idle", "Running_A"]:
-					if _anim_player.has_animation(loop_name):
-						var anim: Animation = _anim_player.get_animation(loop_name)
-						anim.loop_mode = Animation.LOOP_LINEAR
-				if _anim_player.has_animation("Running_A"):
-					_running_anim_len = maxf(_anim_player.get_animation("Running_A").length, 0.25)
-				_set_anim_clip("Idle")
+				_anim_map = MixamoAnimMap.resolve_clips(_anim_player)
+				print("[Gladius] Right-hand bone: %s | Matched anims: %s" % [
+					_right_hand_bone_name if _right_hand_bone_name != "" else "<none>",
+					MixamoAnimMap.format_mapping(_anim_map)
+				])
+				_set_anim_state("idle")
 	else:
 		push_error("Failed to load hero model: " + HERO_MODEL_PATH)
 
 
 func _apply_hit_flash(amount: float) -> void:
-	if _hero_mat == null:
+	var clamped: float = clampf(amount, 0.0, 1.0)
+	if _hero_mat != null:
+		_hero_mat.set_shader_parameter("hit_flash", clamped)
+	if _sword_mat != null:
+		_sword_mat.set_shader_parameter("hit_flash", clamped)
+
+
+func _set_anim_state(state_key: String, force_restart: bool = false) -> void:
+	if not _anim_map.has(state_key):
 		return
-	_hero_mat.set_shader_parameter("hit_flash", clampf(amount, 0.0, 1.0))
+	_set_anim_clip(str(_anim_map[state_key]), force_restart)
 
 
-func _set_anim_clip(anim_name: String) -> void:
+func _set_anim_clip(anim_name: String, force_restart: bool = false) -> void:
 	if _anim_player == null or not _anim_player.has_animation(anim_name):
 		return
 	_anim_player.speed_scale = 0.0
-	if _current_anim != anim_name:
+	if force_restart or _current_anim != anim_name:
 		_current_anim = anim_name
-		_held_pose_key = ""
+		_anim_accum = 0.0
+		_anim_clip_pos = 0.0
 		_anim_player.play(anim_name, 0.0)
-		_anim_player.advance(0.0)
+		_anim_player.seek(0.0, true)
 
 
-func _step_anim_12fps(anim_name: String, dt: float, rate: float) -> void:
-	if _anim_player == null or not _anim_player.has_animation(anim_name):
+func _step_anim_12fps(state_key: String, dt: float, rate: float) -> void:
+	if _anim_player == null or not _anim_map.has(state_key):
+		return
+	var anim_name: String = str(_anim_map[state_key])
+	if not _anim_player.has_animation(anim_name):
 		return
 	_set_anim_clip(anim_name)
 	_anim_accum += dt * rate
 	if _anim_accum >= STOP_MOTION_STEP:
 		var steps: int = int(_anim_accum / STOP_MOTION_STEP)
-		_anim_accum -= float(steps) * STOP_MOTION_STEP
+		var step_dt: float = float(steps) * STOP_MOTION_STEP
+		_anim_accum -= step_dt
 		_anim_step_count += steps
-		_anim_player.advance(float(steps) * STOP_MOTION_STEP)
+		var anim: Animation = _anim_player.get_animation(anim_name)
+		var anim_len: float = maxf(anim.length, 0.01) if anim != null else 0.01
+		if MixamoAnimMap.LOOPING_STATES.has(state_key):
+			_anim_clip_pos = fmod(_anim_clip_pos + step_dt, anim_len)
+		else:
+			_anim_clip_pos = minf(_anim_clip_pos + step_dt, anim_len)
+		_anim_player.seek(_anim_clip_pos, true)
 
 
-func _hold_athletic_pose(pose_key: String, anim_time: float) -> void:
-	if _anim_player == null or not _anim_player.has_animation("Running_A"):
-		return
-	_set_anim_clip("Running_A")
-	_anim_accum = 0.0
-	if _held_pose_key != pose_key:
-		_held_pose_key = pose_key
-		var clamped_t: float = clampf(anim_time, 0.0, maxf(_running_anim_len - 0.01, 0.0))
-		_anim_player.seek(clamped_t, true)
+func _process(delta: float) -> void:
+	if _is_dead:
+		_step_anim_12fps("death", minf(delta, 0.05), 1.0)
 
 
 func _build_shadow() -> void:
@@ -708,6 +808,8 @@ func _physics_process(delta: float) -> void:
 			if impact_speed > 2.5:
 				var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
 				_squash_scale = Vector3(1.0 + amount, 1.0 - amount * 0.9, 1.0 + amount)
+			if impact_speed > 4.5 and not _is_sliding and _anim_map.has("land"):
+				_land_anim_timer = LAND_ANIM_DURATION
 	elif _grounded and _velocity.y <= 0.0 and (next_pos.y - ground_y) <= GROUND_SNAP_TOLERANCE:
 		next_pos.y = ground_y
 		_velocity.y = 0.0
@@ -715,6 +817,13 @@ func _physics_process(delta: float) -> void:
 		_grounded = false
 
 	global_position = next_pos
+
+	if _attack_anim_timer > 0.0:
+		_attack_anim_timer = maxf(_attack_anim_timer - dt, 0.0)
+	if _hit_anim_timer > 0.0:
+		_hit_anim_timer = maxf(_hit_anim_timer - dt, 0.0)
+	if _land_anim_timer > 0.0:
+		_land_anim_timer = maxf(_land_anim_timer - dt, 0.0)
 
 	_update_visuals(dt, horiz_vel, normal)
 	_update_shadow()
@@ -748,33 +857,49 @@ func _update_visuals(dt: float, horiz_vel: Vector3, terrain_normal: Vector3) -> 
 	var target_scale: Vector3 = _squash_scale
 	var target_bank: float = clampf(turn_delta * BANK_STRENGTH, -max_bank_rad, max_bank_rad) * clampf(speed_ratio, 0.0, 1.0)
 
-	if _is_sliding:
-		# True low crouch-slide: drop pivot, lean back ~26 deg onto heels, align to ramp slope normal.
-		_hold_athletic_pose("slide", SLIDE_POSE_TIME)
+	if _is_dead:
+		_run_puff_timer = 0.0
+		_step_anim_12fps("death", dt, 1.0)
+	elif _is_sliding:
+		_run_puff_timer = 0.0
+		# Real Mixamo Slide clip stepped at 12 FPS, lifted slightly so boots clear cobblestones.
+		_step_anim_12fps("slide", dt, 1.0)
 		var fwd_dir := Vector3(-sin(_facing_yaw), 0.0, -cos(_facing_yaw))
 		var slope_pitch: float = atan2(terrain_normal.dot(fwd_dir), maxf(terrain_normal.y, 0.25))
-		lean_x = deg_to_rad(SLIDE_BACK_LEAN_DEG) + clampf(slope_pitch, -0.55, 0.55)
+		lean_x = deg_to_rad(SLIDE_BACK_LEAN_DEG) + clampf(slope_pitch, -0.45, 0.45)
 		target_offset_y = SLIDE_OFFSET_Y
-		target_scale = Vector3(_squash_scale.x * 1.06, _squash_scale.y * 0.80, _squash_scale.z * 1.08)
-		target_bank = clampf(target_bank * 1.25, -max_bank_rad, max_bank_rad)
+		target_bank = clampf(target_bank * 1.15, -max_bank_rad, max_bank_rad)
 	elif not _grounded:
-		# Dynamic athletic mid-stride knee-up pose instead of starfish Jump_Idle T-pose.
-		if _velocity.y >= 0.0:
-			_hold_athletic_pose("air_rise", AIR_RISE_POSE_TIME)
-			lean_x = -deg_to_rad(10.0) * clampf(speed_ratio, 0.45, 1.1)
+		_run_puff_timer = 0.0
+		if _velocity.y > 2.2:
+			_step_anim_12fps("jump_start", dt, 1.15)
+			lean_x = -deg_to_rad(8.0) * clampf(speed_ratio, 0.35, 1.0)
 		else:
-			_hold_athletic_pose("air_fall", AIR_FALL_POSE_TIME)
-			lean_x = -deg_to_rad(7.0) * clampf(speed_ratio, 0.35, 1.0)
-		# Subtle tuck squash near jump apex for athletic parkour weight.
+			_step_anim_12fps("fall", dt, 1.0)
+			lean_x = -deg_to_rad(5.0) * clampf(speed_ratio, 0.25, 0.9)
 		if absf(_velocity.y) < 3.0:
-			target_scale = Vector3(_squash_scale.x * 1.06, _squash_scale.y * 0.90, _squash_scale.z * 1.06)
+			target_scale = Vector3(_squash_scale.x * 1.04, _squash_scale.y * 0.93, _squash_scale.z * 1.04)
+	elif _hit_anim_timer > 0.0:
+		_run_puff_timer = 0.0
+		_step_anim_12fps("hit", dt, 1.0)
+	elif _land_anim_timer > 0.0 and speed < 3.2:
+		_run_puff_timer = 0.0
+		_step_anim_12fps("land", dt, 1.55)
+	elif _attack_anim_timer > 0.0 and speed < 3.2:
+		_run_puff_timer = 0.0
+		_step_anim_12fps("attack", dt, 1.0)
 	elif speed > 0.6:
-		# Hard forward sprint lean proportional to run speed, stepped at 12 FPS stop-motion.
-		var anim_spd: float = clampf(speed_ratio * 1.18, 0.90, 2.0)
-		_step_anim_12fps("Running_A", dt, anim_spd)
+		# Clean forward sprint stepped at 12 FPS stop-motion while movement stays silky at 60 FPS.
+		var anim_spd: float = clampf(speed_ratio * 1.15, 0.85, 1.85)
+		_step_anim_12fps("run", dt, anim_spd)
 		lean_x = -max_sprint_lean_rad * clampf(speed_ratio, 0.0, 1.0)
+		_run_puff_timer -= dt
+		if _run_puff_timer <= 0.0 and speed > 3.2:
+			_run_puff_timer = RUN_PUFF_INTERVAL / clampf(speed_ratio, 0.8, 1.4)
+			run_puff_requested.emit(global_position, horiz_vel / speed)
 	else:
-		_step_anim_12fps("Idle", dt, 1.0)
+		_run_puff_timer = 0.0
+		_step_anim_12fps("idle", dt, 1.0)
 
 	_visual_offset_y = lerpf(_visual_offset_y, target_offset_y, 1.0 - exp(-16.0 * dt))
 	_bank_angle = lerp_angle(_bank_angle, target_bank, 1.0 - exp(-12.0 * dt))

@@ -92,10 +92,12 @@ func _ready() -> void:
 	player.jumped.connect(_on_player_jumped)
 	player.mantled.connect(_on_player_mantled)
 	player.slide_puff_requested.connect(_on_player_slide_puff)
+	player.run_puff_requested.connect(_on_player_run_puff)
 
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)
 	projectile_pool.jump_slam_triggered.connect(_on_jump_slam_triggered)
+	projectile_pool.attack_fired.connect(player.trigger_attack)
 
 	pickup_pool.xp_collected.connect(_on_xp_collected)
 
@@ -123,7 +125,7 @@ func _begin_shader_warmup() -> void:
 	if cam != null:
 		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
 
-	# Keep terrain mesh and cyan-rimmed Barbarian rendered behind the curtain during the 2 warm-up
+	# Keep terrain mesh and cyan-rimmed Gladius rendered behind the curtain during the 2 warm-up
 	# frames so terrain textures, skeleton_horde.gdshader, hero_rim.gdshader, crescent slashes,
 	# and dust puffs all compile before gameplay starts.
 	if arena != null:
@@ -198,15 +200,15 @@ func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
 	if _game_over or _level_up_paused:
 		return
 	if is_double_jump:
-		vfx_pool.spawn_ring(world_pos, 8, 0.62, 4.4, 1.12)
+		vfx_pool.spawn_ring(world_pos, 9, 0.56, 4.2, 1.08)
 	else:
-		vfx_pool.spawn_ring(world_pos, 7, 0.45, 3.2, 0.92)
+		vfx_pool.spawn_ring(world_pos, 7, 0.42, 3.0, 0.88)
 
 
 func _on_player_mantled(world_pos: Vector3) -> void:
 	if _game_over or _level_up_paused:
 		return
-	vfx_pool.spawn_ring(world_pos, 6, 0.40, 2.6, 0.80)
+	vfx_pool.spawn_ring(world_pos, 6, 0.36, 2.4, 0.76)
 
 
 func _on_player_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
@@ -215,11 +217,17 @@ func _on_player_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
 	vfx_pool.spawn_slide_puff(world_pos, move_dir)
 
 
+func _on_player_run_puff(world_pos: Vector3, move_dir: Vector3) -> void:
+	if _game_over or _level_up_paused:
+		return
+	vfx_pool.spawn_run_puff(world_pos, move_dir)
+
+
 func _on_player_landed(impact_speed: float) -> void:
 	if _game_over or _level_up_paused:
 		return
-	var puff_scale: float = clampf(impact_speed / 14.0, 0.85, 1.32)
-	vfx_pool.spawn_ring(player.global_position, 7, 0.55, 3.8, puff_scale)
+	var puff_scale: float = clampf(impact_speed / 13.5, 0.82, 1.28)
+	vfx_pool.spawn_ring(player.global_position, 9, 0.50, 3.7, puff_scale)
 	projectile_pool.trigger_jump_slam(player.global_position)
 
 

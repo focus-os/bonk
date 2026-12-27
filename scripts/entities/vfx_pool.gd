@@ -1,13 +1,13 @@
 class_name VfxPool
 extends Node3D
 
-const MAX_PUFFS: int = 80
-const PUFF_DURATION: float = 0.35
-const PUFF_DRAG: float = 4.6
-const PUFF_RISE_GRAVITY: float = 1.8
+const MAX_PUFFS: int = 96
+const PUFF_DURATION: float = 0.42
+const PUFF_DRAG: float = 4.2
+const PUFF_RISE_GRAVITY: float = 1.4
 
-const COLOR_PUFF_WHITE := Color(0.97, 0.98, 1.0)
-const COLOR_PUFF_LIGHT := Color(0.84, 0.87, 0.90)
+const COLOR_PUFF_LIGHT := Color(0.73, 0.75, 0.78) # #BABFC7 pale cobblestone dust
+const COLOR_PUFF_MID := Color(0.56, 0.58, 0.62)   # #8F949E mid weathered stone grey
 
 var puff_x: PackedFloat32Array = PackedFloat32Array()
 var puff_y: PackedFloat32Array = PackedFloat32Array()
@@ -66,7 +66,7 @@ func _build_multimesh() -> void:
 	_puff_mm.mesh = _build_puff_sphere_mesh()
 	_puff_mm.instance_count = MAX_PUFFS
 	for i: int in range(MAX_PUFFS):
-		_puff_mm.set_instance_color(i, COLOR_PUFF_WHITE)
+		_puff_mm.set_instance_color(i, COLOR_PUFF_LIGHT)
 	_puff_mm.visible_instance_count = 0
 
 	_puff_mmi = MultiMeshInstance3D.new()
@@ -79,17 +79,17 @@ func _build_multimesh() -> void:
 
 
 func _build_puff_sphere_mesh() -> ArrayMesh:
-	# Chunky low-poly flat-shaded icosphere-like puff (24 tris) for crisp retro dust silhouettes.
+	# Chunky low-poly flat-shaded icosphere-like puff (24 tris) for crisp retro cobblestone dust silhouettes.
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var r: float = 0.42
-	var top := Vector3(0.0, r * 0.92, 0.0)
-	var bot := Vector3(0.0, -r * 0.72, 0.0)
+	var r: float = 0.36
+	var top := Vector3(0.0, r * 0.88, 0.0)
+	var bot := Vector3(0.0, -r * 0.68, 0.0)
 	var segs: int = 6
 	var ring_y_hi: float = r * 0.34
-	var ring_y_lo: float = -r * 0.28
-	var ring_r_hi: float = r * 0.92
+	var ring_y_lo: float = -r * 0.26
+	var ring_r_hi: float = r * 0.90
 	var ring_r_lo: float = r * 0.98
 
 	var hi_pts: Array[Vector3] = []
@@ -97,13 +97,13 @@ func _build_puff_sphere_mesh() -> ArrayMesh:
 	for i: int in range(segs):
 		var a_hi: float = TAU * float(i) / float(segs)
 		var a_lo: float = a_hi + TAU / float(segs * 2)
-		var wob: float = 1.0 + 0.08 * sin(float(i) * 2.1)
+		var wob: float = 1.0 + 0.09 * sin(float(i) * 2.1)
 		hi_pts.append(Vector3(cos(a_hi) * ring_r_hi * wob, ring_y_hi, sin(a_hi) * ring_r_hi * wob))
 		lo_pts.append(Vector3(cos(a_lo) * ring_r_lo * wob, ring_y_lo, sin(a_lo) * ring_r_lo * wob))
 
-	var col_top := Color(1.0, 1.0, 1.0)
-	var col_mid := Color(0.92, 0.94, 0.96)
-	var col_bot := Color(0.80, 0.83, 0.87)
+	var col_top := Color(0.96, 0.97, 0.98)
+	var col_mid := Color(0.84, 0.86, 0.88)
+	var col_bot := Color(0.68, 0.70, 0.74)
 
 	for i: int in range(segs):
 		var ni: int = (i + 1) % segs
@@ -140,7 +140,7 @@ func prepare_warmup(front_pos: Vector3) -> void:
 		return
 	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
 	_puff_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
-	_puff_mm.set_instance_color(0, COLOR_PUFF_WHITE)
+	_puff_mm.set_instance_color(0, COLOR_PUFF_LIGHT)
 	_puff_mm.visible_instance_count = maxi(active_count, 1)
 
 
@@ -185,24 +185,50 @@ func spawn_puff(
 	puff_scale[idx] = base_scale
 	puff_rot[idx] = _rng.randf_range(0.0, TAU)
 	puff_is_alt[idx] = 1 if is_alt else 0
+	# Immediately write transform & color so newly exposed slots never flash stale positions.
+	if _puff_mm != null:
+		var init_s: float = maxf(base_scale * 0.42, 0.001)
+		var init_ang: float = puff_rot[idx]
+		var init_basis := Basis.from_euler(Vector3(init_ang * 0.4, init_ang, 0.0)).scaled(Vector3(init_s, init_s * 0.84, init_s))
+		_puff_mm.set_instance_transform(idx, Transform3D(init_basis, pos))
+		_puff_mm.set_instance_color(idx, COLOR_PUFF_MID if is_alt else COLOR_PUFF_LIGHT)
 	_sync_multimesh_count()
 
 
-func spawn_ring(world_pos: Vector3, count: int = 7, ring_radius: float = 0.48, speed: float = 3.4, scale_mult: float = 1.0) -> void:
+func spawn_ring(world_pos: Vector3, count: int = 8, ring_radius: float = 0.44, speed: float = 3.2, scale_mult: float = 1.0) -> void:
 	var n: int = clampi(count, 1, 16)
 	var base_ang: float = _rng.randf_range(0.0, TAU)
 	for i: int in range(n):
-		var ang: float = base_ang + (float(i) / float(n)) * TAU + _rng.randf_range(-0.18, 0.18)
+		var ang: float = base_ang + (float(i) / float(n)) * TAU + _rng.randf_range(-0.20, 0.20)
 		var ca: float = cos(ang)
 		var sa: float = sin(ang)
-		var spd: float = speed * _rng.randf_range(0.80, 1.25)
+		var spd: float = speed * _rng.randf_range(0.75, 1.25)
 		var p := Vector3(
 			world_pos.x + ca * ring_radius,
-			world_pos.y + 0.18 + _rng.randf_range(0.0, 0.12),
+			world_pos.y + 0.14 + _rng.randf_range(0.0, 0.10),
 			world_pos.z + sa * ring_radius
 		)
-		var v := Vector3(ca * spd, _rng.randf_range(0.65, 1.75), sa * spd)
-		spawn_puff(p, v, scale_mult * _rng.randf_range(0.82, 1.22), (i & 1) == 1)
+		var v := Vector3(ca * spd, _rng.randf_range(0.55, 1.45), sa * spd)
+		spawn_puff(p, v, scale_mult * _rng.randf_range(0.78, 1.18), (i & 1) == 1)
+
+
+func spawn_run_puff(world_pos: Vector3, move_dir: Vector3) -> void:
+	var back_x: float = -move_dir.x
+	var back_z: float = -move_dir.z
+	var side_x: float = -back_z
+	var side_z: float = back_x
+	var side_sign: float = -1.0 if (_rng.randi_range(0, 1) == 0) else 1.0
+	var p := Vector3(
+		world_pos.x + back_x * 0.24 + side_x * side_sign * _rng.randf_range(0.10, 0.24),
+		world_pos.y + 0.10,
+		world_pos.z + back_z * 0.24 + side_z * side_sign * _rng.randf_range(0.10, 0.24)
+	)
+	var v := Vector3(
+		back_x * _rng.randf_range(0.8, 1.9) + side_x * side_sign * _rng.randf_range(0.25, 0.75),
+		_rng.randf_range(0.55, 1.15),
+		back_z * _rng.randf_range(0.8, 1.9) + side_z * side_sign * _rng.randf_range(0.25, 0.75)
+	)
+	spawn_puff(p, v, _rng.randf_range(0.52, 0.78), _rng.randi_range(0, 1) == 1)
 
 
 func spawn_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
@@ -210,18 +236,18 @@ func spawn_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
 	var back_z: float = -move_dir.z
 	var side_x: float = -back_z
 	var side_z: float = back_x
-	var jitter: float = _rng.randf_range(-0.34, 0.34)
+	var jitter: float = _rng.randf_range(-0.30, 0.30)
 	var p := Vector3(
-		world_pos.x + back_x * 0.42 + side_x * jitter,
-		world_pos.y + 0.16,
-		world_pos.z + back_z * 0.42 + side_z * jitter
+		world_pos.x + back_x * 0.38 + side_x * jitter,
+		world_pos.y + 0.13,
+		world_pos.z + back_z * 0.38 + side_z * jitter
 	)
 	var v := Vector3(
-		back_x * _rng.randf_range(1.2, 2.8) + side_x * _rng.randf_range(-0.9, 0.9),
-		_rng.randf_range(0.7, 1.6),
-		back_z * _rng.randf_range(1.2, 2.8) + side_z * _rng.randf_range(-0.9, 0.9)
+		back_x * _rng.randf_range(1.1, 2.5) + side_x * _rng.randf_range(-0.85, 0.85),
+		_rng.randf_range(0.65, 1.45),
+		back_z * _rng.randf_range(1.1, 2.5) + side_z * _rng.randf_range(-0.85, 0.85)
 	)
-	spawn_puff(p, v, _rng.randf_range(0.68, 1.05), _rng.randi_range(0, 1) == 1)
+	spawn_puff(p, v, _rng.randf_range(0.64, 0.96), _rng.randi_range(0, 1) == 1)
 
 
 func _swap_pop(idx: int) -> void:
@@ -255,7 +281,8 @@ func step_vfx(dt: float) -> void:
 
 		var vx: float = puff_vx[i] * drag
 		var vz: float = puff_vz[i] * drag
-		var vy: float = puff_vy[i] + PUFF_RISE_GRAVITY * dt * 0.25
+		# Soft initial upward lift damped smoothly so cobblestone dust hangs & settles rather than soaring.
+		var vy: float = (puff_vy[i] - PUFF_RISE_GRAVITY * dt * 0.65) * exp(-2.2 * dt)
 		puff_x[i] += vx * dt
 		puff_y[i] += vy * dt
 		puff_z[i] += vz * dt
@@ -263,23 +290,23 @@ func step_vfx(dt: float) -> void:
 		puff_vy[i] = vy
 		puff_vz[i] = vz
 		puff_age[i] = next_age
-		puff_rot[i] += dt * 1.4
+		puff_rot[i] += dt * 1.6
 		i -= 1
 
 	if _puff_mm != null:
 		for pi: int in range(active_count):
 			var t: float = clampf(puff_age[pi] / PUFF_DURATION, 0.0, 1.0)
-			# Expand briskly over first 25%, then shrink smoothly to zero by 0.35s.
+			# Expand briskly over first 22%, then taper smoothly to zero by 0.42s.
 			var env: float
-			if t < 0.25:
-				env = lerpf(0.38, 1.18, t / 0.25)
+			if t < 0.22:
+				env = lerpf(0.42, 1.15, t / 0.22)
 			else:
-				var fall_t: float = (t - 0.25) / 0.75
-				env = 1.18 * (1.0 - fall_t * fall_t)
+				var fall_t: float = (t - 0.22) / 0.78
+				env = 1.15 * (1.0 - fall_t * fall_t)
 			var s: float = maxf(puff_scale[pi] * env, 0.001)
 			var ang: float = puff_rot[pi]
-			var basis := Basis.from_euler(Vector3(ang * 0.4, ang, 0.0)).scaled(Vector3(s, s * 0.86, s))
+			var basis := Basis.from_euler(Vector3(ang * 0.4, ang, 0.0)).scaled(Vector3(s, s * 0.84, s))
 			_puff_mm.set_instance_transform(pi, Transform3D(basis, Vector3(puff_x[pi], puff_y[pi], puff_z[pi])))
-			_puff_mm.set_instance_color(pi, COLOR_PUFF_LIGHT if puff_is_alt[pi] == 1 else COLOR_PUFF_WHITE)
+			_puff_mm.set_instance_color(pi, COLOR_PUFF_MID if puff_is_alt[pi] == 1 else COLOR_PUFF_LIGHT)
 
 	_sync_multimesh_count()

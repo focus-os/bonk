@@ -4,6 +4,7 @@ extends Node3D
 signal enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool)
 signal enemy_killed(world_pos: Vector3)
 signal jump_slam_triggered(world_pos: Vector3, is_landing_bonus: bool)
+signal attack_fired()
 
 const BOLT_HEIGHT_OFFSET: float = 0.92
 const MAX_PIERCE_TRACK: int = 8
@@ -698,6 +699,7 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 				spawned_any = true
 		if spawned_any:
 			fire_cooldown = _fire_interval
+			attack_fired.emit()
 
 	var hit_radius: float = _bolt_radius * _bolt_arc_scale + _enemy_radius
 	var hit_radius_sq: float = hit_radius * hit_radius
