@@ -32,8 +32,10 @@ var hp: PackedFloat32Array = PackedFloat32Array()
 var flash_timer: PackedFloat32Array = PackedFloat32Array()
 var hop_phase: PackedFloat32Array = PackedFloat32Array()
 var club_hit_cd: PackedFloat32Array = PackedFloat32Array()
+var enemy_uid: PackedInt32Array = PackedInt32Array()
 var active_count: int = 0
 var elapsed_time: float = 0.0
+var _next_uid: int = 1
 
 var spatial_grid: SpatialGrid
 
@@ -77,6 +79,7 @@ func _allocate() -> void:
 	flash_timer.resize(cap)
 	hop_phase.resize(cap)
 	club_hit_cd.resize(cap)
+	enemy_uid.resize(cap)
 	active_count = 0
 	spatial_grid = SpatialGrid.new(cap)
 
@@ -270,6 +273,7 @@ func _sync_multimesh_counts() -> void:
 func reset_pool() -> void:
 	active_count = 0
 	elapsed_time = 0.0
+	_next_uid = 1
 	_spawn_timer = 0.25
 	spatial_grid.clear()
 	_sync_multimesh_counts()
@@ -304,6 +308,8 @@ func spawn_at(x: float, z: float) -> int:
 	flash_timer[idx] = 0.0
 	hop_phase[idx] = _rng.randf_range(0.0, TAU)
 	club_hit_cd[idx] = 0.0
+	enemy_uid[idx] = _next_uid
+	_next_uid += 1
 	spatial_grid.insert(idx, x, z)
 	return idx
 
@@ -359,6 +365,7 @@ func _swap_pop(idx: int) -> void:
 		flash_timer[idx] = flash_timer[last]
 		hop_phase[idx] = hop_phase[last]
 		club_hit_cd[idx] = club_hit_cd[last]
+		enemy_uid[idx] = enemy_uid[last]
 
 
 func step_enemies(dt: float, player: PlayerController) -> void:

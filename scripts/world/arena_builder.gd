@@ -449,23 +449,54 @@ func _find_flat_prop_tile_near(seed_pos: Vector2, flat_tiles: Array[Vector2i]) -
 	return best_p
 
 
+func _is_tree_tile_safe(gx: int, gz: int) -> bool:
+	if not TerrainMath.is_flat_prop_tile(gx, gz):
+		return false
+	var t: int = TerrainMath.get_tile_tier(gx, gz)
+	for dz: int in range(-1, 2):
+		for dx: int in range(-1, 2):
+			var nx: int = gx + dx
+			var nz: int = gz + dz
+			if nx < 0 or nx >= TerrainMath.GRID_SIZE or nz < 0 or nz >= TerrainMath.GRID_SIZE:
+				return false
+			if TerrainMath.get_tile_tier(nx, nz) != t:
+				return false
+			if TerrainMath.get_ramp_dir(nx, nz) != TerrainMath.RAMP_FLAT:
+				return false
+	return true
+
+
+func _collect_safe_tree_tiles() -> Array[Vector2i]:
+	var tiles: Array[Vector2i] = []
+	for gz: int in range(TerrainMath.GRID_SIZE):
+		for gx: int in range(TerrainMath.GRID_SIZE):
+			if not _is_tree_tile_safe(gx, gz):
+				continue
+			var c: Vector2 = TerrainMath.tile_center(gx, gz)
+			if c.length() > TerrainMath.ARENA_RADIUS - 6.0:
+				continue
+			tiles.append(Vector2i(gx, gz))
+	return tiles
+
+
 func _build_props() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 421337
 
 	var flat_tiles: Array[Vector2i] = _collect_flat_prop_tiles()
+	var tree_tiles: Array[Vector2i] = _collect_safe_tree_tiles()
 	var placed_positions: Array[Vector2] = []
 	var tree_transforms: Array[Transform3D] = []
 	var tree_colors: Array[Color] = []
 
 	var attempts: int = 0
-	while tree_transforms.size() < TREE_COUNT and attempts < 8000 and not flat_tiles.is_empty():
+	while tree_transforms.size() < TREE_COUNT and attempts < 8000 and not tree_tiles.is_empty():
 		attempts += 1
-		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+		var tile: Vector2i = tree_tiles[rng.randi_range(0, tree_tiles.size() - 1)]
 		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
 		var pos2 := Vector2(
-			c.x + rng.randf_range(-1.4, 1.4),
-			c.y + rng.randf_range(-1.4, 1.4)
+			c.x + rng.randf_range(-1.1, 1.1),
+			c.y + rng.randf_range(-1.1, 1.1)
 		)
 		var dist: float = pos2.length()
 		if dist < SPAWN_CLEARING_RADIUS + 4.0 or dist > TerrainMath.ARENA_RADIUS - 6.0:
@@ -473,7 +504,7 @@ func _build_props() -> void:
 		# Keep the initial spawn sightline over the sheer cliff drop-off unobstructed.
 		if absf(pos2.x) < 13.0 and pos2.y < 14.0 and pos2.y > -48.0:
 			continue
-		if not _is_flat_prop_pos(pos2.x, pos2.y):
+		if not _is_tree_tile_safe(TerrainMath.world_to_tile_x(pos2.x), TerrainMath.world_to_tile_z(pos2.y)):
 			continue
 		if _is_too_close(pos2, placed_positions, 7.6):
 			continue
@@ -807,10 +838,11 @@ func _build_pine_tree_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	_add_cylinder_prism(st, 0.0, 1.65, 0.34, 0.28, 6, Color.html("#3B2618"))
-	_add_cone(st, 1.30, 3.70, 1.85, 6, Color.html("#143318"))
-	_add_cone(st, 2.60, 5.00, 1.48, 6, Color.html("#1A401D"))
-	_add_cone(st, 3.90, 6.25, 1.05, 6, Color.html("#234E23"))
+	# Sleeker (~0.82x width) canopy with taller trunk clearance so combat camera stays readable.
+	_add_cylinder_prism(st, 0.0, 2.25, 0.28, 0.23, 6, Color.html("#3B2618"))
+	_add_cone(st, 1.95, 4.10, 1.52, 6, Color.html("#143318"))
+	_add_cone(st, 3.15, 5.35, 1.21, 6, Color.html("#1A401D"))
+	_add_cone(st, 4.35, 6.50, 0.86, 6, Color.html("#234E23"))
 
 	return st.commit()
 

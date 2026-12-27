@@ -17,10 +17,11 @@ const ENEMY_DEFAULTS: Dictionary = {
 }
 
 const BONK_BOLT: Dictionary = {
-	"fire_interval": 0.42,
-	"range": 26.0,
-	"projectile_speed": 32.0,
-	"damage": 18.0,
-	"knockback": 12.0,
-	"projectile_radius": 0.45,
+	"fire_interval": 0.44,
+	"range": 24.0,
+	"projectile_speed": 30.0,
+	"damage": 20.0,
+	"knockback": 17.0,
+	"projectile_radius": 1.15,
+	"pierce": 3,
 }

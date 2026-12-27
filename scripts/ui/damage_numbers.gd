@@ -11,12 +11,15 @@ const CELL_W: int = 9
 const CELL_H: int = 11
 const GLYPH_W: int = 5
 const GLYPH_H: int = 7
-const REGULAR_SCALE: float = 2.5
-const HEAVY_SCALE: float = 3.25
+const REGULAR_SCALE: float = 3.4
+const HEAVY_SCALE: float = 4.4
+const POP_DURATION: float = 0.10
+const POP_START_MULT: float = 1.45
 const DIGIT_ADVANCE_PX: float = 7.0
 
 const COLOR_REGULAR := Color(1.0, 1.0, 1.0)
-const COLOR_HEAVY := Color(1.0, 0.85, 0.20)
+const COLOR_HEAVY := Color(1.0, 0.80, 0.18)
+const COLOR_HEAVY_HOT := Color(1.0, 0.38, 0.16)
 const COLOR_OUTLINE := Color(0.03, 0.04, 0.06, 1.0)
 
 # Bold 5x7 pixel-font bitmaps for digits 0-9.
@@ -184,10 +187,16 @@ func _draw() -> void:
 
 		var screen_p: Vector2 = _camera.unproject_position(world_p)
 		var heavy: bool = _is_heavy[i] == 1
-		var scale_f: float = HEAVY_SCALE if heavy else REGULAR_SCALE
+		var pop_mult: float = 1.0
+		if _age[i] < POP_DURATION:
+			var pop_t: float = clampf(_age[i] / POP_DURATION, 0.0, 1.0)
+			pop_mult = lerpf(POP_START_MULT, 1.0, 1.0 - pow(1.0 - pop_t, 2.0))
+		var scale_f: float = (HEAVY_SCALE if heavy else REGULAR_SCALE) * pop_mult
 		var alpha: float = 1.0 - pow(t, 2.2)
 
-		var base_col: Color = COLOR_HEAVY if heavy else COLOR_REGULAR
+		var base_col: Color = COLOR_REGULAR
+		if heavy:
+			base_col = COLOR_HEAVY_HOT if (i & 1) == 1 else COLOR_HEAVY
 		var tint := Color(base_col.r, base_col.g, base_col.b, alpha)
 
 		var text: String = str(_values[i])

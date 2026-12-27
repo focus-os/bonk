@@ -16,7 +16,8 @@ void vertex() {
 	v_flash = flash;
 	v_color = COLOR.rgb;
 
-	float swing = sin(TIME * 11.5 + phase) * speed_amp;
+	float q_time = floor(TIME * 12.0) / 12.0;
+	float swing = sin(q_time * 11.5 + phase) * speed_amp;
 
 	if (VERTEX.y < hip_y) {
 		float leg_w = clamp((hip_y - VERTEX.y) / max(hip_y, 0.01), 0.0, 1.0);

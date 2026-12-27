@@ -32,6 +32,13 @@ const KEY_LOOK_SPEED: float = 2.15
 const HUD_UPDATE_INTERVAL: float = 0.2
 const DAMAGE_FLASH_DURATION: float = 0.28
 const XP_BAR_HEIGHT: float = 24.0
+const FOOT_HP_WIDTH: float = 56.0
+const FOOT_HP_HEIGHT: float = 7.0
+const FOOT_HP_BORDER: float = 1.5
+const FOOT_HP_WORLD_OFFSET := Vector3(0.0, -0.1, 0.0)
+
+var _tracked_player: Node3D
+var _tracked_camera: Camera3D
 
 var _stick_finger_id: int = -1
 var _stick_origin: Vector2 = Vector2.ZERO
@@ -74,6 +81,8 @@ var _stats_panel: PanelContainer
 var _stats_label: Label
 
 var _top_center_box: VBoxContainer
+var _hp_bar_container: PanelContainer
+var _hp_bar_inner: Control
 var _hp_bar_bg: ColorRect
 var _hp_bar_fill: ColorRect
 var _hp_label: Label
@@ -84,6 +93,7 @@ var _mute_button: Button
 var _burst_button: Button
 
 var _level_up_root: Control
+var _level_up_margin: MarginContainer
 var _level_up_cards_box: HBoxContainer
 
 var _game_over_root: Control
@@ -129,6 +139,13 @@ func _ready() -> void:
 
 func _on_viewport_size_changed() -> void:
 	_layout_hud()
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func set_player_ref(player_node: Node3D, cam: Camera3D) -> void:
+	_tracked_player = player_node
+	_tracked_camera = cam
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -335,10 +352,11 @@ func _build_top_center_hud() -> void:
 	_top_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	_top_center_box.add_theme_constant_override("separation", 5)
 
-	var bar_holder := PanelContainer.new()
-	bar_holder.name = "HpBarContainer"
-	bar_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar_holder.custom_minimum_size = Vector2(260.0, 26.0)
+	_hp_bar_container = PanelContainer.new()
+	_hp_bar_container.name = "HpBarContainer"
+	_hp_bar_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hp_bar_container.custom_minimum_size = Vector2(260.0, 26.0)
+	var bar_holder: PanelContainer = _hp_bar_container
 
 	var holder_style := StyleBoxFlat.new()
 	holder_style.bg_color = Color(0.06, 0.09, 0.13, 0.78)
@@ -351,9 +369,10 @@ func _build_top_center_hud() -> void:
 	holder_style.content_margin_bottom = 4.0
 	bar_holder.add_theme_stylebox_override("panel", holder_style)
 
-	var bar_inner := Control.new()
-	bar_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bar_inner.custom_minimum_size = Vector2(252.0, 18.0)
+	_hp_bar_inner = Control.new()
+	_hp_bar_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hp_bar_inner.custom_minimum_size = Vector2(252.0, 18.0)
+	var bar_inner: Control = _hp_bar_inner
 
 	_hp_bar_bg = ColorRect.new()
 	_hp_bar_bg.color = Color(0.18, 0.08, 0.10, 0.85)
@@ -480,10 +499,15 @@ func _build_level_up_overlay() -> void:
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_level_up_root.add_child(scrim)
 
+	_level_up_margin = MarginContainer.new()
+	_level_up_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_level_up_margin.mouse_filter = Control.MOUSE_FILTER_PASS
+	_level_up_root.add_child(_level_up_margin)
+
 	var center := CenterContainer.new()
 	center.set_anchors_preset(Control.PRESET_FULL_RECT)
 	center.mouse_filter = Control.MOUSE_FILTER_PASS
-	_level_up_root.add_child(center)
+	_level_up_margin.add_child(center)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -509,7 +533,7 @@ func _build_level_up_overlay() -> void:
 	_level_up_cards_box = HBoxContainer.new()
 	_level_up_cards_box.name = "UpgradeCardsRow"
 	_level_up_cards_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	_level_up_cards_box.add_theme_constant_override("separation", 24)
+	_level_up_cards_box.add_theme_constant_override("separation", 20)
 	vbox.add_child(_level_up_cards_box)
 
 	center.add_child(vbox)
@@ -534,10 +558,15 @@ func _create_upgrade_card(choice: Dictionary) -> Button:
 	else:
 		badge_text = "PASSIVE LV %d → %d" % [cur_lv, next_lv]
 
+	var vp_size: Vector2 = _get_viewport_size()
+	var insets: Vector4 = _get_safe_insets()
+	var avail_w: float = maxf(vp_size.x - insets.x - insets.z - 88.0, 660.0)
+	var card_w: float = clampf(floor((avail_w - 40.0) / 3.0), 220.0, 312.0)
+
 	var btn := Button.new()
 	btn.name = "UpgradeCard_%s" % uid
 	btn.focus_mode = Control.FOCUS_NONE
-	btn.custom_minimum_size = Vector2(308.0, 290.0)
+	btn.custom_minimum_size = Vector2(card_w, 290.0)
 	btn.clip_contents = true
 
 	var normal_style := StyleBoxFlat.new()
@@ -720,11 +749,12 @@ func _build_game_over_overlay() -> void:
 func _layout_hud() -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 	var insets: Vector4 = _get_safe_insets()
+	var avail_w: float = maxf(vp_size.x - insets.x - insets.z, 320.0)
 	var top_bar_bottom: float = insets.y + XP_BAR_HEIGHT
 
 	if _xp_bar_root != null:
 		_xp_bar_root.position = Vector2(insets.x, insets.y)
-		_xp_bar_root.size = Vector2(maxf(vp_size.x - insets.x - insets.z, 100.0), XP_BAR_HEIGHT)
+		_xp_bar_root.size = Vector2(avail_w, XP_BAR_HEIGHT)
 
 	if _xp_level_badge != null:
 		_xp_level_badge.position = Vector2.ZERO
@@ -734,8 +764,13 @@ func _layout_hud() -> void:
 		_stats_panel.position = Vector2(insets.x + 18.0, top_bar_bottom + 12.0)
 
 	if _top_center_box != null:
-		var box_w: float = 260.0
-		_top_center_box.position = Vector2((vp_size.x - box_w) * 0.5, top_bar_bottom + 10.0)
+		var box_w: float = clampf(avail_w * 0.24, 196.0, 260.0)
+		if _hp_bar_container != null:
+			_hp_bar_container.custom_minimum_size = Vector2(box_w, 26.0)
+		if _hp_bar_inner != null:
+			_hp_bar_inner.custom_minimum_size = Vector2(maxf(box_w - 8.0, 120.0), 18.0)
+		var center_x: float = insets.x + (avail_w - box_w) * 0.5
+		_top_center_box.position = Vector2(center_x, top_bar_bottom + 10.0)
 		_top_center_box.size = Vector2(box_w, 58.0)
 
 	if _top_right_row != null:
@@ -745,6 +780,12 @@ func _layout_hud() -> void:
 			top_bar_bottom + 10.0
 		)
 		_top_right_row.size = row_size
+
+	if _level_up_margin != null:
+		_level_up_margin.add_theme_constant_override("margin_left", int(ceil(insets.x)) + 16)
+		_level_up_margin.add_theme_constant_override("margin_right", int(ceil(insets.z)) + 16)
+		_level_up_margin.add_theme_constant_override("margin_top", int(ceil(insets.y)) + 16)
+		_level_up_margin.add_theme_constant_override("margin_bottom", int(ceil(insets.w)) + 16)
 
 
 func _notification(what: int) -> void:
@@ -885,6 +926,9 @@ func _process(delta: float) -> void:
 
 	if _damage_flash_timer > 0.0:
 		_damage_flash_timer = maxf(_damage_flash_timer - delta, 0.0)
+		needs_redraw = true
+
+	if _tracked_player != null and _tracked_camera != null and not _game_over_active and not _level_up_active:
 		needs_redraw = true
 
 	if needs_redraw and _overlay != null:
@@ -1031,6 +1075,32 @@ func _draw_overlay(canvas: Control) -> void:
 
 	if _game_over_active or _level_up_active:
 		return
+
+	# Compact under-foot hero HP bar (~56x7px with dark outline) projected straight below feet.
+	if _tracked_player != null and _tracked_camera != null:
+		var foot_world: Vector3 = _tracked_player.global_position + FOOT_HP_WORLD_OFFSET
+		if not _tracked_camera.is_position_behind(foot_world):
+			var foot_screen: Vector2 = _tracked_camera.unproject_position(foot_world)
+			var bar_x: float = floor(foot_screen.x - FOOT_HP_WIDTH * 0.5)
+			var bar_y: float = floor(foot_screen.y + 8.0)
+			var ratio: float = clampf(_hp / maxf(_max_hp, 1.0), 0.0, 1.0)
+			var outline_rect := Rect2(
+				bar_x - FOOT_HP_BORDER,
+				bar_y - FOOT_HP_BORDER,
+				FOOT_HP_WIDTH + FOOT_HP_BORDER * 2.0,
+				FOOT_HP_HEIGHT + FOOT_HP_BORDER * 2.0
+			)
+			var bg_rect := Rect2(bar_x, bar_y, FOOT_HP_WIDTH, FOOT_HP_HEIGHT)
+			var fill_rect := Rect2(bar_x, bar_y, FOOT_HP_WIDTH * ratio, FOOT_HP_HEIGHT)
+			var fill_col := Color(0.24, 0.90, 0.42, 0.98)
+			if ratio <= 0.28:
+				fill_col = Color(0.98, 0.26, 0.22, 0.98)
+			elif ratio <= 0.55:
+				fill_col = Color(0.98, 0.74, 0.18, 0.98)
+			canvas.draw_rect(outline_rect, Color(0.03, 0.04, 0.06, 0.92))
+			canvas.draw_rect(bg_rect, Color(0.32, 0.08, 0.10, 0.94))
+			if ratio > 0.0:
+				canvas.draw_rect(fill_rect, fill_col)
 
 	# Floating virtual thumbstick (shown only while left thumb is active).
 	if _stick_finger_id != -1:

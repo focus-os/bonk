@@ -5,7 +5,7 @@ const GRID_SIZE: int = 44
 const TILE_SIZE: float = 5.5
 const HALF_WORLD: float = float(GRID_SIZE) * TILE_SIZE * 0.5
 const ARENA_RADIUS: float = 112.0
-const STEP_HEIGHT: float = 3.4
+const STEP_HEIGHT: float = 2.7
 const MIN_TIER: int = 0
 const MAX_TIER: int = 3
 
@@ -301,8 +301,8 @@ static func _generate_grid() -> void:
 			var raw: float = 1.48 + wave + basin_front + basin_east + m1 + m2 + m3 + m4 + rim_boost
 			_tiers[_idx(gx, gz)] = clampi(int(round(raw)), MIN_TIER, MAX_TIER)
 
-	# 2) Two passes of 3x3 majority-neighbor smoothing so plateaus are broad (4x4 to 10x10).
-	for _pass_i: int in range(2):
+	# 2) Three passes of 3x3 majority-neighbor smoothing so plateaus are broad and open.
+	for _pass_i: int in range(3):
 		var next_tiers := _tiers.duplicate()
 		for gz: int in range(GRID_SIZE):
 			for gx: int in range(GRID_SIZE):
@@ -341,11 +341,11 @@ static func _generate_grid() -> void:
 	# Clean flat 5x5 Spawn Plateau at Tier 2 centered right behind the front drop-off.
 	_stamp_rect(SPAWN_GX_MIN, SPAWN_GX_MAX, SPAWN_GZ_MIN, SPAWN_GZ_MAX, SPAWN_TIER)
 
-	# 4) Remove any isolated 1-tile spikes/pits outside the stamped spawn plateau.
-	for _clean_i: int in range(2):
+	# 4) Remove isolated 1-tile spikes/pits and tight dead-end corner pockets outside spawn.
+	for _clean_i: int in range(3):
 		for gz: int in range(1, GRID_SIZE - 1):
 			for gx: int in range(1, GRID_SIZE - 1):
-				if _is_protected_spawn_tile(gx, gz):
+				if _is_protected_spawn_tile(gx, gz) or _is_vista_cliff_lip(gx, gz):
 					continue
 				var t: int = _tiers[_idx(gx, gz)]
 				var same: int = 0
@@ -355,13 +355,13 @@ static func _generate_grid() -> void:
 					counts[nt] += 1
 					if nt == t:
 						same += 1
-				if same == 0:
-					var best_t: int = t
-					var best_c: int = -1
-					for tc: int in range(MIN_TIER, MAX_TIER + 1):
-						if counts[tc] > best_c:
-							best_c = counts[tc]
-							best_t = tc
+				var best_t: int = t
+				var best_c: int = -1
+				for tc: int in range(MIN_TIER, MAX_TIER + 1):
+					if counts[tc] > best_c:
+						best_c = counts[tc]
+						best_t = tc
+				if same == 0 or (same == 1 and best_c >= 3 and best_t != t):
 					_tiers[_idx(gx, gz)] = best_t
 
 	# 5) Carve guaranteed wide 2-tile-wide hero ramps off the spawn plateau & into the basin.

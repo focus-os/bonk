@@ -5,6 +5,7 @@ var player: PlayerController
 var enemy_pool: EnemyPool
 var projectile_pool: ProjectilePool
 var pickup_pool: PickupPool
+var vfx_pool: VfxPool
 var sfx: SfxSynth
 var damage_layer: CanvasLayer
 var damage_numbers: DamageNumbers
@@ -17,6 +18,8 @@ var _xp_to_next: int = UpgradeConfig.xp_for_level(1)
 var _upgrade_levels: Dictionary = UpgradeConfig.default_levels()
 var _game_over: bool = false
 var _level_up_paused: bool = false
+var _hitstop_timer: float = 0.0
+var _hitstop_cooldown: float = 0.0
 
 var _warmup_layer: CanvasLayer
 var _warmup_curtain: ColorRect
@@ -50,6 +53,10 @@ func _ready() -> void:
 	pickup_pool.name = "PickupPool"
 	add_child(pickup_pool)
 
+	vfx_pool = VfxPool.new()
+	vfx_pool.name = "VfxPool"
+	add_child(vfx_pool)
+
 	sfx = SfxSynth.new()
 	sfx.name = "SfxSynth"
 	add_child(sfx)
@@ -67,6 +74,7 @@ func _ready() -> void:
 	controls = TabletControls.new()
 	controls.name = "TabletControls"
 	add_child(controls)
+	controls.set_player_ref(player, player.get_camera())
 
 	controls.move_changed.connect(player.set_move_input)
 	controls.jump_pressed.connect(player.trigger_jump)
@@ -81,6 +89,9 @@ func _ready() -> void:
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
 	player.landed.connect(_on_player_landed)
+	player.jumped.connect(_on_player_jumped)
+	player.mantled.connect(_on_player_mantled)
+	player.slide_puff_requested.connect(_on_player_slide_puff)
 
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)
@@ -112,16 +123,22 @@ func _begin_shader_warmup() -> void:
 	if cam != null:
 		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
 
-	# Keep the blocky terrain mesh rendered behind the curtain during the 2 warm-up frames
-	# so both terrain StandardMaterial3D textures and skeleton_horde.gdshader compile before gameplay.
+	# Keep terrain mesh and cyan-rimmed Barbarian rendered behind the curtain during the 2 warm-up
+	# frames so terrain textures, skeleton_horde.gdshader, hero_rim.gdshader, crescent slashes,
+	# and dust puffs all compile before gameplay starts.
 	if arena != null:
 		var terrain_node: Node3D = arena.get_node_or_null("TerrainMesh") as Node3D
 		if terrain_node != null:
 			terrain_node.visible = true
+	if player != null:
+		var visual_root: Node3D = player.get_visual_root()
+		if visual_root != null:
+			visual_root.visible = true
 
 	enemy_pool.prepare_warmup(front_pos)
 	projectile_pool.prepare_warmup(front_pos)
 	pickup_pool.prepare_warmup(front_pos)
+	vfx_pool.prepare_warmup(front_pos)
 	_warmup_frames_left = 2
 	_warmup_fade_timer = WARMUP_FADE_DURATION
 
@@ -135,6 +152,7 @@ func _process(delta: float) -> void:
 			enemy_pool.finish_warmup()
 			projectile_pool.finish_warmup()
 			pickup_pool.finish_warmup()
+			vfx_pool.finish_warmup()
 		return
 	if _warmup_fade_timer > 0.0:
 		_warmup_fade_timer = maxf(_warmup_fade_timer - delta, 0.0)
@@ -150,10 +168,16 @@ func _physics_process(delta: float) -> void:
 	if _game_over or _level_up_paused:
 		return
 	var dt: float = minf(delta, 0.05)
+	if _hitstop_cooldown > 0.0:
+		_hitstop_cooldown = maxf(_hitstop_cooldown - dt, 0.0)
+	vfx_pool.step_vfx(dt)
+	if _hitstop_timer > 0.0:
+		_hitstop_timer = maxf(_hitstop_timer - dt, 0.0)
+		return
 	enemy_pool.step_enemies(dt, player)
 	if _game_over or _level_up_paused:
 		return
-	projectile_pool.step_combat(dt, player.global_position, enemy_pool)
+	projectile_pool.step_combat(dt, player.global_position, enemy_pool, player.get_facing_direction())
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
@@ -170,15 +194,39 @@ func _on_player_damaged(_amount: float) -> void:
 	controls.trigger_damage_flash()
 
 
-func _on_player_landed(_impact_speed: float) -> void:
+func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
 	if _game_over or _level_up_paused:
 		return
+	if is_double_jump:
+		vfx_pool.spawn_ring(world_pos, 8, 0.62, 4.4, 1.12)
+	else:
+		vfx_pool.spawn_ring(world_pos, 7, 0.45, 3.2, 0.92)
+
+
+func _on_player_mantled(world_pos: Vector3) -> void:
+	if _game_over or _level_up_paused:
+		return
+	vfx_pool.spawn_ring(world_pos, 6, 0.40, 2.6, 0.80)
+
+
+func _on_player_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
+	if _game_over or _level_up_paused:
+		return
+	vfx_pool.spawn_slide_puff(world_pos, move_dir)
+
+
+func _on_player_landed(impact_speed: float) -> void:
+	if _game_over or _level_up_paused:
+		return
+	var puff_scale: float = clampf(impact_speed / 14.0, 0.85, 1.32)
+	vfx_pool.spawn_ring(player.global_position, 7, 0.55, 3.8, puff_scale)
 	projectile_pool.trigger_jump_slam(player.global_position)
 
 
 func _on_player_died() -> void:
 	_game_over = true
 	_level_up_paused = false
+	_hitstop_timer = 0.0
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.reset_touch_state()
@@ -188,7 +236,7 @@ func _on_player_died() -> void:
 func _on_enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool) -> void:
 	damage_numbers.spawn_number(world_pos, damage, is_heavy)
 	sfx.play_bonk_hit()
-	player.add_screen_shake(0.11 if is_heavy else 0.05, 0.06 if is_heavy else 0.045)
+	player.add_screen_shake(0.14 if is_heavy else 0.07, 0.08 if is_heavy else 0.05)
 
 
 func _on_enemy_killed(world_pos: Vector3) -> void:
@@ -196,13 +244,17 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	var xp_val: int = UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)
 	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
 	sfx.play_enemy_kill()
-	player.add_screen_shake(0.18, 0.10)
+	player.add_screen_shake(0.20, 0.11)
+	if _hitstop_cooldown <= 0.0:
+		_hitstop_timer = 0.022
+		_hitstop_cooldown = 0.14
 	controls.set_kills(_kills)
 
 
-func _on_jump_slam_triggered(_world_pos: Vector3, is_landing_bonus: bool) -> void:
+func _on_jump_slam_triggered(world_pos: Vector3, is_landing_bonus: bool) -> void:
 	sfx.play_jump_slam()
-	player.add_screen_shake(0.36 if is_landing_bonus else 0.24, 0.18 if is_landing_bonus else 0.13)
+	vfx_pool.spawn_ring(world_pos, 8, 1.0, 6.2 if is_landing_bonus else 5.0, 1.38 if is_landing_bonus else 1.18)
+	player.add_screen_shake(0.38 if is_landing_bonus else 0.26, 0.19 if is_landing_bonus else 0.14)
 
 
 func _on_xp_collected(amount: int) -> void:
@@ -231,6 +283,7 @@ func _try_trigger_level_up() -> void:
 		_level += 1
 		_xp_to_next = UpgradeConfig.xp_for_level(_level)
 		_level_up_paused = true
+		_hitstop_timer = 0.0
 		player.set_physics_process(false)
 		damage_numbers.paused = true
 		controls.reset_touch_state()
@@ -276,12 +329,15 @@ func restart_game() -> void:
 	_upgrade_levels = UpgradeConfig.default_levels()
 	_game_over = false
 	_level_up_paused = false
+	_hitstop_timer = 0.0
+	_hitstop_cooldown = 0.0
 
 	player.reset_player()
 	player.set_physics_process(true)
 	enemy_pool.reset_pool()
 	projectile_pool.reset_pool()
 	pickup_pool.reset_pool()
+	vfx_pool.reset_pool()
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
 

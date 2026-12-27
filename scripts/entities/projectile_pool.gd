@@ -5,14 +5,15 @@ signal enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool)
 signal enemy_killed(world_pos: Vector3)
 signal jump_slam_triggered(world_pos: Vector3, is_landing_bonus: bool)
 
-const BOLT_HEIGHT_OFFSET: float = 0.9
+const BOLT_HEIGHT_OFFSET: float = 0.92
+const MAX_PIERCE_TRACK: int = 8
 const CLUB_HEIGHT_OFFSET: float = 0.95
 const CLUB_HIT_RADIUS: float = 0.95
 const CLUB_HIT_COOLDOWN: float = 0.22
 const MAX_ORBIT_CLUBS: int = 6
 
-const SLAM_RING_DURATION: float = 0.32
-const SLAM_RING_HEIGHT_OFFSET: float = 0.16
+const SLAM_RING_DURATION: float = 0.34
+const SLAM_RING_HEIGHT_OFFSET: float = 0.18
 
 const SPARK_MAX_LIFE: float = 0.25
 const SPARK_GRAVITY: float = -18.0
@@ -21,18 +22,24 @@ const CLUB_MODEL_PATH: String = "res://assets/kaykit/axe_2handed.gltf"
 const CLUB_TEX_PATH: String = "res://assets/kaykit/barbarian_texture.png"
 const CLUB_MODEL_SCALE: float = 0.92
 
-const HIT_SPARK_COLOR := Color(1.0, 0.96, 0.86)
+const SLASH_CORE_COLOR := Color(0.3686, 0.9647, 1.0) # #5EF6FF
+const SLASH_EDGE_COLOR := Color(1.0, 1.0, 1.0)
+const HIT_SPARK_COLOR := Color(0.75, 0.98, 1.0)
 const KILL_SPARK_COLOR := Color(1.0, 0.84, 0.26)
 const KILL_SPARK_ALT_COLOR := Color(1.0, 0.97, 0.90)
-const SLAM_COLOR := Color(0.28, 0.92, 1.0)
-const SLAM_LAND_COLOR := Color(1.0, 0.84, 0.26)
+const SLAM_COLOR := Color(0.3686, 0.9647, 1.0) # #5EF6FF
+const SLAM_LAND_COLOR := Color(1.0, 0.88, 0.28)
 
-# Pre-allocated packed arrays for Bonk Bolts.
+# Pre-allocated packed arrays for Bonk Slash crescent waves.
 var proj_x: PackedFloat32Array = PackedFloat32Array()
 var proj_z: PackedFloat32Array = PackedFloat32Array()
 var proj_vx: PackedFloat32Array = PackedFloat32Array()
 var proj_vz: PackedFloat32Array = PackedFloat32Array()
 var proj_life: PackedFloat32Array = PackedFloat32Array()
+var proj_max_life: PackedFloat32Array = PackedFloat32Array()
+var proj_pierce_left: PackedInt32Array = PackedInt32Array()
+var proj_hit_count: PackedInt32Array = PackedInt32Array()
+var proj_hit_ids: PackedInt32Array = PackedInt32Array()
 var proj_active_count: int = 0
 
 # Pre-allocated packed arrays for hit/kill sparks.
@@ -54,9 +61,11 @@ var orbit_clubs_level: int = 0
 var jump_slam_level: int = 0
 var global_damage_mult: float = 1.0
 
-# Bonk Bolt live stats.
+# Bonk Slash live stats.
 var _bolt_count: int = 1
 var _bolt_spread_rad: float = 0.0
+var _bolt_pierce: int = int(CombatConfig.BONK_BOLT["pierce"])
+var _bolt_arc_scale: float = 1.0
 var _fire_interval: float = float(CombatConfig.BONK_BOLT["fire_interval"])
 var _bolt_range: float = float(CombatConfig.BONK_BOLT["range"])
 var _bolt_speed: float = float(CombatConfig.BONK_BOLT["projectile_speed"])
@@ -121,6 +130,10 @@ func _allocate() -> void:
 	proj_vx.resize(p_cap)
 	proj_vz.resize(p_cap)
 	proj_life.resize(p_cap)
+	proj_max_life.resize(p_cap)
+	proj_pierce_left.resize(p_cap)
+	proj_hit_count.resize(p_cap)
+	proj_hit_ids.resize(p_cap * MAX_PIERCE_TRACK)
 	proj_active_count = 0
 
 	var s_cap: int = CombatConfig.MAX_SPARKS
@@ -148,6 +161,8 @@ func apply_upgrades(levels: Dictionary) -> void:
 	_bolt_damage = float(bolt_stats["damage"]) * global_damage_mult
 	_bolt_knockback = float(bolt_stats["knockback"])
 	_bolt_spread_rad = deg_to_rad(float(bolt_stats["spread_deg"]))
+	_bolt_pierce = int(bolt_stats.get("pierce", 3))
+	_bolt_arc_scale = float(bolt_stats.get("arc_scale", 1.0))
 
 	if orbit_clubs_level > 0:
 		var club_stats: Dictionary = UpgradeConfig.get_orbit_club_stats(orbit_clubs_level)
@@ -191,18 +206,18 @@ func trigger_jump_slam(player_pos: Vector3) -> bool:
 func _build_multimeshes() -> void:
 	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
 
-	# 1) Bonk Bolts — sleek glowing golden-amber energy shards.
+	# 1) Bonk Slash — glowing cyan-white crescent energy arcs in 1 MultiMeshInstance3D.
 	var bolt_mat := StandardMaterial3D.new()
-	bolt_mat.albedo_color = Color(1.0, 0.84, 0.24)
-	bolt_mat.emission_enabled = true
-	bolt_mat.emission = Color(1.0, 0.72, 0.16)
-	bolt_mat.emission_energy_multiplier = 1.6
-	bolt_mat.roughness = 0.25
+	bolt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	bolt_mat.vertex_color_use_as_albedo = true
+	bolt_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	bolt_mat.albedo_color = Color(1.25, 1.25, 1.25)
+	bolt_mat.roughness = 1.0
 	bolt_mat.metallic = 0.0
 
 	_bolt_mm = MultiMesh.new()
 	_bolt_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_bolt_mm.mesh = _build_bolt_shard_mesh()
+	_bolt_mm.mesh = _build_crescent_slash_mesh()
 	_bolt_mm.instance_count = CombatConfig.MAX_PROJECTILES
 	_bolt_mm.visible_instance_count = 0
 
@@ -214,7 +229,7 @@ func _build_multimeshes() -> void:
 	_bolt_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_bolt_mmi)
 
-	# 2) Sparks — warm bone-white and gold bursts.
+	# 2) Sparks — crisp cyan-white and gold bursts.
 	var spark_mesh := BoxMesh.new()
 	spark_mesh.size = Vector3(0.28, 0.28, 0.28)
 
@@ -269,27 +284,113 @@ func _build_multimeshes() -> void:
 	add_child(_club_mmi)
 
 
-func _build_bolt_shard_mesh() -> ArrayMesh:
+func _build_crescent_slash_mesh() -> ArrayMesh:
+	# Curved horizontal crescent energy arc oriented forward toward -Z.
+	# Outer leading blade edge glows crisp pure white, inner trail fades into #5EF6FF cyan.
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# Sleek double-pyramid energy shard oriented along -Z (forward).
-	var tip := Vector3(0.0, 0.0, -0.78)
-	var tail := Vector3(0.0, 0.0, 0.62)
-	var top := Vector3(0.0, 0.22, -0.05)
-	var bot := Vector3(0.0, -0.22, -0.05)
-	var left := Vector3(-0.26, 0.0, -0.05)
-	var right := Vector3(0.26, 0.0, -0.05)
+	var segs: int = 12
+	var half_arc: float = deg_to_rad(68.0)
+	var outer_r: float = 1.90
+	var max_thickness: float = 0.80
+	var tip_drop: float = 0.18
+	var up := Vector3.UP
 
-	_add_flat_tri(st, tip, top, right, Color.WHITE)
-	_add_flat_tri(st, tip, right, bot, Color.WHITE)
-	_add_flat_tri(st, tip, bot, left, Color.WHITE)
-	_add_flat_tri(st, tip, left, top, Color.WHITE)
+	var outer_pts: Array[Vector3] = []
+	var mid_pts: Array[Vector3] = []
+	var inner_pts: Array[Vector3] = []
+	var mid_cols: Array[Color] = []
+	var inner_cols: Array[Color] = []
 
-	_add_flat_tri(st, tail, right, top, Color.WHITE)
-	_add_flat_tri(st, tail, bot, right, Color.WHITE)
-	_add_flat_tri(st, tail, left, bot, Color.WHITE)
-	_add_flat_tri(st, tail, top, left, Color.WHITE)
+	for s: int in range(segs + 1):
+		var u: float = float(s) / float(segs)
+		var ang: float = lerpf(-half_arc, half_arc, u)
+		var taper: float = sin(u * PI)
+		var thick: float = max_thickness * (0.14 + 0.86 * pow(taper, 0.72))
+		var r_out: float = outer_r
+		var r_mid: float = outer_r - thick * 0.42
+		var r_in: float = outer_r - thick
+
+		var sx: float = sin(ang)
+		var sz: float = -cos(ang) + 0.58
+		var y_off: float = (1.0 - taper) * tip_drop
+
+		outer_pts.append(Vector3(sx * r_out, y_off, sz * r_out - 0.15))
+		mid_pts.append(Vector3(sx * r_mid, y_off + 0.04 * taper, sz * r_mid - 0.12))
+		inner_pts.append(Vector3(sx * r_in, y_off, sz * r_in - 0.05))
+		mid_cols.append(SLASH_CORE_COLOR.lerp(SLASH_EDGE_COLOR, 0.58 * taper))
+		inner_cols.append(SLASH_CORE_COLOR.darkened(0.18 * (1.0 - taper)))
+
+	for s: int in range(segs):
+		# Leading bright white crescent edge band.
+		st.set_normal(up)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(outer_pts[s])
+		st.set_normal(up)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(outer_pts[s + 1])
+		st.set_normal(up)
+		st.set_color(mid_cols[s + 1])
+		st.add_vertex(mid_pts[s + 1])
+
+		st.set_normal(up)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(outer_pts[s])
+		st.set_normal(up)
+		st.set_color(mid_cols[s + 1])
+		st.add_vertex(mid_pts[s + 1])
+		st.set_normal(up)
+		st.set_color(mid_cols[s])
+		st.add_vertex(mid_pts[s])
+
+		# Trailing cyan energy core band.
+		st.set_normal(up)
+		st.set_color(mid_cols[s])
+		st.add_vertex(mid_pts[s])
+		st.set_normal(up)
+		st.set_color(mid_cols[s + 1])
+		st.add_vertex(mid_pts[s + 1])
+		st.set_normal(up)
+		st.set_color(inner_cols[s + 1])
+		st.add_vertex(inner_pts[s + 1])
+
+		st.set_normal(up)
+		st.set_color(mid_cols[s])
+		st.add_vertex(mid_pts[s])
+		st.set_normal(up)
+		st.set_color(inner_cols[s + 1])
+		st.add_vertex(inner_pts[s + 1])
+		st.set_normal(up)
+		st.set_color(inner_cols[s])
+		st.add_vertex(inner_pts[s])
+
+	# Subtle crossed vertical ribbon spine so the slash reads brightly from low camera angles too.
+	for s: int in range(segs):
+		var a_top: Vector3 = outer_pts[s] + Vector3(0.0, 0.22, 0.0)
+		var b_top: Vector3 = outer_pts[s + 1] + Vector3(0.0, 0.22, 0.0)
+		var a_bot: Vector3 = outer_pts[s] - Vector3(0.0, 0.10, 0.0)
+		var b_bot: Vector3 = outer_pts[s + 1] - Vector3(0.0, 0.10, 0.0)
+		var edge_n: Vector3 = (outer_pts[s + 1] - outer_pts[s]).cross(Vector3.UP).normalized()
+		st.set_normal(edge_n)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(a_top)
+		st.set_normal(edge_n)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(b_top)
+		st.set_normal(edge_n)
+		st.set_color(SLASH_CORE_COLOR)
+		st.add_vertex(b_bot)
+
+		st.set_normal(edge_n)
+		st.set_color(SLASH_EDGE_COLOR)
+		st.add_vertex(a_top)
+		st.set_normal(edge_n)
+		st.set_color(SLASH_CORE_COLOR)
+		st.add_vertex(b_bot)
+		st.set_normal(edge_n)
+		st.set_color(SLASH_CORE_COLOR)
+		st.add_vertex(a_bot)
 
 	return st.commit()
 
@@ -472,11 +573,15 @@ func spawn_bolt(start_x: float, start_z: float, dir_x: float, dir_z: float) -> i
 	var inv_len: float = 1.0 / sqrt(len_sq)
 	var idx: int = proj_active_count
 	proj_active_count += 1
+	var max_l: float = (_bolt_range / _bolt_speed) * 1.08
 	proj_x[idx] = start_x
 	proj_z[idx] = start_z
 	proj_vx[idx] = dir_x * inv_len * _bolt_speed
 	proj_vz[idx] = dir_z * inv_len * _bolt_speed
-	proj_life[idx] = (_bolt_range / _bolt_speed) * 1.15
+	proj_life[idx] = max_l
+	proj_max_life[idx] = max_l
+	proj_pierce_left[idx] = clampi(_bolt_pierce, 1, MAX_PIERCE_TRACK)
+	proj_hit_count[idx] = 0
 	return idx
 
 
@@ -506,6 +611,31 @@ func _swap_pop_bolt(idx: int) -> void:
 		proj_vx[idx] = proj_vx[last]
 		proj_vz[idx] = proj_vz[last]
 		proj_life[idx] = proj_life[last]
+		proj_max_life[idx] = proj_max_life[last]
+		proj_pierce_left[idx] = proj_pierce_left[last]
+		var last_hc: int = proj_hit_count[last]
+		proj_hit_count[idx] = last_hc
+		var dst_base: int = idx * MAX_PIERCE_TRACK
+		var src_base: int = last * MAX_PIERCE_TRACK
+		for k: int in range(last_hc):
+			proj_hit_ids[dst_base + k] = proj_hit_ids[src_base + k]
+
+
+func _bolt_has_hit_uid(bolt_idx: int, uid: int) -> bool:
+	var count: int = proj_hit_count[bolt_idx]
+	var base: int = bolt_idx * MAX_PIERCE_TRACK
+	for k: int in range(count):
+		if proj_hit_ids[base + k] == uid:
+			return true
+	return false
+
+
+func _bolt_record_hit_uid(bolt_idx: int, uid: int) -> void:
+	var count: int = proj_hit_count[bolt_idx]
+	if count >= MAX_PIERCE_TRACK:
+		return
+	proj_hit_ids[bolt_idx * MAX_PIERCE_TRACK + count] = uid
+	proj_hit_count[bolt_idx] = count + 1
 
 
 func _swap_pop_spark(idx: int) -> void:
@@ -533,36 +663,43 @@ func _sort_indices_desc(arr: Array[int]) -> void:
 		arr[j + 1] = key
 
 
-func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fallback_dir: Vector3 = Vector3.FORWARD) -> void:
 	if enemy_pool == null:
 		return
 
-	_step_bonk_bolts(dt, player_pos, enemy_pool)
+	_step_bonk_bolts(dt, player_pos, enemy_pool, fallback_dir)
 	_step_orbit_clubs(dt, player_pos, enemy_pool)
 	_step_jump_slam(dt, player_pos, enemy_pool)
 	_step_sparks(dt)
 	_sync_multimesh_counts()
 
 
-func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fallback_dir: Vector3) -> void:
 	fire_cooldown = maxf(fire_cooldown - dt, 0.0)
-	if fire_cooldown <= 0.0 and enemy_pool.active_count > 0:
-		var target_idx: int = enemy_pool.spatial_grid.find_nearest(player_pos.x, player_pos.z, _bolt_range)
-		if target_idx >= 0 and target_idx < enemy_pool.active_count:
-			var dx: float = enemy_pool.pos_x[target_idx] - player_pos.x
-			var dz: float = enemy_pool.pos_z[target_idx] - player_pos.z
-			var base_angle: float = atan2(dz, dx)
-			var spawned_any: bool = false
-			var half_span: float = float(_bolt_count - 1) * 0.5
-			for b: int in range(_bolt_count):
-				var offset_ang: float = (float(b) - half_span) * _bolt_spread_rad
-				var ang: float = base_angle + offset_ang
-				if spawn_bolt(player_pos.x, player_pos.z, cos(ang), sin(ang)) != -1:
-					spawned_any = true
-			if spawned_any:
-				fire_cooldown = _fire_interval
+	if fire_cooldown <= 0.0:
+		var fire_dir_x: float = fallback_dir.x
+		var fire_dir_z: float = fallback_dir.z
+		if enemy_pool.active_count > 0:
+			var target_idx: int = enemy_pool.spatial_grid.find_nearest(player_pos.x, player_pos.z, _bolt_range)
+			if target_idx >= 0 and target_idx < enemy_pool.active_count:
+				fire_dir_x = enemy_pool.pos_x[target_idx] - player_pos.x
+				fire_dir_z = enemy_pool.pos_z[target_idx] - player_pos.z
+		if (fire_dir_x * fire_dir_x + fire_dir_z * fire_dir_z) < 0.0001:
+			fire_dir_x = 0.0
+			fire_dir_z = -1.0
 
-	var hit_radius: float = _bolt_radius + _enemy_radius
+		var base_angle: float = atan2(fire_dir_z, fire_dir_x)
+		var spawned_any: bool = false
+		var half_span: float = float(_bolt_count - 1) * 0.5
+		for b: int in range(_bolt_count):
+			var offset_ang: float = (float(b) - half_span) * _bolt_spread_rad
+			var ang: float = base_angle + offset_ang
+			if spawn_bolt(player_pos.x, player_pos.z, cos(ang), sin(ang)) != -1:
+				spawned_any = true
+		if spawned_any:
+			fire_cooldown = _fire_interval
+
+	var hit_radius: float = _bolt_radius * _bolt_arc_scale + _enemy_radius
 	var hit_radius_sq: float = hit_radius * hit_radius
 	var max_r: float = TerrainMath.ARENA_RADIUS + 4.0
 	var max_r_sq: float = max_r * max_r
@@ -583,35 +720,56 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> 
 		proj_z[i] = pz
 		proj_life[i] = life
 
-		enemy_pool.spatial_grid.query_neighbors(px, pz, hit_radius, _neighbor_buf)
-		var best_enemy: int = -1
-		var best_d2: float = hit_radius_sq
-		for e_idx: int in _neighbor_buf:
-			if e_idx < 0 or e_idx >= enemy_pool.active_count:
-				continue
-			var edx: float = enemy_pool.pos_x[e_idx] - px
-			var edz: float = enemy_pool.pos_z[e_idx] - pz
-			var d2: float = edx * edx + edz * edz
-			if d2 <= best_d2:
-				best_d2 = d2
-				best_enemy = e_idx
+		if enemy_pool.active_count > 0 and proj_pierce_left[i] > 0:
+			enemy_pool.spatial_grid.query_neighbors(px, pz, hit_radius, _neighbor_buf)
+			_hit_idx_buf.clear()
+			for e_idx: int in _neighbor_buf:
+				if e_idx < 0 or e_idx >= enemy_pool.active_count:
+					continue
+				var uid: int = enemy_pool.enemy_uid[e_idx]
+				if _bolt_has_hit_uid(i, uid):
+					continue
+				var edx: float = enemy_pool.pos_x[e_idx] - px
+				var edz: float = enemy_pool.pos_z[e_idx] - pz
+				if (edx * edx + edz * edz) <= hit_radius_sq:
+					_hit_idx_buf.append(e_idx)
 
-		if best_enemy != -1:
-			var hit_y: float = TerrainMath.get_height(px, pz) + BOLT_HEIGHT_OFFSET
-			var killed: bool = enemy_pool.damage_enemy(
-				best_enemy,
-				_bolt_damage,
-				proj_vx[i],
-				proj_vz[i],
-				_bolt_knockback
-			)
-			var spark_count: int = _rng.randi_range(8, 10) if killed else _rng.randi_range(4, 6)
-			_spawn_sparks(px, hit_y, pz, spark_count, killed)
-			var hit_pos := Vector3(px, hit_y, pz)
-			enemy_hit.emit(hit_pos, dmg_int, killed or bonk_bolt_level >= 5)
-			if killed:
-				enemy_killed.emit(hit_pos)
-			_swap_pop_bolt(i)
+			if not _hit_idx_buf.is_empty():
+				# Sort descending so swap-and-pop removals never invalidate earlier indices.
+				_sort_indices_desc(_hit_idx_buf)
+				var consumed: bool = false
+				for hit_idx: int in _hit_idx_buf:
+					if proj_pierce_left[i] <= 0:
+						consumed = true
+						break
+					if hit_idx >= enemy_pool.active_count:
+						continue
+					var uid: int = enemy_pool.enemy_uid[hit_idx]
+					if _bolt_has_hit_uid(i, uid):
+						continue
+					_bolt_record_hit_uid(i, uid)
+					proj_pierce_left[i] -= 1
+					var ex: float = enemy_pool.pos_x[hit_idx]
+					var ez: float = enemy_pool.pos_z[hit_idx]
+					var hit_y: float = TerrainMath.get_height(ex, ez) + BOLT_HEIGHT_OFFSET
+					var killed: bool = enemy_pool.damage_enemy(
+						hit_idx,
+						_bolt_damage,
+						proj_vx[i],
+						proj_vz[i],
+						_bolt_knockback
+					)
+					var spark_count: int = _rng.randi_range(7, 9) if killed else _rng.randi_range(3, 5)
+					_spawn_sparks(ex, hit_y, ez, spark_count, killed)
+					var hit_pos := Vector3(ex, hit_y, ez)
+					enemy_hit.emit(hit_pos, dmg_int, killed or bonk_bolt_level >= 4)
+					if killed:
+						enemy_killed.emit(hit_pos)
+					if proj_pierce_left[i] <= 0:
+						consumed = true
+						break
+				if consumed:
+					_swap_pop_bolt(i)
 
 		i -= 1
 
@@ -620,8 +778,15 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> 
 			var bpx: float = proj_x[bi]
 			var bpz: float = proj_z[bi]
 			var bpy: float = TerrainMath.get_height(bpx, bpz) + BOLT_HEIGHT_OFFSET
+			var age_t: float = 1.0 - clampf(proj_life[bi] / maxf(proj_max_life[bi], 0.01), 0.0, 1.0)
+			# Sweeping crescent expands slightly outward then tapers cleanly at the tail of its travel.
+			var expand: float = lerpf(0.86, 1.28, age_t) * _bolt_arc_scale
+			var taper: float = 1.0 if age_t < 0.78 else lerpf(1.0, 0.25, (age_t - 0.78) / 0.22)
+			var sx: float = expand * taper
+			var sy: float = _bolt_arc_scale * lerpf(1.05, 0.65, age_t)
+			var sz: float = _bolt_arc_scale * taper
 			var yaw: float = atan2(-proj_vx[bi], -proj_vz[bi])
-			var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0))
+			var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(sx, sy, sz))
 			_bolt_mm.set_instance_transform(bi, Transform3D(basis, Vector3(bpx, bpy, bpz)))
 
 
@@ -707,9 +872,10 @@ func _step_jump_slam(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> v
 		var progress: float = 1.0 - (_slam_ring_timer / SLAM_RING_DURATION)
 		var eased: float = 1.0 - pow(1.0 - progress, 2.2)
 		var cur_r: float = lerpf(0.8, _slam_ring_max_radius, eased)
-		var alpha: float = (1.0 - progress) * 0.85
+		var alpha: float = (1.0 - progress) * 0.96
+		var flash_boost: float = lerpf(1.38, 1.0, minf(progress * 2.5, 1.0))
 		var base_col: Color = SLAM_LAND_COLOR if _slam_ring_is_landing else SLAM_COLOR
-		_slam_ring_mat.albedo_color = Color(base_col.r, base_col.g, base_col.b, alpha)
+		_slam_ring_mat.albedo_color = Color(base_col.r * flash_boost, base_col.g * flash_boost, base_col.b * flash_boost, alpha)
 
 		var ground_y: float = TerrainMath.get_height(_slam_ring_origin.x, _slam_ring_origin.z)
 		var normal: Vector3 = TerrainMath.get_normal(_slam_ring_origin.x, _slam_ring_origin.z)

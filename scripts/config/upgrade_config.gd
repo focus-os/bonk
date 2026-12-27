@@ -8,11 +8,11 @@ const BASE_XP_PER_KILL: int = 3
 const BASE_PICKUP_RADIUS: float = 4.6
 
 const BONK_BOLT_STATS: Array[Dictionary] = [
-	{"count": 1, "interval": 0.42, "damage": 18.0, "knockback": 12.0, "spread_deg": 0.0},
-	{"count": 2, "interval": 0.38, "damage": 22.0, "knockback": 13.0, "spread_deg": 9.0},
-	{"count": 2, "interval": 0.33, "damage": 27.0, "knockback": 14.5, "spread_deg": 10.0},
-	{"count": 3, "interval": 0.29, "damage": 33.0, "knockback": 16.0, "spread_deg": 11.0},
-	{"count": 4, "interval": 0.25, "damage": 40.0, "knockback": 18.0, "spread_deg": 10.5},
+	{"count": 1, "interval": 0.44, "damage": 20.0, "knockback": 17.0, "spread_deg": 0.0, "pierce": 3, "arc_scale": 1.0},
+	{"count": 2, "interval": 0.40, "damage": 24.0, "knockback": 18.5, "spread_deg": 11.0, "pierce": 4, "arc_scale": 1.14},
+	{"count": 2, "interval": 0.35, "damage": 29.0, "knockback": 20.0, "spread_deg": 12.0, "pierce": 5, "arc_scale": 1.28},
+	{"count": 3, "interval": 0.31, "damage": 35.0, "knockback": 21.5, "spread_deg": 13.0, "pierce": 6, "arc_scale": 1.42},
+	{"count": 4, "interval": 0.27, "damage": 42.0, "knockback": 23.5, "spread_deg": 12.5, "pierce": 7, "arc_scale": 1.56},
 ]
 
 const ORBIT_CLUB_STATS: Array[Dictionary] = [
@@ -53,16 +53,16 @@ const UPGRADE_IDS: Array[String] = [
 const DEFINITIONS: Dictionary = {
 	"bonk_bolt": {
 		"id": "bonk_bolt",
-		"title": "Bonk Bolt",
+		"title": "Bonk Slash",
 		"category": "weapon",
-		"accent_color": Color(1.0, 0.84, 0.22),
+		"accent_color": Color(0.37, 0.96, 1.0),
 		"max_level": MAX_WEAPON_LEVEL,
 		"descriptions": [
-			"Auto-fires a golden bolt at the nearest foe.",
-			"Fires 2-bolt spread. +Damage, faster fire & knockback.",
-			"Tighter 2-bolt volley. +23% damage & faster rate.",
-			"Fires 3-bolt fan. +22% damage & heavier knockback.",
-			"Max 4-bolt barrage. Massive damage, rate & bonk!",
+			"Sweeping cyan crescent wave that cleaves up to 3 foes.",
+			"Fires 2-wave fan, 4 pierce, wider arc & +Knockback.",
+			"Wider dual waves, 5 pierce & +21% slash damage.",
+			"Fires 3-wave fan, 6 pierce & heavy knockback.",
+			"Max 4-wave storm! 7 pierce, huge arc & damage.",
 		],
 	},
 	"orbit_clubs": {
