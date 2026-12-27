@@ -15,12 +15,12 @@ const BONK_BOLT_STATS: Array[Dictionary] = [
 	{"count": 4, "interval": 0.27, "damage": 42.0, "knockback": 23.5, "spread_deg": 12.5, "pierce": 7, "arc_scale": 1.56},
 ]
 
-const ORBIT_CLUB_STATS: Array[Dictionary] = [
-	{"count": 2, "radius": 3.4, "rot_speed": 3.4, "damage": 14.0, "knockback": 14.0},
-	{"count": 3, "radius": 3.7, "rot_speed": 3.9, "damage": 18.0, "knockback": 16.0},
-	{"count": 4, "radius": 4.0, "rot_speed": 4.4, "damage": 22.0, "knockback": 18.0},
-	{"count": 5, "radius": 4.3, "rot_speed": 4.9, "damage": 27.0, "knockback": 20.0},
-	{"count": 6, "radius": 4.7, "rot_speed": 5.5, "damage": 33.0, "knockback": 23.0},
+const KILL_AURA_STATS: Array[Dictionary] = [
+	{"radius": 3.8, "pulse_interval": 0.42, "damage": 12.0, "knockback": 7.5},
+	{"radius": 4.4, "pulse_interval": 0.38, "damage": 16.0, "knockback": 8.5},
+	{"radius": 5.0, "pulse_interval": 0.35, "damage": 21.0, "knockback": 9.5},
+	{"radius": 5.7, "pulse_interval": 0.32, "damage": 27.0, "knockback": 10.5},
+	{"radius": 6.5, "pulse_interval": 0.28, "damage": 34.0, "knockback": 12.0},
 ]
 
 const JUMP_SLAM_STATS: Array[Dictionary] = [
@@ -42,7 +42,7 @@ const VITALITY_HEART_HP_BONUS: float = 25.0
 
 const UPGRADE_IDS: Array[String] = [
 	"bonk_bolt",
-	"orbit_clubs",
+	"kill_aura",
 	"jump_slam",
 	"swift_boots",
 	"big_magnet",
@@ -65,18 +65,18 @@ const DEFINITIONS: Dictionary = {
 			"Max 4-wave storm! 7 pierce, huge arc & damage.",
 		],
 	},
-	"orbit_clubs": {
-		"id": "orbit_clubs",
-		"title": "Orbiting Clubs",
+	"kill_aura": {
+		"id": "kill_aura",
+		"title": "Kill Aura",
 		"category": "weapon",
-		"accent_color": Color(0.98, 0.52, 0.20),
+		"accent_color": Color(0.66, 0.22, 1.0),
 		"max_level": MAX_WEAPON_LEVEL,
 		"descriptions": [
-			"Spawns 2 chunky clubs spinning around you.",
-			"3 clubs, wider orbit, faster spin & +Damage.",
-			"4 clubs, wider orbit, faster spin & +Knockback.",
-			"5 clubs, fierce spin & heavy crowd knockback.",
-			"Max 6 clubs! Huge spinning ring of mayhem.",
+			"Manifests an intricate arcane mana circle around you that pulses damage to nearby enemies.",
+			"Wider mana circle (4.4m), faster pulse (0.38s) & +Damage.",
+			"Expanded sigil (5.0m), 0.35s pulse & stronger knockback.",
+			"Grand arcane circle (5.7m), 0.32s pulse & heavy damage.",
+			"Max Kill Aura (6.5m)! Rapid 0.28s violet-magenta pulses.",
 		],
 	},
 	"jump_slam": {
@@ -169,7 +169,7 @@ static func xp_per_kill(elapsed_time: float) -> int:
 static func default_levels() -> Dictionary:
 	return {
 		"bonk_bolt": 1,
-		"orbit_clubs": 0,
+		"kill_aura": 0,
 		"jump_slam": 0,
 		"swift_boots": 0,
 		"big_magnet": 0,
@@ -198,9 +198,9 @@ static func get_bonk_bolt_stats(level: int) -> Dictionary:
 	return BONK_BOLT_STATS[idx]
 
 
-static func get_orbit_club_stats(level: int) -> Dictionary:
-	var idx: int = clampi(level - 1, 0, ORBIT_CLUB_STATS.size() - 1)
-	return ORBIT_CLUB_STATS[idx]
+static func get_kill_aura_stats(level: int) -> Dictionary:
+	var idx: int = clampi(level - 1, 0, KILL_AURA_STATS.size() - 1)
+	return KILL_AURA_STATS[idx]
 
 
 static func get_jump_slam_stats(level: int) -> Dictionary:

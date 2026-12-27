@@ -70,7 +70,7 @@ const SHRINE_BUFFS: Dictionary = {
 		"category": "shrine",
 		"badge_text": "SHRINE BUFF",
 		"short_label": "+15% Attack Speed",
-		"description": "Permanent +15% Attack Speed for slashes, clubs & slams.",
+		"description": "Permanent +15% Attack Speed for slashes, auras & slams.",
 		"accent_color": Color(0.36, 0.94, 1.0),
 		"amount": 0.15,
 	},

@@ -1,17 +1,40 @@
 class_name EnemyPool
 extends Node3D
 
-const SPAWN_RING_MIN: float = 22.0
-const SPAWN_RING_MAX: float = 34.0
-const WAVE_START_CAP: float = 14.0
-const WAVE_MAX_CAP: float = 80.0
-const WAVE_RAMP_SECONDS: float = 75.0
+# Paced local enemy budget (smoothly scales from spacious early game to denser late waves).
+const BUDGET_MIN1_START: float = 22.0
+const BUDGET_MIN1_END: float = 28.0
+const BUDGET_MIN2_TARGET: float = 38.0
+const BUDGET_MIN3_END: float = 46.0
+const BUDGET_LATE_5MIN: float = 66.0
+const BUDGET_MAX_CAP: float = 80.0
+
+# Trickle distance-tether recycling & horizon-crest forward spawning.
+const TETHER_SCAN_INTERVAL: float = 0.35
+const TETHER_MAX_DIST: float = 60.0
+const TETHER_RELOCATE_PER_TICK: int = 3
+const FORWARD_SPAWN_CHANCE: float = 0.78
+const FORWARD_SPAWN_MIN_DIST: float = 32.0
+const FORWARD_SPAWN_MAX_DIST: float = 50.0
+const FORWARD_SPAWN_HALF_ARC_DEG: float = 80.0
+const FLANK_SPAWN_MIN_DIST: float = 26.0
+const FLANK_SPAWN_MAX_DIST: float = 42.0
+const MAX_SPAWN_SLOPE_DEG: float = 32.0
+const SPAWN_MIN_CLEAR_DIST: float = 24.0
+const PLAYER_MOVING_SPEED_THRESH: float = 1.2
+
+# Natural slope traversal & uphill scramble impulse.
+const FLOOR_MAX_ANGLE_DEG: float = 48.0
 const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
 const VERTICAL_HIT_TOLERANCE: float = 2.4
-const CLIMB_STEP_UP: float = 0.75
-const CLIMB_SPEED: float = 5.6
-const CLIMB_HORIZ_MULT: float = 0.28
+const CLIMB_STEP_UP: float = 0.95
+const CLIMB_SPEED: float = 6.8
+const CLIMB_HORIZ_MULT: float = 0.42
+const STUCK_SCRAMBLE_DELAY: float = 1.2
+const SCRAMBLE_DURATION: float = 0.42
+const SCRAMBLE_IMPULSE_Y: float = 7.8
+const SCRAMBLE_GRAVITY: float = 16.0
 const FALL_SPEED: float = 18.0
 const FALL_SNAP_THRESHOLD: float = 0.15
 
@@ -37,11 +60,21 @@ var kb_z: PackedFloat32Array = PackedFloat32Array()
 var hp: PackedFloat32Array = PackedFloat32Array()
 var flash_timer: PackedFloat32Array = PackedFloat32Array()
 var hop_phase: PackedFloat32Array = PackedFloat32Array()
-var club_hit_cd: PackedFloat32Array = PackedFloat32Array()
+var aura_hit_cd: PackedFloat32Array = PackedFloat32Array()
+var stuck_timer: PackedFloat32Array = PackedFloat32Array()
+var scramble_timer: PackedFloat32Array = PackedFloat32Array()
+var scramble_vy: PackedFloat32Array = PackedFloat32Array()
 var enemy_uid: PackedInt32Array = PackedInt32Array()
 var active_count: int = 0
 var elapsed_time: float = 0.0
 var _next_uid: int = 1
+
+# Director telemetry (read-only useful for headless validation).
+var last_relocate_count: int = 0
+var total_relocated_count: int = 0
+var total_forward_placements: int = 0
+var total_flank_placements: int = 0
+var total_scramble_triggers: int = 0
 
 var spatial_grid: SpatialGrid
 
@@ -54,6 +87,12 @@ var _shadow_mm: MultiMesh
 var _neighbor_buf: Array[int] = []
 var _rng := RandomNumberGenerator.new()
 var _spawn_timer: float = 0.0
+var _tether_timer: float = TETHER_SCAN_INTERVAL
+var _has_prev_player_pos: bool = false
+var _prev_player_pos: Vector3 = Vector3.ZERO
+var _smoothed_player_vel_xz: Vector2 = Vector2.ZERO
+var _last_player_fwd: Vector2 = Vector2(0.0, -1.0)
+var _last_player_moving: bool = false
 
 var _enemy_radius: float = float(CombatConfig.ENEMY_DEFAULTS["radius"])
 var _enemy_speed: float = float(CombatConfig.ENEMY_DEFAULTS["speed"])
@@ -84,7 +123,10 @@ func _allocate() -> void:
 	hp.resize(cap)
 	flash_timer.resize(cap)
 	hop_phase.resize(cap)
-	club_hit_cd.resize(cap)
+	aura_hit_cd.resize(cap)
+	stuck_timer.resize(cap)
+	scramble_timer.resize(cap)
+	scramble_vy.resize(cap)
 	enemy_uid.resize(cap)
 	active_count = 0
 	spatial_grid = SpatialGrid.new(cap)
@@ -276,11 +318,44 @@ func _sync_multimesh_counts() -> void:
 		_shadow_mm.visible_instance_count = active_count
 
 
+func get_desired_enemy_budget(t_sec: float = -1.0) -> int:
+	var t: float = elapsed_time if t_sec < 0.0 else t_sec
+	t = maxf(t, 0.0)
+	if t <= 60.0:
+		return int(round(lerpf(BUDGET_MIN1_START, BUDGET_MIN1_END, t / 60.0)))
+	if t <= 120.0:
+		return int(round(lerpf(BUDGET_MIN1_END, BUDGET_MIN2_TARGET, (t - 60.0) / 60.0)))
+	if t <= 180.0:
+		return int(round(lerpf(BUDGET_MIN2_TARGET, BUDGET_MIN3_END, (t - 120.0) / 60.0)))
+	if t <= 300.0:
+		return int(round(lerpf(BUDGET_MIN3_END, BUDGET_LATE_5MIN, (t - 180.0) / 120.0)))
+	return int(round(lerpf(BUDGET_LATE_5MIN, BUDGET_MAX_CAP, clampf((t - 300.0) / 120.0, 0.0, 1.0))))
+
+
+func get_player_velocity_xz() -> Vector2:
+	return _smoothed_player_vel_xz
+
+
+func get_floor_max_angle_deg() -> float:
+	return FLOOR_MAX_ANGLE_DEG
+
+
 func reset_pool() -> void:
 	active_count = 0
 	elapsed_time = 0.0
 	_next_uid = 1
 	_spawn_timer = 0.25
+	_tether_timer = TETHER_SCAN_INTERVAL
+	_has_prev_player_pos = false
+	_prev_player_pos = Vector3.ZERO
+	_smoothed_player_vel_xz = Vector2.ZERO
+	_last_player_fwd = Vector2(0.0, -1.0)
+	_last_player_moving = false
+	last_relocate_count = 0
+	total_relocated_count = 0
+	total_forward_placements = 0
+	total_flank_placements = 0
+	total_scramble_triggers = 0
 	spatial_grid.clear()
 	_sync_multimesh_counts()
 
@@ -304,7 +379,7 @@ func spawn_at(x: float, z: float) -> int:
 	var idx: int = active_count
 	active_count += 1
 	pos_x[idx] = x
-	pos_y[idx] = TerrainMath.get_height(x, z)
+	pos_y[idx] = TerrainMath.get_height_at(x, z)
 	pos_z[idx] = z
 	vel_x[idx] = 0.0
 	vel_z[idx] = 0.0
@@ -313,27 +388,147 @@ func spawn_at(x: float, z: float) -> int:
 	hp[idx] = get_scaled_enemy_hp()
 	flash_timer[idx] = 0.0
 	hop_phase[idx] = _rng.randf_range(0.0, TAU)
-	club_hit_cd[idx] = 0.0
+	aura_hit_cd[idx] = 0.0
+	stuck_timer[idx] = 0.0
+	scramble_timer[idx] = 0.0
+	scramble_vy[idx] = 0.0
 	enemy_uid[idx] = _next_uid
 	_next_uid += 1
 	spatial_grid.insert(idx, x, z)
 	return idx
 
 
-func spawn_burst(count: int, player_pos: Vector3) -> void:
+func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool) -> Vector2:
 	var max_r: float = TerrainMath.ARENA_RADIUS - 3.0
-	var to_spawn: int = mini(count, CombatConfig.MAX_ENEMIES - active_count)
-	for i: int in range(to_spawn):
-		var angle: float = _rng.randf_range(0.0, TAU)
-		var ring_dist: float = _rng.randf_range(SPAWN_RING_MIN, SPAWN_RING_MAX)
+	var max_r_sq: float = max_r * max_r
+	var min_clear_sq: float = SPAWN_MIN_CLEAR_DIST * SPAWN_MIN_CLEAR_DIST
+	var base_angle: float = atan2(fwd_dir.y, fwd_dir.x)
+	var half_arc_rad: float = deg_to_rad(FORWARD_SPAWN_HALF_ARC_DEG)
+
+	var use_forward: bool = is_moving and (_rng.randf() < FORWARD_SPAWN_CHANCE)
+	var best_pos := Vector2(player_pos.x, player_pos.z)
+	var best_slope: float = 999.0
+	var found_valid: bool = false
+
+	for attempt: int in range(14):
+		var angle: float
+		var ring_dist: float
+		if attempt < 10 and use_forward:
+			angle = base_angle + _rng.randf_range(-half_arc_rad, half_arc_rad)
+			ring_dist = _rng.randf_range(FORWARD_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
+		elif attempt < 10 and is_moving:
+			# Trailing/flanking arc outside the ±80° forward cone.
+			var side_off: float = _rng.randf_range(half_arc_rad, PI)
+			if _rng.randf() < 0.5:
+				side_off = -side_off
+			angle = base_angle + side_off
+			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FLANK_SPAWN_MAX_DIST)
+		else:
+			# Stationary fallback or slope-escape fallback across 360°.
+			angle = _rng.randf_range(0.0, TAU)
+			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
+
 		var sx: float = player_pos.x + cos(angle) * ring_dist
 		var sz: float = player_pos.z + sin(angle) * ring_dist
 		var r_sq: float = sx * sx + sz * sz
-		if r_sq > max_r * max_r:
+		if r_sq > max_r_sq:
+			if attempt < 10:
+				continue
 			var inv: float = max_r / sqrt(r_sq)
 			sx *= inv
 			sz *= inv
-		spawn_at(sx, sz)
+
+		var pdx: float = sx - player_pos.x
+		var pdz: float = sz - player_pos.z
+		if (pdx * pdx + pdz * pdz) < min_clear_sq and attempt < 10:
+			continue
+
+		var slope_deg: float = TerrainMath.get_slope_degrees(sx, sz)
+		if slope_deg < best_slope:
+			best_slope = slope_deg
+			best_pos = Vector2(sx, sz)
+
+		if slope_deg <= MAX_SPAWN_SLOPE_DEG:
+			if is_moving:
+				if use_forward and attempt < 10:
+					total_forward_placements += 1
+				else:
+					total_flank_placements += 1
+			return Vector2(sx, sz)
+
+	# Guarantee placement inside arena even if every try hit a rocky ridge lip.
+	if not found_valid:
+		var r_sq_b: float = best_pos.x * best_pos.x + best_pos.y * best_pos.y
+		if r_sq_b > max_r_sq:
+			var inv_b: float = max_r / sqrt(r_sq_b)
+			best_pos *= inv_b
+		if is_moving:
+			if use_forward:
+				total_forward_placements += 1
+			else:
+				total_flank_placements += 1
+	return best_pos
+
+
+func _relocate_enemy(idx: int, new_pos: Vector2) -> void:
+	pos_x[idx] = new_pos.x
+	pos_z[idx] = new_pos.y
+	pos_y[idx] = TerrainMath.get_height_at(new_pos.x, new_pos.y)
+	vel_x[idx] = 0.0
+	vel_z[idx] = 0.0
+	kb_x[idx] = 0.0
+	kb_z[idx] = 0.0
+	flash_timer[idx] = 0.0
+	aura_hit_cd[idx] = 0.0
+	stuck_timer[idx] = 0.0
+	scramble_timer[idx] = 0.0
+	scramble_vy[idx] = 0.0
+	hop_phase[idx] = _rng.randf_range(0.0, TAU)
+
+
+func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool) -> void:
+	last_relocate_count = 0
+	if active_count <= 0:
+		return
+
+	var max_dist_sq: float = TETHER_MAX_DIST * TETHER_MAX_DIST
+	# Track up to TETHER_RELOCATE_PER_TICK farthest non-boss enemies exceeding 60m.
+	var pick_idx: Array[int] = []
+	var pick_dist_sq: Array[float] = []
+
+	for i: int in range(active_count):
+		var dx: float = pos_x[i] - player_pos.x
+		var dz: float = pos_z[i] - player_pos.z
+		var d_sq: float = dx * dx + dz * dz
+		if d_sq <= max_dist_sq:
+			continue
+		if pick_idx.size() < TETHER_RELOCATE_PER_TICK:
+			pick_idx.append(i)
+			pick_dist_sq.append(d_sq)
+		else:
+			# Replace the closest entry in our small top-3 list if this enemy is farther.
+			var min_slot: int = 0
+			var min_val: float = pick_dist_sq[0]
+			for k: int in range(1, pick_dist_sq.size()):
+				if pick_dist_sq[k] < min_val:
+					min_val = pick_dist_sq[k]
+					min_slot = k
+			if d_sq > min_val:
+				pick_idx[min_slot] = i
+				pick_dist_sq[min_slot] = d_sq
+
+	for slot_idx: int in pick_idx:
+		var new_pos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
+		_relocate_enemy(slot_idx, new_pos)
+		last_relocate_count += 1
+		total_relocated_count += 1
+
+
+func spawn_burst(count: int, player_pos: Vector3) -> void:
+	var to_spawn: int = mini(count, CombatConfig.MAX_ENEMIES - active_count)
+	for _i: int in range(to_spawn):
+		var pos: Vector2 = _pick_director_spawn_pos(player_pos, _last_player_fwd, _last_player_moving)
+		spawn_at(pos.x, pos.y)
 	_sync_multimesh_counts()
 
 
@@ -370,7 +565,10 @@ func _swap_pop(idx: int) -> void:
 		hp[idx] = hp[last]
 		flash_timer[idx] = flash_timer[last]
 		hop_phase[idx] = hop_phase[last]
-		club_hit_cd[idx] = club_hit_cd[last]
+		aura_hit_cd[idx] = aura_hit_cd[last]
+		stuck_timer[idx] = stuck_timer[last]
+		scramble_timer[idx] = scramble_timer[last]
+		scramble_vy[idx] = scramble_vy[last]
 		enemy_uid[idx] = enemy_uid[last]
 
 
@@ -379,19 +577,44 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 		return
 	var player_pos: Vector3 = player.global_position
 
-	# Automatic wave spawner ramping smoothly from a gentle pack up to ~80 active enemies.
+	# Track player horizontal velocity analytically (works both for physics and direct test traversal).
+	if _has_prev_player_pos and dt > 0.0001:
+		var dp_x: float = player_pos.x - _prev_player_pos.x
+		var dp_z: float = player_pos.z - _prev_player_pos.z
+		var inst_vel := Vector2(dp_x / dt, dp_z / dt)
+		var blend: float = clampf(dt * 14.0, 0.0, 1.0)
+		_smoothed_player_vel_xz = _smoothed_player_vel_xz.lerp(inst_vel, blend)
+	_prev_player_pos = player_pos
+	_has_prev_player_pos = true
+
+	var vel_len: float = _smoothed_player_vel_xz.length()
+	var is_moving: bool = vel_len >= PLAYER_MOVING_SPEED_THRESH
+	var fwd_dir: Vector2 = (_smoothed_player_vel_xz / vel_len) if is_moving else _last_player_fwd
+	_last_player_fwd = fwd_dir
+	_last_player_moving = is_moving
+
+	# Paced local enemy budget (gentle Minute 1: ~22-28, scaling smoothly in Minutes 2-3 and beyond).
 	elapsed_time += dt
-	var ramp_t: float = clampf(elapsed_time / WAVE_RAMP_SECONDS, 0.0, 1.0)
 	var cur_speed: float = get_scaled_enemy_speed()
-	var wave_target: int = int(round(lerpf(WAVE_START_CAP, WAVE_MAX_CAP, ramp_t)))
+	var wave_target: int = get_desired_enemy_budget(elapsed_time)
+	var late_t: float = clampf(elapsed_time / 180.0, 0.0, 1.0)
 	_spawn_timer -= dt
 	if _spawn_timer <= 0.0:
-		var interval: float = lerpf(0.95, 0.38, ramp_t)
+		var interval: float = lerpf(0.62, 0.40, late_t)
 		_spawn_timer = interval
 		if active_count < wave_target:
 			var missing: int = wave_target - active_count
-			var batch: int = mini(missing, int(lerpf(2.0, 5.0, ramp_t)))
-			spawn_burst(batch, player_pos)
+			var batch_cap: int = 3 if elapsed_time < 120.0 else 4
+			var batch: int = mini(missing, batch_cap)
+			for _b: int in range(batch):
+				var spos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
+				spawn_at(spos.x, spos.y)
+
+	# Trickle distance-tether recycling every 0.35s (max 3 stragglers relocated per tick).
+	_tether_timer -= dt
+	if _tether_timer <= 0.0:
+		_tether_timer = TETHER_SCAN_INTERVAL
+		_run_tether_recycle(player_pos, fwd_dir, is_moving)
 
 	# Rebuild spatial grid for O(N) neighbor separation and projectile queries.
 	rebuild_grid()
@@ -406,9 +629,11 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 	var kb_damp: float = exp(-_knockback_decay * dt)
 
 	for i: int in range(active_count):
-		var px: float = pos_x[i]
+		var start_px: float = pos_x[i]
+		var start_pz: float = pos_z[i]
+		var px: float = start_px
 		var py: float = pos_y[i]
-		var pz: float = pos_z[i]
+		var pz: float = start_pz
 
 		if flash_timer[i] > 0.0:
 			flash_timer[i] = maxf(flash_timer[i] - dt, 0.0)
@@ -416,10 +641,11 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 		var to_px: float = player_pos.x - px
 		var to_pz: float = player_pos.z - pz
 		var dist_p_sq: float = to_px * to_px + to_pz * to_pz
+		var dist_p: float = sqrt(dist_p_sq) if dist_p_sq > 0.0001 else 0.0
 		var steer_x: float = 0.0
 		var steer_z: float = 0.0
-		if dist_p_sq > 0.0001:
-			var inv_dp: float = 1.0 / sqrt(dist_p_sq)
+		if dist_p > 0.01:
+			var inv_dp: float = 1.0 / dist_p
 			steer_x = to_px * inv_dp
 			steer_z = to_pz * inv_dp
 
@@ -473,13 +699,48 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 			nx *= clamp_scale
 			nz *= clamp_scale
 
-		var here_ground_y: float = TerrainMath.get_height(px, pz)
-		var target_ground_y: float = TerrainMath.get_height(nx, nz)
-		var ahead_ground_y: float = TerrainMath.get_height(nx + steer_x * (_enemy_radius * 0.65), nz + steer_z * (_enemy_radius * 0.65))
+		var here_ground_y: float = TerrainMath.get_height_at(px, pz)
+		var target_ground_y: float = TerrainMath.get_height_at(nx, nz)
+		var ahead_ground_y: float = TerrainMath.get_height_at(nx + steer_x * (_enemy_radius * 0.65), nz + steer_z * (_enemy_radius * 0.65))
+		var target_slope_deg: float = TerrainMath.get_slope_degrees(nx, nz)
 		var climb_target_y: float = maxf(maxf(target_ground_y, ahead_ground_y), here_ground_y)
+		var s_timer: float = scramble_timer[i]
 
-		if climb_target_y > py + CLIMB_STEP_UP:
-			# Megabonk-style wall climbing: creep into the vertical wall while scaling straight up!
+		if s_timer > 0.0:
+			# Short upward scramble impulse lets skeletons hop cleanly onto steep ridge lips.
+			s_timer = maxf(s_timer - dt, 0.0)
+			scramble_timer[i] = s_timer
+			var svy: float = scramble_vy[i] - SCRAMBLE_GRAVITY * dt
+			scramble_vy[i] = svy
+			px = px + (vel_x[i] * 0.85 + cur_kb_x * 0.35) * dt
+			pz = pz + (vel_z[i] * 0.85 + cur_kb_z * 0.35) * dt
+			var sr_sq: float = px * px + pz * pz
+			if sr_sq > max_arena_r_sq:
+				var s_scale: float = max_arena_r / sqrt(sr_sq)
+				px *= s_scale
+				pz *= s_scale
+			var sc_ground: float = TerrainMath.get_height_at(px, pz)
+			py = maxf(py + svy * dt, sc_ground)
+		elif target_slope_deg <= FLOOR_MAX_ANGLE_DEG and (target_ground_y - py) <= 1.25:
+			# Smooth natural uphill stride across rolling hills and moderate outcrops.
+			var uphill_t: float = clampf((target_slope_deg - 16.0) / maxf(FLOOR_MAX_ANGLE_DEG - 16.0, 1.0), 0.0, 1.0)
+			var slope_speed_mult: float = lerpf(1.0, 0.72, uphill_t) if target_ground_y > here_ground_y else 1.0
+			var sx_next: float = px + (vel_x[i] * slope_speed_mult + cur_kb_x) * dt
+			var sz_next: float = pz + (vel_z[i] * slope_speed_mult + cur_kb_z) * dt
+			var sxr_sq: float = sx_next * sx_next + sz_next * sz_next
+			if sxr_sq > max_arena_r_sq:
+				var sx_scale: float = max_arena_r / sqrt(sxr_sq)
+				sx_next *= sx_scale
+				sz_next *= sx_scale
+			px = sx_next
+			pz = sz_next
+			var walk_ground_y: float = TerrainMath.get_height_at(px, pz)
+			if walk_ground_y < py - FALL_SNAP_THRESHOLD:
+				py = maxf(walk_ground_y, py - FALL_SPEED * dt)
+			else:
+				py = walk_ground_y
+		elif climb_target_y > py + CLIMB_STEP_UP:
+			# Steep outcrop (> 48°) climbing: creep forward while scaling straight up.
 			var c_nx: float = px + (vel_x[i] * CLIMB_HORIZ_MULT + cur_kb_x * 0.25) * dt
 			var c_nz: float = pz + (vel_z[i] * CLIMB_HORIZ_MULT + cur_kb_z * 0.25) * dt
 			var cr_sq: float = c_nx * c_nx + c_nz * c_nz
@@ -502,6 +763,21 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 			else:
 				py = target_ground_y
 
+		# Track horizontal blockage while chasing uphill; trigger scramble impulse after > 1.2s.
+		var moved_x: float = px - start_px
+		var moved_z: float = pz - start_pz
+		var moved_dist: float = sqrt(moved_x * moved_x + moved_z * moved_z)
+		var chasing_uphill: bool = (ahead_ground_y > here_ground_y + 0.08) or (player_pos.y > py + 0.35)
+		if scramble_timer[i] <= 0.0 and chasing_uphill and dist_p > (contact_dist + 0.4) and moved_dist < (cur_speed * dt * 0.25):
+			stuck_timer[i] += dt
+			if stuck_timer[i] > STUCK_SCRAMBLE_DELAY:
+				stuck_timer[i] = 0.0
+				scramble_timer[i] = SCRAMBLE_DURATION
+				scramble_vy[i] = SCRAMBLE_IMPULSE_Y
+				total_scramble_triggers += 1
+		else:
+			stuck_timer[i] = maxf(stuck_timer[i] - dt * 2.0, 0.0)
+
 		pos_x[i] = px
 		pos_y[i] = py
 		pos_z[i] = pz
@@ -517,7 +793,7 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 				kb_x[i] -= (cdx / push_len) * 8.0
 				kb_z[i] -= (cdz / push_len) * 8.0
 
-		var ground_y: float = TerrainMath.get_height(px, pz)
+		var ground_y: float = TerrainMath.get_height_at(px, pz)
 		var shadow_y: float = minf(py, ground_y) + SKELETON_SHADOW_HOVER_Y
 		var phase: float = hop_phase[i]
 		# KayKit Skeleton_Minion faces +Z, so atan2(steer_x, steer_z) aims its front at the player.
@@ -532,7 +808,7 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 			_enemy_mm.set_instance_custom_data(i, Color(flash_amount, phase, 1.0, 0.0))
 
 		if _shadow_mm != null:
-			var s_normal: Vector3 = TerrainMath.get_normal(px, pz)
+			var s_normal: Vector3 = TerrainMath.get_normal_at(px, pz)
 			var s_z: Vector3 = Vector3.RIGHT.cross(s_normal).normalized()
 			if s_z.length_squared() < 0.001:
 				s_z = Vector3.BACK
