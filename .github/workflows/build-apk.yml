@@ -71,19 +71,19 @@ jobs:
       - name: Check Android release signing secrets
         id: signing
         env:
-          BONK_KEYSTORE_BASE64: ${{ secrets.BONK_KEYSTORE_BASE64 }}
-          BONK_KEY_ALIAS: ${{ secrets.BONK_KEY_ALIAS }}
-          BONK_KEYSTORE_PASSWORD: ${{ secrets.BONK_KEYSTORE_PASSWORD }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -n "${BONK_KEYSTORE_BASE64:-}" ] && [ -n "${BONK_KEY_ALIAS:-}" ] && [ -n "${BONK_KEYSTORE_PASSWORD:-}" ]; then
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${KEY_ALIAS:-}" ] && [ -n "${KEYSTORE_PASSWORD:-}" ]; then
             echo "release_enabled=true" >> "${GITHUB_OUTPUT}"
             echo "artifact_path=build/bonk-release.apk" >> "${GITHUB_OUTPUT}"
             echo "Release signing secrets detected; building signed release APK."
           else
             echo "release_enabled=false" >> "${GITHUB_OUTPUT}"
             echo "artifact_path=build/bonk-debug.apk" >> "${GITHUB_OUTPUT}"
-            echo "::warning::Release signing secrets (BONK_KEYSTORE_BASE64, BONK_KEY_ALIAS, BONK_KEYSTORE_PASSWORD) are not all set. Falling back to debug APK export."
+            echo "::warning::Release signing secrets (KEYSTORE_BASE64, KEY_ALIAS, KEYSTORE_PASSWORD) are not all set. Falling back to debug APK export."
           fi
 
       - name: Verify Android SDK build-tools and apksigner
@@ -149,25 +149,25 @@ jobs:
       - name: Decode release keystore from GitHub Secrets
         if: steps.signing.outputs.release_enabled == 'true'
         env:
-          BONK_KEYSTORE_BASE64: ${{ secrets.BONK_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           set -euo pipefail
           umask 077
-          printf '%s' "${BONK_KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > /tmp/bonk-release.keystore
+          printf '%s' "${KEYSTORE_BASE64}" | tr -d '[:space:]' | base64 -d > /tmp/bonk-release.keystore
           chmod 600 /tmp/bonk-release.keystore
           test -s /tmp/bonk-release.keystore
 
       - name: Export signed release Android APK
         if: steps.signing.outputs.release_enabled == 'true'
         env:
-          BONK_KEY_ALIAS: ${{ secrets.BONK_KEY_ALIAS }}
-          BONK_KEYSTORE_PASSWORD: ${{ secrets.BONK_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           mkdir -p build
           export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="/tmp/bonk-release.keystore"
-          export GODOT_ANDROID_KEYSTORE_RELEASE_USER="${BONK_KEY_ALIAS}"
-          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="${BONK_KEYSTORE_PASSWORD}"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER="${KEY_ALIAS}"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="${KEYSTORE_PASSWORD}"
           godot --headless --path . --export-release "Android" build/bonk-release.apk
 
       - name: Verify signed release APK
