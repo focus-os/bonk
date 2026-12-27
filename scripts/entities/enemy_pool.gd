@@ -8,7 +8,12 @@ const WAVE_MAX_CAP: float = 80.0
 const WAVE_RAMP_SECONDS: float = 75.0
 const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
-const PLAYER_DODGE_HEIGHT: float = 1.6
+const VERTICAL_HIT_TOLERANCE: float = 1.8
+const CLIMB_STEP_UP: float = 0.75
+const CLIMB_SPEED: float = 5.6
+const CLIMB_HORIZ_MULT: float = 0.28
+const FALL_SPEED: float = 18.0
+const FALL_SNAP_THRESHOLD: float = 0.15
 
 const SKELETON_MESH_PATH: String = "res://assets/kaykit/skeleton_horde_mesh.res"
 const SKELETON_SHADER_PATH: String = "res://scripts/shaders/skeleton_horde.gdshader"
@@ -17,6 +22,7 @@ const SKELETON_SHOULDER_X: float = 0.24
 const SKELETON_ARM_TOP_Y: float = 1.24
 
 var pos_x: PackedFloat32Array = PackedFloat32Array()
+var pos_y: PackedFloat32Array = PackedFloat32Array()
 var pos_z: PackedFloat32Array = PackedFloat32Array()
 var vel_x: PackedFloat32Array = PackedFloat32Array()
 var vel_z: PackedFloat32Array = PackedFloat32Array()
@@ -61,6 +67,7 @@ func _ready() -> void:
 func _allocate() -> void:
 	var cap: int = CombatConfig.MAX_ENEMIES
 	pos_x.resize(cap)
+	pos_y.resize(cap)
 	pos_z.resize(cap)
 	vel_x.resize(cap)
 	vel_z.resize(cap)
@@ -287,6 +294,7 @@ func spawn_at(x: float, z: float) -> int:
 	var idx: int = active_count
 	active_count += 1
 	pos_x[idx] = x
+	pos_y[idx] = TerrainMath.get_height(x, z)
 	pos_z[idx] = z
 	vel_x[idx] = 0.0
 	vel_z[idx] = 0.0
@@ -341,6 +349,7 @@ func _swap_pop(idx: int) -> void:
 	var last: int = active_count
 	if idx < last:
 		pos_x[idx] = pos_x[last]
+		pos_y[idx] = pos_y[last]
 		pos_z[idx] = pos_z[last]
 		vel_x[idx] = vel_x[last]
 		vel_z[idx] = vel_z[last]
@@ -383,11 +392,9 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 	var contact_dist_sq: float = contact_dist * contact_dist
 	var kb_damp: float = exp(-_knockback_decay * dt)
 
-	var player_ground_y: float = TerrainMath.get_height(player_pos.x, player_pos.z)
-	var player_air_height: float = player_pos.y - player_ground_y
-
 	for i: int in range(active_count):
 		var px: float = pos_x[i]
+		var py: float = pos_y[i]
 		var pz: float = pos_z[i]
 
 		if flash_timer[i] > 0.0:
@@ -441,23 +448,56 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 		kb_x[i] = cur_kb_x
 		kb_z[i] = cur_kb_z
 
-		px += (vel_x[i] + cur_kb_x) * dt
-		pz += (vel_z[i] + cur_kb_z) * dt
+		var step_vx: float = vel_x[i] + cur_kb_x
+		var step_vz: float = vel_z[i] + cur_kb_z
+		var nx: float = px + step_vx * dt
+		var nz: float = pz + step_vz * dt
 
-		# Clamp cleanly inside circular arena boundary.
-		var r_sq: float = px * px + pz * pz
-		if r_sq > max_arena_r_sq:
-			var clamp_scale: float = max_arena_r / sqrt(r_sq)
-			px *= clamp_scale
-			pz *= clamp_scale
+		# Clamp candidate inside circular arena boundary before sampling terrain height.
+		var nr_sq: float = nx * nx + nz * nz
+		if nr_sq > max_arena_r_sq:
+			var clamp_scale: float = max_arena_r / sqrt(nr_sq)
+			nx *= clamp_scale
+			nz *= clamp_scale
+
+		var here_ground_y: float = TerrainMath.get_height(px, pz)
+		var target_ground_y: float = TerrainMath.get_height(nx, nz)
+		var ahead_ground_y: float = TerrainMath.get_height(nx + steer_x * (_enemy_radius * 0.65), nz + steer_z * (_enemy_radius * 0.65))
+		var climb_target_y: float = maxf(maxf(target_ground_y, ahead_ground_y), here_ground_y)
+
+		if climb_target_y > py + CLIMB_STEP_UP:
+			# Megabonk-style wall climbing: creep into the vertical wall while scaling straight up!
+			var c_nx: float = px + (vel_x[i] * CLIMB_HORIZ_MULT + cur_kb_x * 0.25) * dt
+			var c_nz: float = pz + (vel_z[i] * CLIMB_HORIZ_MULT + cur_kb_z * 0.25) * dt
+			var cr_sq: float = c_nx * c_nx + c_nz * c_nz
+			if cr_sq > max_arena_r_sq:
+				var c_scale: float = max_arena_r / sqrt(cr_sq)
+				c_nx *= c_scale
+				c_nz *= c_scale
+
+			var resolved_c: Vector2 = TerrainMath.resolve_horizontal_move(
+				px, pz, c_nx, c_nz, py, _enemy_radius * 0.55, CLIMB_STEP_UP
+			)
+			px = resolved_c.x
+			pz = resolved_c.y
+			py = minf(climb_target_y, py + CLIMB_SPEED * dt)
+		else:
+			px = nx
+			pz = nz
+			if target_ground_y < py - FALL_SNAP_THRESHOLD:
+				py = maxf(target_ground_y, py - FALL_SPEED * dt)
+			else:
+				py = target_ground_y
 
 		pos_x[i] = px
+		pos_y[i] = py
 		pos_z[i] = pz
 
-		# Contact check against player (jump lets player clear ground enemies).
+		# Contact check against player: require vertical proximity so wall-climbing skeletons
+		# far below a plateau rim cannot hit a player standing safely up top.
 		var cdx: float = player_pos.x - px
 		var cdz: float = player_pos.z - pz
-		if (cdx * cdx + cdz * cdz) <= contact_dist_sq and absf(player_air_height) <= PLAYER_DODGE_HEIGHT:
+		if (cdx * cdx + cdz * cdz) <= contact_dist_sq and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
 			if player.take_damage(_contact_damage):
 				# Gentle recoil nudge away from player on contact hit.
 				var push_len: float = maxf(sqrt(cdx * cdx + cdz * cdz), 0.001)
@@ -465,17 +505,18 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 				kb_z[i] -= (cdz / push_len) * 8.0
 
 		var ground_y: float = TerrainMath.get_height(px, pz)
+		var shadow_y: float = minf(py, ground_y) + 0.05
 		var phase: float = hop_phase[i]
 		# KayKit Skeleton_Minion faces +Z, so atan2(steer_x, steer_z) aims its front at the player.
 		var yaw: float = atan2(steer_x, steer_z)
 
 		if _enemy_mm != null:
 			var e_basis := Basis(Vector3.UP, yaw)
-			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, ground_y, pz)))
+			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, py, pz)))
 			var flash_amount: float = clampf(flash_timer[i] / HIT_FLASH_DURATION, 0.0, 1.0)
 			_enemy_mm.set_instance_custom_data(i, Color(flash_amount, phase, 1.0, 0.0))
 
 		if _shadow_mm != null:
-			_shadow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(px, ground_y + 0.05, pz)))
+			_shadow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(px, shadow_y, pz)))
 
 	_sync_multimesh_counts()

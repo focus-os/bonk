@@ -481,6 +481,26 @@ func _physics_process(delta: float) -> void:
 
 	var next_pos: Vector3 = global_position + _velocity * dt
 
+	# Blocky vertical cliff wall collision & smooth axis-separated wall sliding.
+	# Players sprint freely up/down ramps, drop off cliff edges, and jump onto ledges clearing target_h - 0.35.
+	var max_step_up: float = 0.85 if _grounded else 0.35
+	var resolved_xz: Vector2 = TerrainMath.resolve_horizontal_move(
+		global_position.x,
+		global_position.z,
+		next_pos.x,
+		next_pos.z,
+		global_position.y,
+		PLAYER_RADIUS,
+		max_step_up
+	)
+	if dt > 0.0001:
+		if absf(resolved_xz.x - next_pos.x) > 0.002:
+			_velocity.x = (resolved_xz.x - global_position.x) / dt
+		if absf(resolved_xz.y - next_pos.z) > 0.002:
+			_velocity.z = (resolved_xz.y - global_position.z) / dt
+	next_pos.x = resolved_xz.x
+	next_pos.z = resolved_xz.y
+
 	# Smooth circular arena clamping with clean wall sliding.
 	var max_r: float = TerrainMath.ARENA_RADIUS - PLAYER_RADIUS
 	var horiz_pos := Vector2(next_pos.x, next_pos.z)
@@ -499,6 +519,7 @@ func _physics_process(delta: float) -> void:
 			_velocity.x = vel_2d.x
 			_velocity.z = vel_2d.y
 
+	horiz_vel = Vector3(_velocity.x, 0.0, _velocity.z)
 	var ground_y: float = TerrainMath.get_height(next_pos.x, next_pos.z)
 	var did_land: bool = false
 	var land_impact_speed: float = 0.0

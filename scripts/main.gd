@@ -26,6 +26,7 @@ const WARMUP_FADE_DURATION: float = 0.25
 
 
 func _ready() -> void:
+	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
 	arena.name = "ArenaBuilder"
 	add_child(arena)
@@ -111,8 +112,8 @@ func _begin_shader_warmup() -> void:
 	if cam != null:
 		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
 
-	# Keep the terrain shader mesh rendered behind the curtain during the 2 warm-up frames
-	# so both terrain_stylized.gdshader and skeleton_horde.gdshader compile before gameplay.
+	# Keep the blocky terrain mesh rendered behind the curtain during the 2 warm-up frames
+	# so both terrain StandardMaterial3D textures and skeleton_horde.gdshader compile before gameplay.
 	if arena != null:
 		var terrain_node: Node3D = arena.get_node_or_null("TerrainMesh") as Node3D
 		if terrain_node != null:

@@ -4,16 +4,39 @@ extends Control
 const MAX_NUMBERS: int = 45
 const DURATION: float = 0.55
 const WORLD_DRIFT_HEIGHT: float = 1.65
-const REGULAR_FONT_SIZE: int = 20
-const HEAVY_FONT_SIZE: int = 26
+
+# Pre-baked retro pixel-art digit sprite sheet (digits 0..9 in 10x12 padded cells).
+# Interior glyph is 5x7 crisp bitmap pixels with a 1px 8-neighbor black outline baked in.
+const CELL_W: int = 9
+const CELL_H: int = 11
+const GLYPH_W: int = 5
+const GLYPH_H: int = 7
+const REGULAR_SCALE: float = 2.5
+const HEAVY_SCALE: float = 3.25
+const DIGIT_ADVANCE_PX: float = 7.0
 
 const COLOR_REGULAR := Color(1.0, 1.0, 1.0)
 const COLOR_HEAVY := Color(1.0, 0.85, 0.20)
-const COLOR_OUTLINE := Color(0.05, 0.06, 0.09)
+const COLOR_OUTLINE := Color(0.03, 0.04, 0.06, 1.0)
+
+# Bold 5x7 pixel-font bitmaps for digits 0-9.
+const DIGIT_BITMAPS: Array[Array] = [
+	[".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."], # 0
+	["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."], # 1
+	[".###.", "#...#", "....#", "..##.", ".#...", "#....", "#####"], # 2
+	[".###.", "#...#", "....#", ".###.", "....#", "#...#", ".###."], # 3
+	["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."], # 4
+	["#####", "#....", "####.", "....#", "....#", "#...#", ".###."], # 5
+	[".###.", "#...#", "#....", "####.", "#...#", "#...#", ".###."], # 6
+	["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."], # 7
+	[".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."], # 8
+	[".###.", "#...#", "#...#", ".####", "....#", "#...#", ".###."], # 9
+]
 
 var paused: bool = false
 
 var _camera: Camera3D
+var _digit_atlas: ImageTexture
 var _wx: PackedFloat32Array = PackedFloat32Array()
 var _wy: PackedFloat32Array = PackedFloat32Array()
 var _wz: PackedFloat32Array = PackedFloat32Array()
@@ -21,7 +44,7 @@ var _jitter_x: PackedFloat32Array = PackedFloat32Array()
 var _age: PackedFloat32Array = PackedFloat32Array()
 var _is_heavy: PackedByteArray = PackedByteArray()
 var _active: PackedByteArray = PackedByteArray()
-var _texts: PackedStringArray = PackedStringArray()
+var _values: PackedInt32Array = PackedInt32Array()
 
 var _head_idx: int = 0
 var _active_count: int = 0
@@ -31,6 +54,7 @@ var _rng := RandomNumberGenerator.new()
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_wx.resize(MAX_NUMBERS)
 	_wy.resize(MAX_NUMBERS)
 	_wz.resize(MAX_NUMBERS)
@@ -38,13 +62,52 @@ func _init() -> void:
 	_age.resize(MAX_NUMBERS)
 	_is_heavy.resize(MAX_NUMBERS)
 	_active.resize(MAX_NUMBERS)
-	_texts.resize(MAX_NUMBERS)
+	_values.resize(MAX_NUMBERS)
+	_digit_atlas = _bake_digit_atlas()
 
 
 func _ready() -> void:
 	_rng.seed = 80813
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+
+
+func get_digit_atlas() -> ImageTexture:
+	return _digit_atlas
+
+
+static func _bake_digit_atlas() -> ImageTexture:
+	var atlas_w: int = CELL_W * 10
+	var atlas_h: int = CELL_H
+	var img: Image = Image.create(atlas_w, atlas_h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+
+	for d: int in range(10):
+		var rows: Array = DIGIT_BITMAPS[d]
+		var ox: int = d * CELL_W + 2
+		var oy: int = 2
+
+		# Pass 1: thick 8-neighbor dark outline baked straight into the atlas.
+		for gy: int in range(GLYPH_H):
+			var row_str: String = rows[gy]
+			for gx: int in range(GLYPH_W):
+				if row_str[gx] != "#":
+					continue
+				for ndy: int in range(-1, 2):
+					for ndx: int in range(-1, 2):
+						if ndx == 0 and ndy == 0:
+							continue
+						img.set_pixel(ox + gx + ndx, oy + gy + ndy, COLOR_OUTLINE)
+
+		# Pass 2: crisp pure-white digit core so modulate tints cleanly (white or gold).
+		for gy: int in range(GLYPH_H):
+			var row_str: String = rows[gy]
+			for gx: int in range(GLYPH_W):
+				if row_str[gx] == "#":
+					img.set_pixel(ox + gx, oy + gy, Color.WHITE)
+
+	return ImageTexture.create_from_image(img)
 
 
 func set_camera(cam: Camera3D) -> void:
@@ -69,7 +132,7 @@ func spawn_number(world_pos: Vector3, amount: int, is_heavy: bool = false) -> vo
 	_jitter_x[idx] = _rng.randf_range(-16.0, 16.0)
 	_age[idx] = 0.0
 	_is_heavy[idx] = 1 if is_heavy else 0
-	_texts[idx] = str(amount)
+	_values[idx] = maxi(amount, 0)
 	_had_active = true
 	queue_redraw()
 
@@ -106,13 +169,10 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
-	if _active_count == 0 or _camera == null:
+	if _active_count == 0 or _camera == null or _digit_atlas == null:
 		return
 
-	var font: Font = ThemeDB.fallback_font
-	if font == null:
-		return
-
+	# Batch all active floating digits into 1 single draw call via draw_texture_rect_region.
 	for i: int in range(MAX_NUMBERS):
 		if _active[i] == 0:
 			continue
@@ -124,16 +184,26 @@ func _draw() -> void:
 
 		var screen_p: Vector2 = _camera.unproject_position(world_p)
 		var heavy: bool = _is_heavy[i] == 1
-		var font_size: int = HEAVY_FONT_SIZE if heavy else REGULAR_FONT_SIZE
+		var scale_f: float = HEAVY_SCALE if heavy else REGULAR_SCALE
 		var alpha: float = 1.0 - pow(t, 2.2)
 
-		var text: String = _texts[i]
-		var approx_half_w: float = float(text.length()) * float(font_size) * 0.28
-		var draw_pos := Vector2(screen_p.x + _jitter_x[i] - approx_half_w, screen_p.y - t * 18.0)
-
 		var base_col: Color = COLOR_HEAVY if heavy else COLOR_REGULAR
-		var fill_col := Color(base_col.r, base_col.g, base_col.b, alpha)
-		var out_col := Color(COLOR_OUTLINE.r, COLOR_OUTLINE.g, COLOR_OUTLINE.b, alpha * 0.92)
+		var tint := Color(base_col.r, base_col.g, base_col.b, alpha)
 
-		draw_string_outline(font, draw_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, 4, out_col)
-		draw_string(font, draw_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, fill_col)
+		var text: String = str(_values[i])
+		var digit_count: int = text.length()
+		var cell_draw_w: float = float(CELL_W) * scale_f
+		var cell_draw_h: float = float(CELL_H) * scale_f
+		var adv_x: float = DIGIT_ADVANCE_PX * scale_f
+		var total_w: float = float(digit_count - 1) * adv_x + cell_draw_w
+
+		var start_x: float = floor(screen_p.x + _jitter_x[i] - total_w * 0.5)
+		var draw_y: float = floor(screen_p.y - t * 20.0 - cell_draw_h * 0.5)
+
+		for ci: int in range(digit_count):
+			var d_code: int = text.unicode_at(ci) - 48
+			if d_code < 0 or d_code > 9:
+				continue
+			var src_rect := Rect2(float(d_code * CELL_W), 0.0, float(CELL_W), float(CELL_H))
+			var dst_rect := Rect2(start_x + float(ci) * adv_x, draw_y, cell_draw_w, cell_draw_h)
+			draw_texture_rect_region(_digit_atlas, dst_rect, src_rect, tint)

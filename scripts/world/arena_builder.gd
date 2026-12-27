@@ -1,21 +1,20 @@
 class_name ArenaBuilder
 extends Node3D
 
-const TERRAIN_SIZE: float = 270.0
-const GRID_SUBDIV: int = 112
 const TREE_COUNT: int = 96
 const ROCK_COUNT: int = 76
 const LANDMARK_COUNT: int = 26
-const SPAWN_CLEARING_RADIUS: float = 16.0
+const SPAWN_CLEARING_RADIUS: float = 13.5
 const RING_SEGMENTS: int = 96
 const GRASS_TUFT_COUNT: int = 240
-const FLAT_PROP_NORMAL_Y: float = 0.86
-const TERRAIN_SHADER_PATH: String = "res://scripts/shaders/terrain_stylized.gdshader"
 
-var _terrain_mat: ShaderMaterial
+var _grass_mat: StandardMaterial3D
+var _cliff_mat: StandardMaterial3D
+var _terrain_mesh: ArrayMesh
 
 
 func _ready() -> void:
+	TerrainMath.ensure_initialized()
 	_build_environment()
 	_build_terrain()
 	_build_boundary_ring()
@@ -24,8 +23,20 @@ func _ready() -> void:
 	_build_grass_tufts()
 
 
-func get_terrain_material() -> ShaderMaterial:
-	return _terrain_mat
+func get_terrain_material() -> StandardMaterial3D:
+	return _grass_mat
+
+
+func get_grass_material() -> StandardMaterial3D:
+	return _grass_mat
+
+
+func get_cliff_material() -> StandardMaterial3D:
+	return _cliff_mat
+
+
+func get_terrain_mesh() -> ArrayMesh:
+	return _terrain_mesh
 
 
 func _build_environment() -> void:
@@ -47,9 +58,10 @@ func _build_environment() -> void:
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	env.ambient_light_sky_contribution = 0.68
-	env.ambient_light_energy = 0.56
+	env.ambient_light_energy = 0.58
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.glow_enabled = false
+	env.adjustment_enabled = false
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
 	env.fog_light_color = Color.html("#7D9FA4")
@@ -71,57 +83,274 @@ func _build_environment() -> void:
 	add_child(sun)
 
 
+func _corner_top_ao(gx: int, gz: int, corner_du: int, corner_dv: int, h: float) -> float:
+	# Darken flat/ramp corners touching taller neighboring plateau walls for crisp voxel AO.
+	var taller: int = 0
+	var dx_sign: int = 1 if corner_du == 1 else -1
+	var dz_sign: int = 1 if corner_dv == 1 else -1
+	var checks: Array[Vector2i] = [
+		Vector2i(gx + dx_sign, gz),
+		Vector2i(gx, gz + dz_sign),
+		Vector2i(gx + dx_sign, gz + dz_sign),
+	]
+	for ch: Vector2i in checks:
+		if ch.x < 0 or ch.x >= TerrainMath.GRID_SIZE or ch.y < 0 or ch.y >= TerrainMath.GRID_SIZE:
+			continue
+		var nu: float = 0.0 if ch.x > gx else (1.0 if ch.x < gx else float(corner_du))
+		var nv: float = 0.0 if ch.y > gz else (1.0 if ch.y < gz else float(corner_dv))
+		var nh: float = TerrainMath.get_tile_corner_height(ch.x, ch.y, nu, nv)
+		if nh > h + 0.15:
+			taller += 1
+	return 1.0 - minf(float(taller) * 0.13, 0.28)
+
+
 func _build_terrain() -> void:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_top := SurfaceTool.new()
+	st_top.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var half: float = TERRAIN_SIZE * 0.5
-	var step: float = TERRAIN_SIZE / float(GRID_SUBDIV)
+	var st_wall := SurfaceTool.new()
+	st_wall.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	for gz: int in range(GRID_SUBDIV):
-		var z0: float = -half + float(gz) * step
-		var z1: float = z0 + step
-		for gx: int in range(GRID_SUBDIV):
-			var x0: float = -half + float(gx) * step
-			var x1: float = x0 + step
+	var gs: int = TerrainMath.GRID_SIZE
+	var ts: float = TerrainMath.TILE_SIZE
+	var sh: float = TerrainMath.STEP_HEIGHT
+	var skirt_y: float = -sh * 1.2
 
-			var p00 := Vector3(x0, TerrainMath.get_height(x0, z0), z0)
-			var p10 := Vector3(x1, TerrainMath.get_height(x1, z0), z0)
-			var p11 := Vector3(x1, TerrainMath.get_height(x1, z1), z1)
-			var p01 := Vector3(x0, TerrainMath.get_height(x0, z1), z1)
+	var ramp_tint := Color(1.16, 1.04, 0.80)
+	var wall_top_tint := Color(0.90, 0.98, 0.82)
+	var wall_bot_tint := Color(0.56, 0.51, 0.46)
 
-			_add_terrain_tri(st, p00, p10, p11)
-			_add_terrain_tri(st, p00, p11, p01)
+	for gz: int in range(gs):
+		var z0: float = TerrainMath.tile_min_z(gz)
+		var z1: float = z0 + ts
+		for gx: int in range(gs):
+			var x0: float = TerrainMath.tile_min_x(gx)
+			var x1: float = x0 + ts
+			var tier: int = TerrainMath.get_tile_tier(gx, gz)
+			var rdir: int = TerrainMath.get_ramp_dir(gx, gz)
 
-	var mesh: ArrayMesh = st.commit()
-	var terrain_shader: Shader = load(TERRAIN_SHADER_PATH)
-	_terrain_mat = ShaderMaterial.new()
-	_terrain_mat.shader = terrain_shader
+			# Exact corner heights matching TerrainMath.get_height().
+			var h00: float = TerrainMath.get_tile_corner_height(gx, gz, 0.0, 0.0)
+			var h10: float = TerrainMath.get_tile_corner_height(gx, gz, 1.0, 0.0)
+			var h11: float = TerrainMath.get_tile_corner_height(gx, gz, 1.0, 1.0)
+			var h01: float = TerrainMath.get_tile_corner_height(gx, gz, 0.0, 1.0)
+
+			var p00 := Vector3(x0, h00, z0)
+			var p10 := Vector3(x1, h10, z0)
+			var p11 := Vector3(x1, h11, z1)
+			var p01 := Vector3(x0, h01, z1)
+
+			# Slight vertical value gradient across tiers so high mesas catch light & basins feel deep.
+			var tier_val: float = lerpf(0.88, 1.08, float(tier) / float(TerrainMath.MAX_TIER))
+			var base_tint := Color(tier_val, tier_val, tier_val, 1.0)
+			if rdir != TerrainMath.RAMP_FLAT:
+				base_tint = Color(
+					clampf(tier_val * ramp_tint.r, 0.0, 1.25),
+					clampf(tier_val * ramp_tint.g, 0.0, 1.25),
+					clampf(tier_val * ramp_tint.b, 0.0, 1.25),
+					1.0
+				)
+
+			var c00: Color = base_tint * _corner_top_ao(gx, gz, 0, 0, h00)
+			var c10: Color = base_tint * _corner_top_ao(gx, gz, 1, 0, h10)
+			var c11: Color = base_tint * _corner_top_ao(gx, gz, 1, 1, h11)
+			var c01: Color = base_tint * _corner_top_ao(gx, gz, 0, 1, h01)
+			c00.a = 1.0
+			c10.a = 1.0
+			c11.a = 1.0
+			c01.a = 1.0
+
+			# Surface 0: flat plateau top quad or inclined ramp deck quad (outward +Y CW winding).
+			_add_uv_quad(
+				st_top,
+				p00, p10, p11, p01,
+				Vector2(0.0, 0.0), Vector2(1.0, 0.0), Vector2(1.0, 1.0), Vector2(0.0, 1.0),
+				c00, c10, c11, c01
+			)
+
+			# Surface 1: vertical cliff walls & ramp side-cheeks against lower cardinal neighbors.
+			# +X edge (neighbor gx+1, gz)
+			var nx_pos: float = TerrainMath.get_tile_corner_height(gx + 1, gz, 0.0, 1.0) if gx + 1 < gs else skirt_y
+			var nx_neg: float = TerrainMath.get_tile_corner_height(gx + 1, gz, 0.0, 0.0) if gx + 1 < gs else skirt_y
+			_emit_wall_segment(
+				st_wall,
+				x1, z1, h11, nx_pos,
+				x1, z0, h10, nx_neg,
+				Vector3.RIGHT,
+				wall_top_tint, wall_bot_tint, sh
+			)
+
+			# -X edge (neighbor gx-1, gz)
+			var px_neg: float = TerrainMath.get_tile_corner_height(gx - 1, gz, 1.0, 0.0) if gx - 1 >= 0 else skirt_y
+			var px_pos: float = TerrainMath.get_tile_corner_height(gx - 1, gz, 1.0, 1.0) if gx - 1 >= 0 else skirt_y
+			_emit_wall_segment(
+				st_wall,
+				x0, z0, h00, px_neg,
+				x0, z1, h01, px_pos,
+				Vector3.LEFT,
+				wall_top_tint, wall_bot_tint, sh
+			)
+
+			# +Z edge (neighbor gx, gz+1)
+			var nz_neg: float = TerrainMath.get_tile_corner_height(gx, gz + 1, 0.0, 0.0) if gz + 1 < gs else skirt_y
+			var nz_pos: float = TerrainMath.get_tile_corner_height(gx, gz + 1, 1.0, 0.0) if gz + 1 < gs else skirt_y
+			_emit_wall_segment(
+				st_wall,
+				x0, z1, h01, nz_neg,
+				x1, z1, h11, nz_pos,
+				Vector3.BACK,
+				wall_top_tint, wall_bot_tint, sh
+			)
+
+			# -Z edge (neighbor gx, gz-1)
+			var pz_pos: float = TerrainMath.get_tile_corner_height(gx, gz - 1, 1.0, 1.0) if gz - 1 >= 0 else skirt_y
+			var pz_neg: float = TerrainMath.get_tile_corner_height(gx, gz - 1, 0.0, 1.0) if gz - 1 >= 0 else skirt_y
+			_emit_wall_segment(
+				st_wall,
+				x1, z0, h10, pz_pos,
+				x0, z0, h00, pz_neg,
+				Vector3.FORWARD,
+				wall_top_tint, wall_bot_tint, sh
+			)
+
+	st_top.index()
+	st_wall.index()
+
+	# Build 1 single indexed ArrayMesh with 2 clean surfaces (only 2 draw calls total).
+	_terrain_mesh = st_top.commit()
+	st_wall.commit(_terrain_mesh)
+
+	_grass_mat = StandardMaterial3D.new()
+	_grass_mat.albedo_texture = RetroTextures.get_grass_texture()
+	_grass_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	_grass_mat.vertex_color_use_as_albedo = true
+	_grass_mat.roughness = 0.95
+	_grass_mat.metallic = 0.0
+	_grass_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+
+	_cliff_mat = StandardMaterial3D.new()
+	_cliff_mat.albedo_texture = RetroTextures.get_cliff_texture()
+	_cliff_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+	_cliff_mat.vertex_color_use_as_albedo = true
+	_cliff_mat.roughness = 0.96
+	_cliff_mat.metallic = 0.0
+	_cliff_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+
+	_terrain_mesh.surface_set_material(0, _grass_mat)
+	_terrain_mesh.surface_set_material(1, _cliff_mat)
 
 	var terrain := MeshInstance3D.new()
 	terrain.name = "TerrainMesh"
-	terrain.mesh = mesh
-	terrain.material_override = _terrain_mat
+	terrain.mesh = _terrain_mesh
 	terrain.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(terrain)
 
 
-func _add_terrain_tri(
+func _emit_wall_segment(
 	st: SurfaceTool,
-	a: Vector3,
-	b: Vector3,
-	c: Vector3
+	x0: float, z0: float, h0: float, nh0: float,
+	x1: float, z1: float, h1: float, nh1: float,
+	normal: Vector3,
+	top_tint: Color,
+	bot_tint: Color,
+	step_h: float
+) -> void:
+	var d0: float = h0 - nh0
+	var d1: float = h1 - nh1
+	if d0 <= 0.005 and d1 <= 0.005:
+		return
+
+	# Subtle directional shading baked into cliff faces so 90-degree corners pop effortlessly.
+	var face_shade: float = 1.0 if absf(normal.z) > 0.5 else 0.88
+	var tc: Color = Color(top_tint.r * face_shade, top_tint.g * face_shade, top_tint.b * face_shade, 1.0)
+	var bc: Color = Color(bot_tint.r * face_shade, bot_tint.g * face_shade, bot_tint.b * face_shade, 1.0)
+
+	var v_t0: float = -h0 / step_h
+	var v_b0: float = -nh0 / step_h
+	var v_t1: float = -h1 / step_h
+	var v_b1: float = -nh1 / step_h
+
+	var a := Vector3(x0, h0, z0)
+	var b := Vector3(x1, h1, z1)
+	var c := Vector3(x1, nh1, z1)
+	var d := Vector3(x0, nh0, z0)
+
+	var uv_a := Vector2(0.0, v_t0)
+	var uv_b := Vector2(1.0, v_t1)
+	var uv_c := Vector2(1.0, v_b1)
+	var uv_d := Vector2(0.0, v_b0)
+
+	if d0 > 0.005 and d1 > 0.005:
+		_add_wall_tri(st, a, b, c, normal, uv_a, uv_b, uv_c, tc, tc, bc)
+		_add_wall_tri(st, a, c, d, normal, uv_a, uv_c, uv_d, tc, bc, bc)
+	elif d0 > 0.005:
+		# Right-triangle ramp side-cheek high at endpoint 0, meeting neighbor at endpoint 1.
+		_add_wall_tri(st, a, b, d, normal, uv_a, uv_b, uv_d, tc, tc, bc)
+	else:
+		# Right-triangle ramp side-cheek meeting neighbor at endpoint 0, high at endpoint 1.
+		_add_wall_tri(st, a, b, c, normal, uv_a, uv_b, uv_c, tc, tc, bc)
+
+
+func _add_wall_tri(
+	st: SurfaceTool,
+	a: Vector3, b: Vector3, c: Vector3,
+	normal: Vector3,
+	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2,
+	col_a: Color, col_b: Color, col_c: Color
+) -> void:
+	st.set_normal(normal)
+	st.set_uv(uv_a)
+	st.set_color(col_a)
+	st.add_vertex(a)
+
+	st.set_normal(normal)
+	st.set_uv(uv_b)
+	st.set_color(col_b)
+	st.add_vertex(b)
+
+	st.set_normal(normal)
+	st.set_uv(uv_c)
+	st.set_color(col_c)
+	st.add_vertex(c)
+
+
+func _add_uv_quad(
+	st: SurfaceTool,
+	a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2, uv_d: Vector2,
+	col_a: Color, col_b: Color, col_c: Color, col_d: Color
 ) -> void:
 	var normal: Vector3 = (c - a).cross(b - a).normalized()
 
 	st.set_normal(normal)
+	st.set_uv(uv_a)
+	st.set_color(col_a)
 	st.add_vertex(a)
 
 	st.set_normal(normal)
+	st.set_uv(uv_b)
+	st.set_color(col_b)
 	st.add_vertex(b)
 
 	st.set_normal(normal)
+	st.set_uv(uv_c)
+	st.set_color(col_c)
 	st.add_vertex(c)
+
+	st.set_normal(normal)
+	st.set_uv(uv_a)
+	st.set_color(col_a)
+	st.add_vertex(a)
+
+	st.set_normal(normal)
+	st.set_uv(uv_c)
+	st.set_color(col_c)
+	st.add_vertex(c)
+
+	st.set_normal(normal)
+	st.set_uv(uv_d)
+	st.set_color(col_d)
+	st.add_vertex(d)
 
 
 func _build_boundary_ring() -> void:
@@ -168,17 +397,15 @@ func _build_boundary_ring() -> void:
 		var ob1 := Vector3(ox1, oh1 - 0.4, oz1)
 		var ot1 := Vector3(ox1, oh1 + wall_height, oz1)
 
-		# Inner face (visible from inside the arena).
 		_add_flat_quad(st, it0, ib0, ib1, it1, band_color, false)
-		# Outer face.
 		_add_flat_quad(st, ot0, ob0, ob1, ot1, band_color, true)
-		# Top cap.
 		_add_flat_quad(st, ot0, it0, it1, ot1, cap_color, false)
 
 	var mat := StandardMaterial3D.new()
 	mat.vertex_color_use_as_albedo = true
 	mat.roughness = 1.0
 	mat.metallic = 0.0
+	mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 
 	var ring := MeshInstance3D.new()
@@ -189,57 +416,66 @@ func _build_boundary_ring() -> void:
 	add_child(ring)
 
 
-func _is_flat_enough(x: float, z: float, min_ny: float = FLAT_PROP_NORMAL_Y) -> bool:
-	return TerrainMath.get_normal(x, z).y > min_ny
-
-
-func _find_flat_anchor(seed_pos: Vector2) -> Vector2:
-	if _is_flat_enough(seed_pos.x, seed_pos.y, FLAT_PROP_NORMAL_Y) and _are_offsets_flat(seed_pos, 1.8, 0.80):
-		return seed_pos
-	for ring: int in range(1, 7):
-		var rad: float = float(ring) * 2.5
-		for k: int in range(12):
-			var a: float = TAU * float(k) / 12.0
-			var cand := seed_pos + Vector2(cos(a) * rad, sin(a) * rad)
-			if cand.length() >= TerrainMath.ARENA_RADIUS - 10.0:
+func _collect_flat_prop_tiles() -> Array[Vector2i]:
+	var tiles: Array[Vector2i] = []
+	for gz: int in range(TerrainMath.GRID_SIZE):
+		for gx: int in range(TerrainMath.GRID_SIZE):
+			if not TerrainMath.is_flat_prop_tile(gx, gz):
 				continue
-			if _is_flat_enough(cand.x, cand.y, FLAT_PROP_NORMAL_Y) and _are_offsets_flat(cand, 1.8, 0.80):
-				return cand
-	return seed_pos
+			var c: Vector2 = TerrainMath.tile_center(gx, gz)
+			if c.length() > TerrainMath.ARENA_RADIUS - 6.0:
+				continue
+			tiles.append(Vector2i(gx, gz))
+	return tiles
 
 
-func _are_offsets_flat(center: Vector2, offset: float, min_ny: float) -> bool:
-	return (
-		TerrainMath.get_normal(center.x + offset, center.y).y > min_ny
-		and TerrainMath.get_normal(center.x - offset, center.y).y > min_ny
-		and TerrainMath.get_normal(center.x, center.y + offset).y > min_ny
-		and TerrainMath.get_normal(center.x, center.y - offset).y > min_ny
-	)
+func _is_flat_prop_pos(x: float, z: float) -> bool:
+	var gx: int = TerrainMath.world_to_tile_x(x)
+	var gz: int = TerrainMath.world_to_tile_z(z)
+	return TerrainMath.is_flat_prop_tile(gx, gz)
+
+
+func _find_flat_prop_tile_near(seed_pos: Vector2, flat_tiles: Array[Vector2i]) -> Vector2:
+	var best_p := Vector2.ZERO
+	var best_d2: float = INF
+	for t: Vector2i in flat_tiles:
+		var c: Vector2 = TerrainMath.tile_center(t.x, t.y)
+		if c.length() < SPAWN_CLEARING_RADIUS + 4.0:
+			continue
+		var d2: float = c.distance_squared_to(seed_pos)
+		if d2 < best_d2:
+			best_d2 = d2
+			best_p = c
+	return best_p
 
 
 func _build_props() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 421337
 
+	var flat_tiles: Array[Vector2i] = _collect_flat_prop_tiles()
 	var placed_positions: Array[Vector2] = []
 	var tree_transforms: Array[Transform3D] = []
 	var tree_colors: Array[Color] = []
 
 	var attempts: int = 0
-	while tree_transforms.size() < TREE_COUNT and attempts < 8000:
+	while tree_transforms.size() < TREE_COUNT and attempts < 8000 and not flat_tiles.is_empty():
 		attempts += 1
-		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 5.0)
-		if dist < SPAWN_CLEARING_RADIUS + 4.0:
+		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+		var pos2 := Vector2(
+			c.x + rng.randf_range(-1.4, 1.4),
+			c.y + rng.randf_range(-1.4, 1.4)
+		)
+		var dist: float = pos2.length()
+		if dist < SPAWN_CLEARING_RADIUS + 4.0 or dist > TerrainMath.ARENA_RADIUS - 6.0:
 			continue
-
-		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
-		# Keep the initial spawn sightline over the cliff drop-off unobstructed.
-		if absf(pos2.x) < 12.0 and pos2.y < 14.0 and pos2.y > -46.0:
+		# Keep the initial spawn sightline over the sheer cliff drop-off unobstructed.
+		if absf(pos2.x) < 13.0 and pos2.y < 14.0 and pos2.y > -48.0:
 			continue
-		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+		if not _is_flat_prop_pos(pos2.x, pos2.y):
 			continue
-		if _is_too_close(pos2, placed_positions, 8.0):
+		if _is_too_close(pos2, placed_positions, 7.6):
 			continue
 
 		placed_positions.append(pos2)
@@ -247,7 +483,7 @@ func _build_props() -> void:
 		var s: float = rng.randf_range(0.84, 1.34)
 		var yaw: float = rng.randf_range(0.0, TAU)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.92, 1.20), s))
-		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.50, pos2.y)))
+		tree_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.15, pos2.y)))
 
 		var tint: float = rng.randf_range(0.86, 1.06)
 		tree_colors.append(Color(tint * rng.randf_range(0.92, 1.0), tint, tint * rng.randf_range(0.92, 1.02)))
@@ -256,29 +492,32 @@ func _build_props() -> void:
 	var rock_colors: Array[Color] = []
 
 	attempts = 0
-	while rock_transforms.size() < ROCK_COUNT and attempts < 6000:
+	while rock_transforms.size() < ROCK_COUNT and attempts < 6000 and not flat_tiles.is_empty():
 		attempts += 1
-		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.0)
-		if dist < SPAWN_CLEARING_RADIUS + 0.5:
+		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+		var pos2 := Vector2(
+			c.x + rng.randf_range(-1.6, 1.6),
+			c.y + rng.randf_range(-1.6, 1.6)
+		)
+		var dist: float = pos2.length()
+		if dist < SPAWN_CLEARING_RADIUS + 1.0 or dist > TerrainMath.ARENA_RADIUS - 5.5:
 			continue
-
-		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
-		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+		if not _is_flat_prop_pos(pos2.x, pos2.y):
 			continue
-		if _is_too_close(pos2, placed_positions, 4.4):
+		if _is_too_close(pos2, placed_positions, 4.6):
 			continue
 
 		placed_positions.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
-		var s: float = rng.randf_range(0.68, 1.85)
+		var s: float = rng.randf_range(0.68, 1.75)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var tilt_x: float = rng.randf_range(-0.14, 0.14)
-		var tilt_z: float = rng.randf_range(-0.14, 0.14)
+		var tilt_x: float = rng.randf_range(-0.10, 0.10)
+		var tilt_z: float = rng.randf_range(-0.10, 0.10)
 		var basis := Basis.from_euler(Vector3(tilt_x, yaw, tilt_z)).scaled(
-			Vector3(s * rng.randf_range(0.88, 1.26), s * rng.randf_range(0.62, 1.04), s * rng.randf_range(0.88, 1.26))
+			Vector3(s * rng.randf_range(0.88, 1.24), s * rng.randf_range(0.62, 1.02), s * rng.randf_range(0.88, 1.24))
 		)
-		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.30 * s, pos2.y)))
+		rock_transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.18 * s, pos2.y)))
 
 		var shade: float = rng.randf_range(0.86, 1.08)
 		rock_colors.append(Color(shade * 0.98, shade, shade * 1.02))
@@ -287,6 +526,7 @@ func _build_props() -> void:
 	prop_mat.vertex_color_use_as_albedo = true
 	prop_mat.roughness = 1.0
 	prop_mat.metallic = 0.0
+	prop_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
 	var tree_mm := MultiMesh.new()
 	tree_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -325,47 +565,51 @@ func _build_landmarks() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 909137
 
+	var flat_tiles: Array[Vector2i] = _collect_flat_prop_tiles()
 	var placed: Array[Vector2] = []
 	var transforms: Array[Transform3D] = []
 	var colors: Array[Color] = []
 
-	# Guaranteed vista ruins framed across the lower terrace & flanking plateau rims from spawn.
+	# Guaranteed vista ruins framed across the lower basin & flanking plateau rims from spawn.
 	var anchor_seeds: Array[Vector2] = [
-		Vector2(-10.0, -46.0),
-		Vector2(14.0, -50.0),
-		Vector2(-48.0, -28.0),
-		Vector2(50.0, -34.0),
+		Vector2(-10.0, -40.0),
+		Vector2(14.0, -44.0),
+		Vector2(-46.0, -28.0),
+		Vector2(48.0, -32.0),
 	]
 	for seed_p: Vector2 in anchor_seeds:
-		var p: Vector2 = _find_flat_anchor(seed_p)
-		if not _is_flat_enough(p.x, p.y, FLAT_PROP_NORMAL_Y):
+		if flat_tiles.is_empty():
+			break
+		var p: Vector2 = _find_flat_prop_tile_near(seed_p, flat_tiles)
+		if p == Vector2.ZERO or _is_too_close(p, placed, 16.0):
+			continue
+		if not _is_flat_prop_pos(p.x, p.y):
 			continue
 		placed.append(p)
 		var h: float = TerrainMath.get_height(p.x, p.y)
 		var yaw: float = atan2(-p.x, -p.y) + rng.randf_range(-0.35, 0.35)
-		var s: float = rng.randf_range(1.05, 1.32)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.95, 1.18), s))
-		transforms.append(Transform3D(basis, Vector3(p.x, h - 1.0, p.y)))
+		var s: float = rng.randf_range(0.95, 1.18)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.95, 1.16), s))
+		transforms.append(Transform3D(basis, Vector3(p.x, h - 0.65, p.y)))
 		var shade: float = rng.randf_range(0.92, 1.06)
 		colors.append(Color(shade, shade, shade))
 
 	var attempts: int = 0
-	while transforms.size() < LANDMARK_COUNT and attempts < 5000:
+	while transforms.size() < LANDMARK_COUNT and attempts < 6000 and not flat_tiles.is_empty():
 		attempts += 1
-		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = rng.randf_range(26.0, TerrainMath.ARENA_RADIUS - 11.0)
-		var pos2 := Vector2(cos(angle) * dist, sin(angle) * dist)
-		if not _is_flat_enough(pos2.x, pos2.y, FLAT_PROP_NORMAL_Y):
+		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+		var pos2: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+		var dist: float = pos2.length()
+		if dist < 24.0 or dist > TerrainMath.ARENA_RADIUS - 11.0:
 			continue
-		if _is_too_close(pos2, placed, 20.0):
+		if _is_too_close(pos2, placed, 18.0):
 			continue
 		placed.append(pos2)
 		var h: float = TerrainMath.get_height(pos2.x, pos2.y)
 		var yaw: float = rng.randf_range(0.0, TAU)
-		var s: float = rng.randf_range(0.88, 1.36)
-		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.24), s))
-		# Base embedded 1.0m into ground so stone blocks never float near cliff rims.
-		transforms.append(Transform3D(basis, Vector3(pos2.x, h - 1.0, pos2.y)))
+		var s: float = rng.randf_range(0.84, 1.24)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.20), s))
+		transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.65, pos2.y)))
 		var shade: float = rng.randf_range(0.86, 1.08)
 		colors.append(Color(shade, shade * rng.randf_range(0.98, 1.02), shade * rng.randf_range(0.96, 1.02)))
 
@@ -373,6 +617,7 @@ func _build_landmarks() -> void:
 	landmark_mat.vertex_color_use_as_albedo = true
 	landmark_mat.roughness = 1.0
 	landmark_mat.metallic = 0.0
+	landmark_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
 	var landmark_mm := MultiMesh.new()
 	landmark_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -400,11 +645,9 @@ func _build_mossy_ruin_mesh() -> ArrayMesh:
 	var brick_seam := Color.html("#252628")
 	var moss_cap := Color.html("#386935")
 
-	# Dark recessed mortar cores strictly inset inside outer stone bricks so seams pop with zero Z-fighting.
 	_add_box_prism(st, Vector3(-1.45, 0.0, 0.0), Vector3(1.16, 5.42, 1.00), brick_seam)
 	_add_box_prism(st, Vector3(1.62, 0.0, 0.0), Vector3(1.68, 2.52, 0.58), brick_seam)
 
-	# Short ruined corner tower courses (bottom starts at y=0.0, embedded 1.0m underground).
 	var tower_courses: Array[float] = [0.0, 1.38, 2.76, 4.14]
 	for ci: int in range(tower_courses.size()):
 		var cy: float = tower_courses[ci]
@@ -418,14 +661,12 @@ func _build_mossy_ruin_mesh() -> ArrayMesh:
 			_add_box_prism(st, Vector3(-1.82, cy, 0.0), Vector3(0.94, 1.24, 1.18), c_a)
 			_add_box_prism(st, Vector3(-0.44, cy, 0.0), Vector3(0.30, 1.24, 1.16), c_b)
 
-	# Broken tower crown crenellations + thick mossy cap slabs.
 	_add_box_prism(st, Vector3(-2.12, 5.46, 0.36), Vector3(0.66, 0.92, 0.72), stone_main)
 	_add_box_prism(st, Vector3(-0.88, 5.46, -0.34), Vector3(0.60, 0.66, 0.66), stone_dark)
 	_add_box_prism(st, Vector3(-2.12, 6.38, 0.36), Vector3(0.72, 0.28, 0.78), moss_cap)
 	_add_box_prism(st, Vector3(-0.88, 6.12, -0.34), Vector3(0.66, 0.26, 0.72), moss_cap)
 	_add_box_prism(st, Vector3(-1.45, 5.42, -0.02), Vector3(0.95, 0.22, 0.92), moss_cap)
 
-	# Adjacent chunky broken brick wall stepping down from the tower.
 	_add_box_prism(st, Vector3(0.70, 0.0, 0.0), Vector3(0.84, 1.16, 0.78), stone_dark)
 	_add_box_prism(st, Vector3(2.48, 0.0, 0.0), Vector3(0.80, 1.16, 0.78), stone_main)
 	_add_box_prism(st, Vector3(1.10, 1.30, 0.0), Vector3(1.06, 1.16, 0.76), stone_main)
@@ -433,12 +674,10 @@ func _build_mossy_ruin_mesh() -> ArrayMesh:
 	_add_box_prism(st, Vector3(0.75, 2.60, 0.0), Vector3(0.84, 0.96, 0.74), stone_main)
 	_add_box_prism(st, Vector3(2.12, 2.60, 0.0), Vector3(0.46, 0.62, 0.72), stone_dark)
 
-	# Mossy cap slabs draped across the broken stepped wall.
 	_add_box_prism(st, Vector3(0.75, 3.56, 0.0), Vector3(0.92, 0.28, 0.80), moss_cap)
 	_add_box_prism(st, Vector3(2.12, 3.22, 0.0), Vector3(0.54, 0.24, 0.78), moss_cap)
 	_add_box_prism(st, Vector3(2.90, 2.46, 0.0), Vector3(0.54, 0.24, 0.74), moss_cap)
 
-	# Fallen stone rubble chunk resting firmly near the base.
 	_add_box_prism(st, Vector3(3.85, 0.0, 0.62), Vector3(0.64, 1.18, 0.56), stone_dark)
 	_add_box_prism(st, Vector3(3.85, 1.18, 0.62), Vector3(0.58, 0.22, 0.52), moss_cap)
 
@@ -458,7 +697,6 @@ func _add_box_prism(st: SurfaceTool, base_center: Vector3, half_ext_h: Vector3, 
 	var t11: Vector3 = base_center + Vector3(hx, h, hz)
 	var t01: Vector3 = base_center + Vector3(-hx, h, hz)
 
-	# Outward CW winding matching Godot's _add_flat_tri normal = (c - a).cross(b - a).
 	_add_flat_quad(st, t01, t11, b11, b01, color, false) # +Z
 	_add_flat_quad(st, t10, t00, b00, b10, color, false) # -Z
 	_add_flat_quad(st, t11, t10, b10, b11, color.darkened(0.08), false) # +X
@@ -470,22 +708,25 @@ func _build_grass_tufts() -> void:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 808135
 
+	var flat_tiles: Array[Vector2i] = _collect_flat_prop_tiles()
 	var transforms: Array[Transform3D] = []
 	var colors: Array[Color] = []
 	var attempts: int = 0
-	while transforms.size() < GRASS_TUFT_COUNT and attempts < 6000:
+	while transforms.size() < GRASS_TUFT_COUNT and attempts < 6000 and not flat_tiles.is_empty():
 		attempts += 1
-		var angle: float = rng.randf_range(0.0, TAU)
-		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.0)
-		var px: float = cos(angle) * dist
-		var pz: float = sin(angle) * dist
-		if not _is_flat_enough(px, pz, FLAT_PROP_NORMAL_Y):
+		var tile: Vector2i = flat_tiles[rng.randi_range(0, flat_tiles.size() - 1)]
+		var c: Vector2 = TerrainMath.tile_center(tile.x, tile.y)
+		var px: float = c.x + rng.randf_range(-2.1, 2.1)
+		var pz: float = c.y + rng.randf_range(-2.1, 2.1)
+		if px * px + pz * pz > (TerrainMath.ARENA_RADIUS - 4.5) * (TerrainMath.ARENA_RADIUS - 4.5):
+			continue
+		if not _is_flat_prop_pos(px, pz):
 			continue
 		var h: float = TerrainMath.get_height(px, pz)
 		var s: float = rng.randf_range(0.72, 1.38)
 		var yaw: float = rng.randf_range(0.0, TAU)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.82, 1.28), s))
-		transforms.append(Transform3D(basis, Vector3(px, h - 0.06, pz)))
+		transforms.append(Transform3D(basis, Vector3(px, h - 0.04, pz)))
 
 		var base_col := Color.html("#214223").lerp(Color.html("#345E2F"), rng.randf())
 		var shade: float = rng.randf_range(0.86, 1.10)
@@ -509,6 +750,7 @@ func _build_grass_tufts() -> void:
 	grass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	grass_mat.roughness = 1.0
 	grass_mat.metallic = 0.0
+	grass_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
 	var grass_node := MultiMeshInstance3D.new()
 	grass_node.name = "GrassTufts"
@@ -522,7 +764,6 @@ func _build_grass_tuft_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# Three small splayed triangular grass blades per tuft (9 verts total).
 	var col_base := Color(0.68, 0.68, 0.68)
 	var col_tip := Color(1.0, 1.0, 1.0)
 	for b: int in range(3):
@@ -566,9 +807,7 @@ func _build_pine_tree_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# Trunk (6-sided cylinder) with deeper forest bark.
 	_add_cylinder_prism(st, 0.0, 1.65, 0.34, 0.28, 6, Color.html("#3B2618"))
-	# Three tiered deep forest-green pine cones.
 	_add_cone(st, 1.30, 3.70, 1.85, 6, Color.html("#143318"))
 	_add_cone(st, 2.60, 5.00, 1.48, 6, Color.html("#1A401D"))
 	_add_cone(st, 3.90, 6.25, 1.05, 6, Color.html("#234E23"))
