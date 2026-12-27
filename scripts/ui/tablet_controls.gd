@@ -11,20 +11,39 @@ signal upgrade_selected(upgrade_id: String)
 signal shrine_buff_selected(buff_id: String)
 signal mute_toggled(muted: bool)
 
+signal controls_scale_changed(scale: float)
+
+const SETTINGS_PATH: String = "user://settings.cfg"
+const SETTINGS_SECTION: String = "controls"
+const SETTINGS_KEY_SCALE: String = "controls_scale"
+const CONTROLS_SCALE_MIN: float = 0.75
+const CONTROLS_SCALE_MAX: float = 1.75
+const CONTROLS_SCALE_STEP: float = 0.05
+const CONTROLS_SCALE_DEFAULT: float = 1.0
+
+const TABLET_BASE_SCALE: float = 1.0
+const PHONE_BASE_SCALE: float = 1.32
+const PHONE_ASPECT_THRESHOLD: float = 1.85
+const PHONE_MAX_PHYSICAL_WIDTH_INCHES: float = 7.5
+const MIN_TRUSTED_DPI: int = 140
+
 const STICK_ZONE_RATIO: float = 0.45
 const LOOK_ZONE_START_RATIO: float = 0.45
-const STICK_RADIUS: float = 68.0
-const STICK_NUB_RADIUS: float = 28.0
+const BASE_STICK_RADIUS: float = 68.0
+const BASE_STICK_NUB_RADIUS: float = 28.0
+const BASE_STICK_MARGIN_LEFT: float = 42.0
+const BASE_STICK_MARGIN_BOTTOM: float = 36.0
 const STICK_DEADZONE: float = 0.12
+const SPD_GAP_ABOVE_STICK: float = 12.0
 
-const JUMP_RADIUS: float = 52.0
-const JUMP_HIT_PADDING: float = 12.0
-const JUMP_MARGIN_RIGHT: float = 32.0
-const JUMP_MARGIN_BOTTOM: float = 30.0
+const BASE_JUMP_RADIUS: float = 52.0
+const BASE_JUMP_HIT_PADDING: float = 12.0
+const BASE_JUMP_MARGIN_RIGHT: float = 32.0
+const BASE_JUMP_MARGIN_BOTTOM: float = 30.0
 
-const SLIDE_RADIUS: float = 43.0
-const SLIDE_HIT_PADDING: float = 10.0
-const SLIDE_OFFSET_FROM_JUMP := Vector2(-114.0, -48.0)
+const BASE_SLIDE_RADIUS: float = 43.0
+const BASE_SLIDE_HIT_PADDING: float = 10.0
+const BASE_SLIDE_OFFSET_FROM_JUMP := Vector2(-120.0, -56.0)
 
 const LOOK_YAW_SENS: float = 0.0062
 const LOOK_PITCH_SENS: float = 0.0046
@@ -41,6 +60,12 @@ const FOOT_HP_WORLD_OFFSET := Vector3(0.0, -0.1, 0.0)
 
 var _tracked_player: Node3D
 var _tracked_camera: Camera3D
+
+var _controls_scale: float = CONTROLS_SCALE_DEFAULT
+var _device_base_scale: float = TABLET_BASE_SCALE
+var _settings_open: bool = false
+var _syncing_settings_ui: bool = false
+var _last_spd_tenths: int = -1
 
 var _stick_finger_id: int = -1
 var _stick_origin: Vector2 = Vector2.ZERO
@@ -86,6 +111,9 @@ var _xp_value_label: Label
 var _stats_panel: PanelContainer
 var _stats_label: Label
 
+var _spd_panel: PanelContainer
+var _spd_label: Label
+
 var _top_center_box: VBoxContainer
 var _hp_bar_container: PanelContainer
 var _hp_bar_inner: Control
@@ -106,6 +134,16 @@ var _toast_label: Label
 var _top_right_row: HBoxContainer
 var _mute_button: Button
 var _burst_button: Button
+var _settings_button: Button
+
+var _settings_root: Control
+var _settings_panel: PanelContainer
+var _controls_scale_slider: HSlider
+var _controls_scale_value_label: Label
+var _controls_minus_button: Button
+var _controls_plus_button: Button
+var _controls_reset_button: Button
+var _resume_button: Button
 
 var _level_up_root: Control
 var _level_up_margin: MarginContainer
@@ -126,8 +164,37 @@ class _ControlsOverlay extends Control:
 			host._draw_overlay(self)
 
 
+class _GearIcon extends Control:
+	func _draw() -> void:
+		var c: Vector2 = size * 0.5
+		var outer_r: float = minf(size.x, size.y) * 0.34
+		var inner_r: float = outer_r * 0.72
+		var hole_r: float = outer_r * 0.32
+		var col := Color(0.94, 0.98, 1.0, 0.96)
+		var hole_col := Color(0.08, 0.11, 0.16, 0.96)
+		var teeth: int = 8
+		for i: int in range(teeth):
+			var angle: float = TAU * float(i) / float(teeth)
+			var dir := Vector2(cos(angle), sin(angle))
+			var perp := Vector2(-dir.y, dir.x)
+			var w: float = outer_r * 0.24
+			var base: float = inner_r * 0.72
+			var tip: float = outer_r * 1.12
+			var pts := PackedVector2Array([
+				c + dir * base - perp * w,
+				c + dir * tip - perp * (w * 0.78),
+				c + dir * tip + perp * (w * 0.78),
+				c + dir * base + perp * w,
+			])
+			draw_colored_polygon(pts, col)
+		draw_circle(c, inner_r, col)
+		draw_circle(c, hole_r, hole_col)
+
+
 func _ready() -> void:
 	layer = 10
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	load_settings()
 
 	_overlay = _ControlsOverlay.new()
 	_overlay.name = "TouchOverlay"
@@ -138,23 +205,33 @@ func _ready() -> void:
 
 	_build_xp_bar()
 	_build_stats_badge()
+	_build_spd_readout()
 	_build_top_center_hud()
 	_build_shrine_and_toast_hud()
 	_build_top_right_buttons()
+	_build_settings_overlay()
 	_build_level_up_overlay()
 	_build_game_over_overlay()
 
 	_layout_hud()
 	_update_stats_text()
+	_update_spd_text(true)
 	_update_health_visual()
 	_update_kills_text()
 	_update_timer_text()
 	_update_gold_text()
 	_update_xp_visual()
+	_sync_settings_ui()
 
 	var vp: Viewport = get_viewport()
 	if vp != null:
 		vp.size_changed.connect(_on_viewport_size_changed)
+
+
+func _exit_tree() -> void:
+	if _settings_open and get_tree() != null:
+		get_tree().paused = false
+	_settings_open = false
 
 
 func _on_viewport_size_changed() -> void:
@@ -166,8 +243,171 @@ func _on_viewport_size_changed() -> void:
 func set_player_ref(player_node: Node3D, cam: Camera3D) -> void:
 	_tracked_player = player_node
 	_tracked_camera = cam
+	_update_spd_text(true)
 	if _overlay != null:
 		_overlay.queue_redraw()
+
+
+func load_settings() -> float:
+	var cfg := ConfigFile.new()
+	var err: Error = cfg.load(SETTINGS_PATH)
+	if err == OK:
+		var raw_val: Variant = cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_SCALE, CONTROLS_SCALE_DEFAULT)
+		_controls_scale = _quantize_controls_scale(float(raw_val))
+	else:
+		_controls_scale = CONTROLS_SCALE_DEFAULT
+	_sync_settings_ui()
+	return _controls_scale
+
+
+func save_settings() -> Error:
+	var cfg := ConfigFile.new()
+	# Preserve any future keys in the same settings file.
+	cfg.load(SETTINGS_PATH)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_SCALE, _controls_scale)
+	return cfg.save(SETTINGS_PATH)
+
+
+func get_controls_scale() -> float:
+	return _controls_scale
+
+
+func set_controls_scale(value: float, persist: bool = true) -> void:
+	var clamped: float = _quantize_controls_scale(value)
+	var changed: bool = absf(clamped - _controls_scale) > 0.0001
+	_controls_scale = clamped
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+	_layout_hud()
+	if _overlay != null:
+		_overlay.queue_redraw()
+	if changed:
+		controls_scale_changed.emit(_controls_scale)
+
+
+func get_device_base_scale() -> float:
+	_device_base_scale = _compute_device_base_scale(_get_viewport_size())
+	return _device_base_scale
+
+
+func get_effective_scale() -> float:
+	return get_device_base_scale() * _controls_scale
+
+
+func get_stick_radius() -> float:
+	return BASE_STICK_RADIUS * get_effective_scale()
+
+
+func get_stick_nub_radius() -> float:
+	return BASE_STICK_NUB_RADIUS * get_effective_scale()
+
+
+func get_stick_home_center(vp_size: Vector2) -> Vector2:
+	var insets: Vector4 = _get_safe_insets()
+	var r: float = get_stick_radius()
+	return Vector2(
+		insets.x + BASE_STICK_MARGIN_LEFT + r,
+		vp_size.y - insets.w - BASE_STICK_MARGIN_BOTTOM - r
+	)
+
+
+func get_stick_visual_rect(vp_size: Vector2) -> Rect2:
+	var c: Vector2 = get_stick_home_center(vp_size)
+	var r: float = get_stick_radius()
+	return Rect2(c.x - r, c.y - r, r * 2.0, r * 2.0)
+
+
+func get_jump_radius() -> float:
+	return BASE_JUMP_RADIUS * get_effective_scale()
+
+
+func get_jump_hit_radius() -> float:
+	return (BASE_JUMP_RADIUS + BASE_JUMP_HIT_PADDING) * get_effective_scale()
+
+
+func get_jump_center(vp_size: Vector2) -> Vector2:
+	return _get_jump_center(vp_size)
+
+
+func get_jump_visual_rect(vp_size: Vector2) -> Rect2:
+	var c: Vector2 = _get_jump_center(vp_size)
+	var r: float = get_jump_radius()
+	return Rect2(c.x - r, c.y - r, r * 2.0, r * 2.0)
+
+
+func get_slide_radius() -> float:
+	return BASE_SLIDE_RADIUS * get_effective_scale()
+
+
+func get_slide_hit_radius() -> float:
+	return (BASE_SLIDE_RADIUS + BASE_SLIDE_HIT_PADDING) * get_effective_scale()
+
+
+func get_slide_center(vp_size: Vector2) -> Vector2:
+	return _get_slide_center(vp_size)
+
+
+func get_slide_visual_rect(vp_size: Vector2) -> Rect2:
+	var c: Vector2 = _get_slide_center(vp_size)
+	var r: float = get_slide_radius()
+	return Rect2(c.x - r, c.y - r, r * 2.0, r * 2.0)
+
+
+func get_spd_rect() -> Rect2:
+	if _spd_panel == null:
+		return Rect2()
+	return Rect2(_spd_panel.position, _spd_panel.size)
+
+
+func is_settings_open() -> bool:
+	return _settings_open
+
+
+func open_settings() -> void:
+	if _settings_open or _game_over_active or _level_up_active:
+		return
+	_settings_open = true
+	reset_touch_state()
+	if get_tree() != null:
+		get_tree().paused = true
+	if _burst_button != null:
+		_burst_button.disabled = true
+	_sync_settings_ui()
+	_layout_hud()
+	if _settings_root != null:
+		_settings_root.visible = true
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func close_settings() -> void:
+	if not _settings_open:
+		return
+	_settings_open = false
+	if _settings_root != null:
+		_settings_root.visible = false
+	if get_tree() != null:
+		get_tree().paused = false
+	if _burst_button != null and not _game_over_active and not _level_up_active:
+		_burst_button.disabled = false
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func _quantize_controls_scale(value: float) -> float:
+	var clamped: float = clampf(value, CONTROLS_SCALE_MIN, CONTROLS_SCALE_MAX)
+	return snappedf(clamped, CONTROLS_SCALE_STEP)
+
+
+func _compute_device_base_scale(vp_size: Vector2) -> float:
+	var dpi: int = DisplayServer.screen_get_dpi()
+	var win_size: Vector2i = DisplayServer.window_get_size()
+	if dpi >= MIN_TRUSTED_DPI and win_size.x > 0 and win_size.y > 0:
+		var physical_width_in: float = float(maxi(win_size.x, win_size.y)) / float(dpi)
+		return PHONE_BASE_SCALE if physical_width_in <= PHONE_MAX_PHYSICAL_WIDTH_INCHES else TABLET_BASE_SCALE
+	var aspect: float = vp_size.x / maxf(vp_size.y, 1.0)
+	return PHONE_BASE_SCALE if aspect >= PHONE_ASPECT_THRESHOLD else TABLET_BASE_SCALE
 
 
 func set_hud_stats(enemy_count: int, kills: int) -> void:
@@ -272,6 +512,8 @@ func show_shrine_buff_modal(choices: Array[Dictionary]) -> void:
 
 
 func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: String, sub_text: String, header_color: Color) -> void:
+	if _settings_open:
+		close_settings()
 	_level_up_active = true
 	_modal_is_shrine = is_shrine
 	reset_touch_state()
@@ -279,6 +521,8 @@ func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: S
 		_shrine_bar_panel.visible = false
 	if _burst_button != null:
 		_burst_button.disabled = true
+	if _settings_button != null:
+		_settings_button.disabled = true
 	if _level_up_header != null:
 		_level_up_header.text = title_text
 		_level_up_header.add_theme_color_override("font_color", header_color)
@@ -302,8 +546,10 @@ func hide_level_up() -> void:
 	_modal_is_shrine = false
 	if _level_up_root != null:
 		_level_up_root.visible = false
-	if _burst_button != null and not _game_over_active:
+	if _burst_button != null and not _game_over_active and not _settings_open:
 		_burst_button.disabled = false
+	if _settings_button != null and not _game_over_active:
+		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -313,6 +559,8 @@ func hide_shrine_buff_modal() -> void:
 
 
 func show_game_over(final_kills: int) -> void:
+	if _settings_open:
+		close_settings()
 	_game_over_active = true
 	_kills = final_kills
 	hide_level_up()
@@ -332,6 +580,8 @@ func show_game_over(final_kills: int) -> void:
 		_game_over_root.visible = true
 	if _burst_button != null:
 		_burst_button.disabled = true
+	if _settings_button != null:
+		_settings_button.disabled = true
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -344,8 +594,10 @@ func hide_game_over() -> void:
 		_shrine_bar_panel.visible = false
 	if _game_over_root != null:
 		_game_over_root.visible = false
-	if _burst_button != null and not _level_up_active:
+	if _burst_button != null and not _level_up_active and not _settings_open:
 		_burst_button.disabled = false
+	if _settings_button != null and not _level_up_active:
+		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -443,6 +695,33 @@ func _build_stats_badge() -> void:
 	_stats_panel.add_child(_stats_label)
 
 	add_child(_stats_panel)
+
+
+func _build_spd_readout() -> void:
+	_spd_panel = PanelContainer.new()
+	_spd_panel.name = "SpdReadout"
+	_spd_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color(0.05, 0.08, 0.12, 0.62)
+	style.set_corner_radius_all(8)
+	style.content_margin_left = 10.0
+	style.content_margin_right = 10.0
+	style.content_margin_top = 4.0
+	style.content_margin_bottom = 4.0
+	style.border_color = Color(0.42, 0.88, 1.0, 0.28)
+	style.set_border_width_all(1)
+	_spd_panel.add_theme_stylebox_override("panel", style)
+
+	_spd_label = Label.new()
+	_spd_label.name = "SpdLabel"
+	_spd_label.text = "SPD  0.0"
+	_spd_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spd_label.add_theme_font_size_override("font_size", 14)
+	_spd_label.add_theme_color_override("font_color", Color(0.76, 0.96, 1.0, 0.95))
+	_spd_panel.add_child(_spd_label)
+
+	add_child(_spd_panel)
 
 
 func _build_top_center_hud() -> void:
@@ -691,7 +970,267 @@ func _build_top_right_buttons() -> void:
 	)
 	_top_right_row.add_child(_burst_button)
 
+	_settings_button = Button.new()
+	_settings_button.name = "PauseSettingsButton"
+	_settings_button.text = ""
+	_settings_button.tooltip_text = "Settings"
+	_settings_button.focus_mode = Control.FOCUS_NONE
+	_settings_button.custom_minimum_size = Vector2(52.0, 48.0)
+
+	var gear_normal := StyleBoxFlat.new()
+	gear_normal.bg_color = Color(0.08, 0.11, 0.16, 0.78)
+	gear_normal.set_corner_radius_all(12)
+	gear_normal.border_color = Color(0.76, 0.86, 1.0, 0.62)
+	gear_normal.set_border_width_all(2)
+
+	var gear_pressed := StyleBoxFlat.new()
+	gear_pressed.bg_color = Color(0.24, 0.36, 0.50, 0.92)
+	gear_pressed.set_corner_radius_all(12)
+	gear_pressed.border_color = Color(1.0, 1.0, 1.0, 0.92)
+	gear_pressed.set_border_width_all(2)
+
+	_settings_button.add_theme_stylebox_override("normal", gear_normal)
+	_settings_button.add_theme_stylebox_override("hover", gear_normal)
+	_settings_button.add_theme_stylebox_override("pressed", gear_pressed)
+
+	var gear_icon := _GearIcon.new()
+	gear_icon.name = "GearIcon"
+	gear_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gear_icon.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_button.add_child(gear_icon)
+
+	_settings_button.pressed.connect(func() -> void:
+		if _settings_open:
+			close_settings()
+		else:
+			open_settings()
+	)
+	_top_right_row.add_child(_settings_button)
+
 	add_child(_top_right_row)
+
+
+func _make_slider_grabber_texture(diameter: int, fill_color: Color, ring_color: Color) -> ImageTexture:
+	var img: Image = Image.create(diameter, diameter, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var c: float = float(diameter - 1) * 0.5
+	var outer_r: float = c - 1.0
+	var inner_r: float = outer_r - 2.4
+	for y: int in range(diameter):
+		for x: int in range(diameter):
+			var d: float = Vector2(float(x) - c, float(y) - c).length()
+			if d <= inner_r:
+				img.set_pixel(x, y, fill_color)
+			elif d <= outer_r:
+				img.set_pixel(x, y, ring_color)
+			elif d <= outer_r + 1.0:
+				var aa: float = clampf(outer_r + 1.0 - d, 0.0, 1.0)
+				img.set_pixel(x, y, Color(ring_color.r, ring_color.g, ring_color.b, ring_color.a * aa))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_settings_button_style(bg: Color, border: Color) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = border
+	sb.set_border_width_all(2)
+	sb.set_corner_radius_all(10)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 6.0
+	sb.content_margin_bottom = 6.0
+	return sb
+
+
+func _build_settings_overlay() -> void:
+	_settings_root = Control.new()
+	_settings_root.name = "SettingsOverlay"
+	_settings_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_settings_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_root.visible = false
+
+	# Keep scrim light so joystick, JUMP, and SLIDE remain clearly visible behind/below for live preview.
+	var scrim := ColorRect.new()
+	scrim.name = "SettingsScrim"
+	scrim.color = Color(0.02, 0.04, 0.07, 0.28)
+	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_settings_root.add_child(scrim)
+
+	_settings_panel = PanelContainer.new()
+	_settings_panel.name = "SettingsPanel"
+	_settings_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color(0.06, 0.09, 0.14, 0.94)
+	card_style.set_corner_radius_all(14)
+	card_style.border_color = Color(0.36, 0.86, 1.0, 0.82)
+	card_style.set_border_width_all(2)
+	card_style.content_margin_left = 20.0
+	card_style.content_margin_right = 20.0
+	card_style.content_margin_top = 16.0
+	card_style.content_margin_bottom = 16.0
+	_settings_panel.add_theme_stylebox_override("panel", card_style)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+
+	var title := Label.new()
+	title.name = "SettingsTitle"
+	title.text = "PAUSED"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.34, 1.0))
+	vbox.add_child(title)
+
+	var header_row := HBoxContainer.new()
+	header_row.add_theme_constant_override("separation", 8)
+
+	var size_lbl := Label.new()
+	size_lbl.text = "Controls Size"
+	size_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	size_lbl.add_theme_font_size_override("font_size", 17)
+	size_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0, 0.96))
+	header_row.add_child(size_lbl)
+
+	_controls_scale_value_label = Label.new()
+	_controls_scale_value_label.name = "ControlsScaleValueLabel"
+	_controls_scale_value_label.text = "100%"
+	_controls_scale_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_controls_scale_value_label.custom_minimum_size = Vector2(58.0, 0.0)
+	_controls_scale_value_label.add_theme_font_size_override("font_size", 18)
+	_controls_scale_value_label.add_theme_color_override("font_color", Color(0.38, 0.92, 1.0, 1.0))
+	header_row.add_child(_controls_scale_value_label)
+	vbox.add_child(header_row)
+
+	var slider_row := HBoxContainer.new()
+	slider_row.add_theme_constant_override("separation", 10)
+	slider_row.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	var step_normal: StyleBoxFlat = _make_settings_button_style(Color(0.11, 0.16, 0.24, 0.95), Color(0.42, 0.78, 0.96, 0.70))
+	var step_pressed: StyleBoxFlat = _make_settings_button_style(Color(0.20, 0.42, 0.58, 0.98), Color(1.0, 1.0, 1.0, 0.92))
+
+	_controls_minus_button = Button.new()
+	_controls_minus_button.name = "ControlsMinusButton"
+	_controls_minus_button.text = "-"
+	_controls_minus_button.focus_mode = Control.FOCUS_NONE
+	_controls_minus_button.custom_minimum_size = Vector2(48.0, 48.0)
+	_controls_minus_button.add_theme_font_size_override("font_size", 24)
+	_controls_minus_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
+	_controls_minus_button.add_theme_stylebox_override("normal", step_normal)
+	_controls_minus_button.add_theme_stylebox_override("hover", step_normal)
+	_controls_minus_button.add_theme_stylebox_override("pressed", step_pressed)
+	_controls_minus_button.pressed.connect(func() -> void:
+		set_controls_scale(_controls_scale - CONTROLS_SCALE_STEP, true)
+	)
+	slider_row.add_child(_controls_minus_button)
+
+	_controls_scale_slider = HSlider.new()
+	_controls_scale_slider.name = "ControlsScaleSlider"
+	_controls_scale_slider.min_value = CONTROLS_SCALE_MIN * 100.0
+	_controls_scale_slider.max_value = CONTROLS_SCALE_MAX * 100.0
+	_controls_scale_slider.step = CONTROLS_SCALE_STEP * 100.0
+	_controls_scale_slider.value = _controls_scale * 100.0
+	_controls_scale_slider.focus_mode = Control.FOCUS_NONE
+	_controls_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_controls_scale_slider.custom_minimum_size = Vector2(180.0, 48.0)
+
+	var track_bg := StyleBoxFlat.new()
+	track_bg.bg_color = Color(0.14, 0.20, 0.30, 0.96)
+	track_bg.set_corner_radius_all(5)
+	track_bg.content_margin_top = 6.0
+	track_bg.content_margin_bottom = 6.0
+	var track_fill := StyleBoxFlat.new()
+	track_fill.bg_color = Color(0.24, 0.84, 1.0, 0.96)
+	track_fill.set_corner_radius_all(5)
+	track_fill.content_margin_top = 6.0
+	track_fill.content_margin_bottom = 6.0
+	var grabber_tex: ImageTexture = _make_slider_grabber_texture(28, Color(0.96, 0.99, 1.0, 1.0), Color(0.18, 0.78, 0.98, 1.0))
+	var grabber_hi_tex: ImageTexture = _make_slider_grabber_texture(30, Color(1.0, 0.94, 0.56, 1.0), Color(1.0, 1.0, 1.0, 1.0))
+	_controls_scale_slider.add_theme_stylebox_override("slider", track_bg)
+	_controls_scale_slider.add_theme_stylebox_override("grabber_area", track_fill)
+	_controls_scale_slider.add_theme_stylebox_override("grabber_area_highlight", track_fill)
+	_controls_scale_slider.add_theme_icon_override("grabber", grabber_tex)
+	_controls_scale_slider.add_theme_icon_override("grabber_highlight", grabber_hi_tex)
+
+	_controls_scale_slider.value_changed.connect(func(pct: float) -> void:
+		if _syncing_settings_ui:
+			return
+		set_controls_scale(pct / 100.0, true)
+	)
+	slider_row.add_child(_controls_scale_slider)
+
+	_controls_plus_button = Button.new()
+	_controls_plus_button.name = "ControlsPlusButton"
+	_controls_plus_button.text = "+"
+	_controls_plus_button.focus_mode = Control.FOCUS_NONE
+	_controls_plus_button.custom_minimum_size = Vector2(48.0, 48.0)
+	_controls_plus_button.add_theme_font_size_override("font_size", 24)
+	_controls_plus_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
+	_controls_plus_button.add_theme_stylebox_override("normal", step_normal)
+	_controls_plus_button.add_theme_stylebox_override("hover", step_normal)
+	_controls_plus_button.add_theme_stylebox_override("pressed", step_pressed)
+	_controls_plus_button.pressed.connect(func() -> void:
+		set_controls_scale(_controls_scale + CONTROLS_SCALE_STEP, true)
+	)
+	slider_row.add_child(_controls_plus_button)
+	vbox.add_child(slider_row)
+
+	var actions_row := HBoxContainer.new()
+	actions_row.add_theme_constant_override("separation", 12)
+	actions_row.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	var reset_normal: StyleBoxFlat = _make_settings_button_style(Color(0.14, 0.17, 0.23, 0.95), Color(0.68, 0.76, 0.88, 0.62))
+	var reset_pressed: StyleBoxFlat = _make_settings_button_style(Color(0.24, 0.30, 0.40, 0.98), Color(1.0, 1.0, 1.0, 0.92))
+	_controls_reset_button = Button.new()
+	_controls_reset_button.name = "ControlsResetButton"
+	_controls_reset_button.text = "Reset"
+	_controls_reset_button.focus_mode = Control.FOCUS_NONE
+	_controls_reset_button.custom_minimum_size = Vector2(110.0, 48.0)
+	_controls_reset_button.add_theme_font_size_override("font_size", 17)
+	_controls_reset_button.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0, 0.96))
+	_controls_reset_button.add_theme_stylebox_override("normal", reset_normal)
+	_controls_reset_button.add_theme_stylebox_override("hover", reset_normal)
+	_controls_reset_button.add_theme_stylebox_override("pressed", reset_pressed)
+	_controls_reset_button.pressed.connect(func() -> void:
+		set_controls_scale(CONTROLS_SCALE_DEFAULT, true)
+	)
+	actions_row.add_child(_controls_reset_button)
+
+	var resume_normal: StyleBoxFlat = _make_settings_button_style(Color(0.18, 0.68, 0.42, 0.96), Color(0.64, 1.0, 0.78, 0.92))
+	var resume_pressed: StyleBoxFlat = _make_settings_button_style(Color(0.28, 0.84, 0.54, 1.0), Color(1.0, 1.0, 1.0, 0.96))
+	_resume_button = Button.new()
+	_resume_button.name = "ResumeButton"
+	_resume_button.text = "Resume"
+	_resume_button.focus_mode = Control.FOCUS_NONE
+	_resume_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_resume_button.custom_minimum_size = Vector2(150.0, 48.0)
+	_resume_button.add_theme_font_size_override("font_size", 19)
+	_resume_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
+	_resume_button.add_theme_stylebox_override("normal", resume_normal)
+	_resume_button.add_theme_stylebox_override("hover", resume_normal)
+	_resume_button.add_theme_stylebox_override("pressed", resume_pressed)
+	_resume_button.pressed.connect(close_settings)
+	actions_row.add_child(_resume_button)
+
+	vbox.add_child(actions_row)
+	_settings_panel.add_child(vbox)
+	_settings_root.add_child(_settings_panel)
+	add_child(_settings_root)
+
+
+func _sync_settings_ui() -> void:
+	_syncing_settings_ui = true
+	var pct: int = int(round(_controls_scale * 100.0))
+	if _controls_scale_value_label != null:
+		_controls_scale_value_label.text = "%d%%" % pct
+	if _controls_scale_slider != null:
+		_controls_scale_slider.value = float(pct)
+	if _controls_minus_button != null:
+		_controls_minus_button.disabled = (_controls_scale <= CONTROLS_SCALE_MIN + 0.001)
+	if _controls_plus_button != null:
+		_controls_plus_button.disabled = (_controls_scale >= CONTROLS_SCALE_MAX - 0.001)
+	_syncing_settings_ui = false
 
 
 func _build_level_up_overlay() -> void:
@@ -963,6 +1502,7 @@ func _layout_hud() -> void:
 	var insets: Vector4 = _get_safe_insets()
 	var avail_w: float = maxf(vp_size.x - insets.x - insets.z, 320.0)
 	var top_bar_bottom: float = insets.y + XP_BAR_HEIGHT
+	_device_base_scale = _compute_device_base_scale(vp_size)
 
 	if _xp_bar_root != null:
 		_xp_bar_root.position = Vector2(insets.x, insets.y)
@@ -974,6 +1514,15 @@ func _layout_hud() -> void:
 
 	if _stats_panel != null:
 		_stats_panel.position = Vector2(insets.x + 18.0, top_bar_bottom + 12.0)
+
+	if _spd_panel != null:
+		var spd_size: Vector2 = _spd_panel.get_combined_minimum_size()
+		var stick_rect: Rect2 = get_stick_visual_rect(vp_size)
+		_spd_panel.position = Vector2(
+			stick_rect.position.x,
+			maxf(top_bar_bottom + 12.0, stick_rect.position.y - SPD_GAP_ABOVE_STICK - spd_size.y)
+		)
+		_spd_panel.size = spd_size
 
 	if _top_center_box != null:
 		var box_w: float = clampf(avail_w * 0.24, 196.0, 260.0)
@@ -993,6 +1542,16 @@ func _layout_hud() -> void:
 		)
 		_top_right_row.size = row_size
 
+	if _settings_panel != null:
+		var panel_w: float = clampf(avail_w * 0.40, 360.0, 440.0)
+		_settings_panel.custom_minimum_size = Vector2(panel_w, 0.0)
+		var panel_size: Vector2 = _settings_panel.get_combined_minimum_size()
+		panel_size.x = maxf(panel_size.x, panel_w)
+		var panel_x: float = insets.x + (avail_w - panel_size.x) * 0.5
+		var panel_y: float = maxf(top_bar_bottom + 82.0, insets.y + 106.0)
+		_settings_panel.position = Vector2(panel_x, panel_y)
+		_settings_panel.size = panel_size
+
 	if _level_up_margin != null:
 		_level_up_margin.add_theme_constant_override("margin_left", int(ceil(insets.x)) + 16)
 		_level_up_margin.add_theme_constant_override("margin_right", int(ceil(insets.z)) + 16)
@@ -1007,6 +1566,18 @@ func _notification(what: int) -> void:
 
 func _input(event: InputEvent) -> void:
 	if _game_over_active or _level_up_active:
+		return
+
+	if event is InputEventKey:
+		var esc_ev: InputEventKey = event
+		if not esc_ev.echo and esc_ev.pressed and (esc_ev.keycode == KEY_ESCAPE or esc_ev.physical_keycode == KEY_ESCAPE):
+			if _settings_open:
+				close_settings()
+			else:
+				open_settings()
+			return
+
+	if _settings_open:
 		return
 
 	if event is InputEventScreenTouch:
@@ -1054,14 +1625,14 @@ func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
 	var slide_center: Vector2 = _get_slide_center(vp_size)
 
 	# Check action buttons first so bottom-right taps register instantaneously.
-	if _jump_finger_id == -1 and pos.distance_to(jump_center) <= (JUMP_RADIUS + JUMP_HIT_PADDING):
+	if _jump_finger_id == -1 and pos.distance_to(jump_center) <= get_jump_hit_radius():
 		_jump_finger_id = finger_id
 		_trigger_jump_visual()
 		jump_pressed.emit()
 		_overlay.queue_redraw()
 		return
 
-	if _slide_finger_id == -1 and pos.distance_to(slide_center) <= (SLIDE_RADIUS + SLIDE_HIT_PADDING):
+	if _slide_finger_id == -1 and pos.distance_to(slide_center) <= get_slide_hit_radius():
 		_slide_finger_id = finger_id
 		_emit_slide_if_changed(true)
 		_overlay.queue_redraw()
@@ -1094,15 +1665,16 @@ func _handle_touch_drag(finger_id: int, pos: Vector2) -> void:
 	if finger_id != _stick_finger_id:
 		return
 
+	var stick_radius: float = maxf(get_stick_radius(), 1.0)
 	var offset: Vector2 = pos - _stick_origin
 	var dist: float = offset.length()
-	if dist > STICK_RADIUS:
-		offset = offset / dist * STICK_RADIUS
-		dist = STICK_RADIUS
+	if dist > stick_radius:
+		offset = offset / dist * stick_radius
+		dist = stick_radius
 
 	_stick_current = _stick_origin + offset
 
-	var norm_mag: float = dist / STICK_RADIUS
+	var norm_mag: float = dist / stick_radius
 	if norm_mag <= STICK_DEADZONE:
 		_stick_output = Vector2.ZERO
 	else:
@@ -1132,35 +1704,37 @@ func _handle_touch_up(finger_id: int) -> void:
 
 func _process(delta: float) -> void:
 	var needs_redraw: bool = false
-	if _jump_flash_timer > 0.0:
-		_jump_flash_timer = maxf(_jump_flash_timer - delta, 0.0)
-		needs_redraw = true
+	if not _settings_open:
+		if _jump_flash_timer > 0.0:
+			_jump_flash_timer = maxf(_jump_flash_timer - delta, 0.0)
+			needs_redraw = true
 
-	if _damage_flash_timer > 0.0:
-		_damage_flash_timer = maxf(_damage_flash_timer - delta, 0.0)
-		needs_redraw = true
+		if _damage_flash_timer > 0.0:
+			_damage_flash_timer = maxf(_damage_flash_timer - delta, 0.0)
+			needs_redraw = true
 
-	if _tracked_player != null and _tracked_camera != null and not _game_over_active and not _level_up_active:
-		needs_redraw = true
+		if _tracked_player != null and _tracked_camera != null and not _game_over_active and not _level_up_active:
+			needs_redraw = true
+			_update_spd_text(false)
+
+		if not _game_over_active and not _level_up_active:
+			if _stick_finger_id == -1:
+				_emit_move_if_changed(_read_keyboard_move())
+			var key_yaw: float = 0.0
+			if Input.is_physical_key_pressed(KEY_Q):
+				key_yaw += KEY_LOOK_SPEED * delta
+			if Input.is_physical_key_pressed(KEY_E):
+				key_yaw -= KEY_LOOK_SPEED * delta
+			if absf(key_yaw) > 0.0001:
+				look_delta.emit(key_yaw, 0.0)
+
+		if _toast_timer > 0.0:
+			_toast_timer = maxf(_toast_timer - delta, 0.0)
+			if _toast_timer <= 0.0 and _toast_panel != null:
+				_toast_panel.visible = false
 
 	if needs_redraw and _overlay != null:
 		_overlay.queue_redraw()
-
-	if not _game_over_active and not _level_up_active:
-		if _stick_finger_id == -1:
-			_emit_move_if_changed(_read_keyboard_move())
-		var key_yaw: float = 0.0
-		if Input.is_physical_key_pressed(KEY_Q):
-			key_yaw += KEY_LOOK_SPEED * delta
-		if Input.is_physical_key_pressed(KEY_E):
-			key_yaw -= KEY_LOOK_SPEED * delta
-		if absf(key_yaw) > 0.0001:
-			look_delta.emit(key_yaw, 0.0)
-
-	if _toast_timer > 0.0:
-		_toast_timer = maxf(_toast_timer - delta, 0.0)
-		if _toast_timer <= 0.0 and _toast_panel != null:
-			_toast_panel.visible = false
 
 	_hud_timer += delta
 	if _hud_timer >= HUD_UPDATE_INTERVAL:
@@ -1209,6 +1783,19 @@ func _update_stats_text() -> void:
 	var fps: int = int(Engine.get_frames_per_second())
 	var draws: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
 	_stats_label.text = "%d FPS  |  %d Draws  |  %d Enemies" % [fps, draws, _enemy_count]
+
+
+func _update_spd_text(force: bool) -> void:
+	if _spd_label == null:
+		return
+	var spd: float = 0.0
+	if _tracked_player != null and _tracked_player.has_method("get_horizontal_speed"):
+		spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
+	var tenths: int = int(round(spd * 10.0))
+	if not force and tenths == _last_spd_tenths:
+		return
+	_last_spd_tenths = tenths
+	_spd_label.text = "SPD %4.1f" % (float(tenths) * 0.1)
 
 
 func _update_health_visual() -> void:
@@ -1283,18 +1870,21 @@ func _get_safe_insets() -> Vector4:
 
 func _get_jump_center(vp_size: Vector2) -> Vector2:
 	var insets: Vector4 = _get_safe_insets()
+	var jump_r: float = get_jump_radius()
 	return Vector2(
-		vp_size.x - insets.z - JUMP_MARGIN_RIGHT - JUMP_RADIUS,
-		vp_size.y - insets.w - JUMP_MARGIN_BOTTOM - JUMP_RADIUS
+		vp_size.x - insets.z - BASE_JUMP_MARGIN_RIGHT - jump_r,
+		vp_size.y - insets.w - BASE_JUMP_MARGIN_BOTTOM - jump_r
 	)
 
 
 func _get_slide_center(vp_size: Vector2) -> Vector2:
-	return _get_jump_center(vp_size) + SLIDE_OFFSET_FROM_JUMP
+	return _get_jump_center(vp_size) + BASE_SLIDE_OFFSET_FROM_JUMP * get_effective_scale()
 
 
 func _draw_overlay(canvas: Control) -> void:
 	var vp_size: Vector2 = _get_viewport_size()
+	var eff_scale: float = get_effective_scale()
+	var ring_scale: float = clampf(eff_scale, 0.85, 1.45)
 
 	# Translucent red edge vignette flash on player damage.
 	if _damage_flash_timer > 0.0:
@@ -1336,27 +1926,39 @@ func _draw_overlay(canvas: Control) -> void:
 			if ratio > 0.0:
 				canvas.draw_rect(fill_rect, fill_col)
 
-	# Floating virtual thumbstick (shown only while left thumb is active).
+	var stick_r: float = get_stick_radius()
+	var nub_r: float = get_stick_nub_radius()
+	# Floating virtual thumbstick when active; home anchor guide when idle or previewing scale in settings.
 	if _stick_finger_id != -1:
-		canvas.draw_circle(_stick_origin, STICK_RADIUS, Color(0.06, 0.09, 0.14, 0.34))
-		canvas.draw_arc(_stick_origin, STICK_RADIUS, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, 0.42), 3.0, true)
-		canvas.draw_circle(_stick_current, STICK_NUB_RADIUS, Color(1.0, 1.0, 1.0, 0.62))
-		canvas.draw_arc(_stick_current, STICK_NUB_RADIUS, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0, true)
+		canvas.draw_circle(_stick_origin, stick_r, Color(0.06, 0.09, 0.14, 0.34))
+		canvas.draw_arc(_stick_origin, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, 0.46), 3.0 * ring_scale, true)
+		canvas.draw_circle(_stick_current, nub_r, Color(1.0, 1.0, 1.0, 0.62))
+		canvas.draw_arc(_stick_current, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0 * ring_scale, true)
+	else:
+		var home_c: Vector2 = get_stick_home_center(vp_size)
+		var bg_a: float = 0.34 if _settings_open else 0.16
+		var ring_a: float = 0.64 if _settings_open else 0.28
+		var nub_a: float = 0.56 if _settings_open else 0.24
+		canvas.draw_circle(home_c, stick_r, Color(0.06, 0.09, 0.14, bg_a))
+		canvas.draw_arc(home_c, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, ring_a), 2.6 * ring_scale, true)
+		canvas.draw_circle(home_c, nub_r, Color(1.0, 1.0, 1.0, nub_a))
+		canvas.draw_arc(home_c, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, ring_a * 0.72), 2.0 * ring_scale, true)
 
 	var font: Font = ThemeDB.fallback_font
 
-	# Bottom-right Slide button (~86px diameter, tucked in an arc upper-left of Jump).
+	# Bottom-right Slide button, tucked in an inward arc upper-left of Jump.
 	var slide_center: Vector2 = _get_slide_center(vp_size)
+	var slide_r: float = get_slide_radius()
 	var slide_pressed: bool = _slide_finger_id != -1 or _slide_key_held
-	var slide_draw_r: float = SLIDE_RADIUS * (0.93 if slide_pressed else 1.0)
-	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.68) if slide_pressed else Color(0.05, 0.08, 0.12, 0.36)
-	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.92) if slide_pressed else Color(0.72, 0.92, 1.0, 0.56)
+	var slide_draw_r: float = slide_r * (0.93 if slide_pressed else 1.0)
+	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.68) if slide_pressed else Color(0.05, 0.08, 0.12, 0.44 if _settings_open else 0.36)
+	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.92) if slide_pressed else Color(0.72, 0.92, 1.0, 0.76 if _settings_open else 0.56)
 
 	canvas.draw_circle(slide_center, slide_draw_r, slide_fill)
-	canvas.draw_arc(slide_center, slide_draw_r, 0.0, TAU, 44, slide_ring, 2.6, true)
+	canvas.draw_arc(slide_center, slide_draw_r, 0.0, TAU, 44, slide_ring, 2.6 * ring_scale, true)
 	if font != null:
 		var s_text: String = "SLIDE"
-		var s_size: int = 16
+		var s_size: int = clampi(int(round(16.0 * eff_scale)), 12, 34)
 		var s_dim: Vector2 = font.get_string_size(s_text, HORIZONTAL_ALIGNMENT_CENTER, -1.0, s_size)
 		canvas.draw_string(
 			font,
@@ -1365,25 +1967,26 @@ func _draw_overlay(canvas: Control) -> void:
 			HORIZONTAL_ALIGNMENT_LEFT,
 			-1.0,
 			s_size,
-			Color(1.0, 1.0, 1.0, 0.92)
+			Color(1.0, 1.0, 1.0, 0.94)
 		)
 
-	# Bottom-right Jump button (~104px diameter, anchored in the corner).
+	# Bottom-right Jump button, anchored tightly in the corner and expanding inward.
 	var jump_center: Vector2 = _get_jump_center(vp_size)
+	var jump_r: float = get_jump_radius()
 	var is_pressed: bool = _jump_finger_id != -1 or _jump_flash_timer > 0.0
-	var draw_radius: float = JUMP_RADIUS * (0.93 if is_pressed else 1.0)
-	var fill_color: Color = Color(0.98, 0.56, 0.24, 0.68) if is_pressed else Color(0.05, 0.08, 0.12, 0.38)
-	var ring_color: Color = Color(1.0, 0.94, 0.82, 0.92) if is_pressed else Color(1.0, 1.0, 1.0, 0.60)
+	var draw_radius: float = jump_r * (0.93 if is_pressed else 1.0)
+	var fill_color: Color = Color(0.98, 0.56, 0.24, 0.68) if is_pressed else Color(0.05, 0.08, 0.12, 0.46 if _settings_open else 0.38)
+	var ring_color: Color = Color(1.0, 0.94, 0.82, 0.92) if is_pressed else Color(1.0, 1.0, 1.0, 0.80 if _settings_open else 0.60)
 
 	canvas.draw_circle(jump_center, draw_radius, fill_color)
-	canvas.draw_arc(jump_center, draw_radius, 0.0, TAU, 48, ring_color, 3.0, true)
+	canvas.draw_arc(jump_center, draw_radius, 0.0, TAU, 48, ring_color, 3.0 * ring_scale, true)
 
 	if font != null:
 		var text: String = "JUMP"
-		var font_size: int = 20
+		var font_size: int = clampi(int(round(20.0 * eff_scale)), 14, 42)
 		var text_size: Vector2 = font.get_string_size(text, HORIZONTAL_ALIGNMENT_CENTER, -1.0, font_size)
 		var text_pos := Vector2(
 			jump_center.x - text_size.x * 0.5,
 			jump_center.y + text_size.y * 0.30
 		)
-		canvas.draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, Color(1.0, 1.0, 1.0, 0.94))
+		canvas.draw_string(font, text_pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1.0, font_size, Color(1.0, 1.0, 1.0, 0.95))
