@@ -7,25 +7,43 @@ signal died()
 signal landed(impact_speed: float)
 
 const BASE_MOVE_SPEED: float = 11.5
-const DOWNHILL_MAX_BOOST: float = 3.2
-const UPHILL_MAX_PENALTY: float = 1.2
-const ACCEL_GROUND: float = 62.0
+const DOWNHILL_MAX_BOOST: float = 3.6
+const UPHILL_MAX_PENALTY: float = 1.4
+const ACCEL_GROUND: float = 64.0
 const DECEL_GROUND: float = 52.0
-const ACCEL_AIR: float = 26.0
-const DECEL_AIR: float = 6.5
+const ACCEL_AIR: float = 34.0
+const DECEL_AIR: float = 5.5
+const HIGH_SPEED_AIR_DRAG: float = 1.6
 const TURN_SPEED: float = 16.0
+const BANK_STRENGTH: float = 0.24
+
+const SLIDE_BURST_MULT: float = 1.18
+const SLIDE_TAP_DURATION: float = 0.42
+const SLIDE_MIN_SPEED: float = 3.5
+const SLIDE_SLOPE_ACCEL: float = 44.0
+const SLIDE_FLAT_DECEL: float = 5.6
+const SLIDE_MAX_SPEED: float = 24.5
+const SLIDE_STEER_RATE: float = 5.2
 
 const GRAVITY: float = -28.0
 const JUMP_IMPULSE: float = 11.5
+const SLIDE_JUMP_BOOST: float = 1.06
 const COYOTE_TIME: float = 0.12
 const JUMP_BUFFER_TIME: float = 0.12
 const GROUND_SNAP_TOLERANCE: float = 0.35
 const PLAYER_RADIUS: float = 1.15
 
-const CAM_OFFSET := Vector3(0.0, 9.2, 14.5)
-const CAM_LOOK_HEIGHT: float = 1.35
-const CAM_Y_FOLLOW_SPEED: float = 8.0
-const CAM_MIN_HEIGHT_ABOVE_GROUND: float = 2.2
+const CAM_DEFAULT_YAW: float = 0.0
+const CAM_DEFAULT_PITCH_DEG: float = 16.0
+const CAM_MIN_PITCH_DEG: float = -32.0
+const CAM_MAX_PITCH_DEG: float = 42.0
+const CAM_DISTANCE: float = 8.8
+const CAM_MIN_DISTANCE: float = 3.2
+const CAM_PIVOT_HEIGHT: float = 1.85
+const CAM_TERRAIN_CLEARANCE: float = 1.0
+const CAM_DIST_RECOVER_SPEED: float = 10.0
+const CAM_FOV: float = 68.0
+const CAM_FAR: float = 320.0
 
 const BASE_MAX_HP: float = 100.0
 const INVULN_DURATION: float = 0.45
@@ -42,17 +60,28 @@ var invuln_timer: float = 0.0
 var move_speed_mult: float = 1.0
 var pickup_radius: float = UpgradeConfig.BASE_PICKUP_RADIUS
 
+var cam_yaw: float = CAM_DEFAULT_YAW
+var cam_pitch: float = deg_to_rad(CAM_DEFAULT_PITCH_DEG)
+var cam_distance: float = CAM_DISTANCE
+
 var _move_input: Vector2 = Vector2.ZERO
 var _velocity: Vector3 = Vector3.ZERO
 var _grounded: bool = true
 var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
+var _slide_held: bool = false
+var _slide_tap_timer: float = 0.0
+var _is_sliding: bool = false
+var _slide_dir: Vector3 = Vector3.FORWARD
+
 var _facing_yaw: float = 0.0
+var _bank_angle: float = 0.0
 var _squash_scale: Vector3 = Vector3.ONE
+var _visual_offset_y: float = 0.0
 var _hit_flash_timer: float = 0.0
 var _current_anim: String = ""
 
-var _cam_smooth_y: float = 0.0
+var _cam_current_dist: float = CAM_DISTANCE
 var _shake_intensity: float = 0.0
 var _shake_timer: float = 0.0
 var _shake_duration: float = 0.0
@@ -88,6 +117,54 @@ func set_move_input(direction: Vector2) -> void:
 
 func trigger_jump() -> void:
 	_jump_buffer_timer = JUMP_BUFFER_TIME
+
+
+func set_slide_held(held: bool) -> void:
+	if held and not _slide_held:
+		_slide_tap_timer = SLIDE_TAP_DURATION
+		# Capture current momentum or camera-forward direction on slide initiation.
+		var horiz := Vector3(_velocity.x, 0.0, _velocity.z)
+		if horiz.length() > 0.8:
+			_slide_dir = horiz.normalized()
+		else:
+			var wish: Vector3 = _get_camera_relative_move()
+			if wish.length_squared() > 0.001:
+				_slide_dir = wish.normalized()
+			else:
+				_slide_dir = Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+		if _grounded:
+			var boost_speed: float = maxf(horiz.length(), BASE_MOVE_SPEED * move_speed_mult * SLIDE_BURST_MULT)
+			_velocity.x = _slide_dir.x * boost_speed
+			_velocity.z = _slide_dir.z * boost_speed
+	_slide_held = held
+
+
+func add_look_delta(delta_yaw: float, delta_pitch: float) -> void:
+	cam_yaw = wrapf(cam_yaw + delta_yaw, -PI, PI)
+	cam_pitch = clampf(
+		cam_pitch + delta_pitch,
+		deg_to_rad(CAM_MIN_PITCH_DEG),
+		deg_to_rad(CAM_MAX_PITCH_DEG)
+	)
+	_apply_camera_transform(0.0)
+
+
+func is_sliding() -> bool:
+	return _is_sliding
+
+
+func get_horizontal_speed() -> float:
+	return Vector2(_velocity.x, _velocity.z).length()
+
+
+func get_camera_relative_direction(stick_input: Vector2) -> Vector3:
+	var cam_fwd := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
+	var cam_right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
+	return cam_right * stick_input.x + cam_fwd * (-stick_input.y)
+
+
+func _get_camera_relative_move() -> Vector3:
+	return get_camera_relative_direction(_move_input)
 
 
 func get_camera() -> Camera3D:
@@ -134,8 +211,14 @@ func reset_player() -> void:
 	_grounded = true
 	_coyote_timer = COYOTE_TIME
 	_jump_buffer_timer = 0.0
+	_slide_held = false
+	_slide_tap_timer = 0.0
+	_is_sliding = false
+	_slide_dir = Vector3.FORWARD
 	_facing_yaw = 0.0
+	_bank_angle = 0.0
 	_squash_scale = Vector3.ONE
+	_visual_offset_y = 0.0
 	move_speed_mult = 1.0
 	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS
 	max_hp = BASE_MAX_HP
@@ -158,14 +241,13 @@ func reset_player() -> void:
 
 
 func reset_camera() -> void:
+	cam_yaw = CAM_DEFAULT_YAW
+	cam_pitch = deg_to_rad(CAM_DEFAULT_PITCH_DEG)
+	cam_distance = CAM_DISTANCE
+	_cam_current_dist = CAM_DISTANCE
 	if _camera == null:
 		return
-	var desired: Vector3 = global_position + CAM_OFFSET
-	var min_y: float = TerrainMath.get_height(desired.x, desired.z) + CAM_MIN_HEIGHT_ABOVE_GROUND
-	desired.y = maxf(desired.y, min_y)
-	_cam_smooth_y = desired.y
-	_camera.global_position = desired
-	_camera.look_at(global_position + Vector3(0.0, CAM_LOOK_HEIGHT, 0.0), Vector3.UP)
+	_apply_camera_transform(0.0)
 
 
 func _build_visuals() -> void:
@@ -265,9 +347,9 @@ func _build_shadow() -> void:
 func _build_camera() -> void:
 	_camera = Camera3D.new()
 	_camera.name = "FollowCamera"
-	_camera.fov = 58.0
+	_camera.fov = CAM_FOV
 	_camera.near = 0.25
-	_camera.far = 280.0
+	_camera.far = CAM_FAR
 	_camera.top_level = true
 	_camera.current = true
 	add_child(_camera)
@@ -286,41 +368,96 @@ func _physics_process(delta: float) -> void:
 	if _jump_buffer_timer > 0.0:
 		_jump_buffer_timer = maxf(_jump_buffer_timer - dt, 0.0)
 
+	if _slide_tap_timer > 0.0:
+		_slide_tap_timer = maxf(_slide_tap_timer - dt, 0.0)
+
 	if _grounded:
 		_coyote_timer = COYOTE_TIME
 	else:
 		_coyote_timer = maxf(_coyote_timer - dt, 0.0)
 
 	var input_len: float = _move_input.length()
-	var move_dir := Vector3(_move_input.x, 0.0, _move_input.y)
+	var move_dir: Vector3 = _get_camera_relative_move()
 	if input_len > 0.001:
 		move_dir = move_dir / input_len
+	else:
+		move_dir = Vector3.ZERO
 
-	# Subtle downhill speed boost / gentle uphill resistance.
 	var normal: Vector3 = TerrainMath.get_normal(global_position.x, global_position.z)
+	var down_slope := Vector3(normal.x, 0.0, normal.z)
 	var effective_base_speed: float = BASE_MOVE_SPEED * move_speed_mult
-	var target_speed: float = effective_base_speed * input_len
-	if input_len > 0.05:
-		var slope_horiz := Vector3(normal.x, 0.0, normal.z)
-		var slope_align: float = slope_horiz.dot(move_dir)
-		if slope_align > 0.0:
-			target_speed += minf(slope_align * 11.0, DOWNHILL_MAX_BOOST) * input_len
-		else:
-			target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 4.0 * input_len)
-
 	var horiz_vel := Vector3(_velocity.x, 0.0, _velocity.z)
-	var target_horiz: Vector3 = move_dir * target_speed
-	var accel: float = (ACCEL_GROUND if input_len > 0.05 else DECEL_GROUND) if _grounded else (ACCEL_AIR if input_len > 0.05 else DECEL_AIR)
-	horiz_vel = horiz_vel.move_toward(target_horiz, accel * dt)
+	var horiz_speed: float = horiz_vel.length()
+
+	var wants_slide: bool = _slide_held or _slide_tap_timer > 0.0
+	var can_slide: bool = _grounded and wants_slide and (horiz_speed > SLIDE_MIN_SPEED or input_len > 0.05 or down_slope.length() > 0.08)
+	_is_sliding = can_slide
+
+	if _is_sliding:
+		# Maintain heading while letting the player carve smoothly with stick/WASD.
+		if horiz_speed > 0.8:
+			_slide_dir = horiz_vel / horiz_speed
+		if input_len > 0.05:
+			_slide_dir = _slide_dir.lerp(move_dir, 1.0 - exp(-SLIDE_STEER_RATE * dt)).normalized()
+			horiz_vel = _slide_dir * horiz_speed
+
+		var slope_align: float = down_slope.dot(_slide_dir)
+		if slope_align > 0.02:
+			# Dramatic downhill speed boost proportional to slope steepness.
+			horiz_vel += _slide_dir * (slope_align * SLIDE_SLOPE_ACCEL * dt)
+		elif slope_align < -0.04:
+			# Gentle braking when sliding uphill.
+			horiz_vel = horiz_vel.move_toward(Vector3.ZERO, (SLIDE_FLAT_DECEL - slope_align * 18.0) * dt)
+		else:
+			# Low flat-ground slide friction keeps slide-hopping snappy.
+			horiz_vel = horiz_vel.move_toward(Vector3.ZERO, SLIDE_FLAT_DECEL * dt)
+
+		var max_slide: float = SLIDE_MAX_SPEED * move_speed_mult
+		if horiz_vel.length() > max_slide:
+			horiz_vel = horiz_vel.normalized() * max_slide
+	else:
+		var target_speed: float = effective_base_speed * input_len
+		if input_len > 0.05:
+			var slope_align: float = down_slope.dot(move_dir)
+			if slope_align > 0.0:
+				target_speed += minf(slope_align * 12.0, DOWNHILL_MAX_BOOST) * input_len
+			else:
+				target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 4.0 * input_len)
+
+		var target_horiz: Vector3 = move_dir * target_speed
+		if _grounded:
+			var accel_g: float = ACCEL_GROUND if input_len > 0.05 else DECEL_GROUND
+			horiz_vel = horiz_vel.move_toward(target_horiz, accel_g * dt)
+		else:
+			# Preserve slide-jump momentum in the air while keeping camera-relative steering crisp!
+			if input_len > 0.05:
+				if horiz_speed > effective_base_speed + 0.5:
+					var steered_dir: Vector3 = horiz_vel.normalized().lerp(move_dir, 1.0 - exp(-4.8 * dt)).normalized()
+					var new_spd: float = move_toward(horiz_speed, maxf(target_speed, effective_base_speed), HIGH_SPEED_AIR_DRAG * dt)
+					horiz_vel = steered_dir * new_spd
+				else:
+					horiz_vel = horiz_vel.move_toward(target_horiz, ACCEL_AIR * dt)
+			else:
+				var air_drag: float = HIGH_SPEED_AIR_DRAG if horiz_speed > effective_base_speed else DECEL_AIR
+				horiz_vel = horiz_vel.move_toward(Vector3.ZERO, air_drag * dt)
 
 	_velocity.x = horiz_vel.x
 	_velocity.z = horiz_vel.z
 
-	# Consume jump buffer if grounded or inside coyote window.
+	# Consume jump buffer if grounded or inside coyote window (jumping out of a slide preserves & boosts speed!).
 	var was_grounded: bool = _grounded
 	if _jump_buffer_timer > 0.0 and _coyote_timer > 0.0:
-		_velocity.y = JUMP_IMPULSE
+		var was_sliding: bool = _is_sliding
+		_velocity.y = JUMP_IMPULSE * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
+		if was_sliding and horiz_vel.length() > effective_base_speed * 0.9:
+			var bonus_spd: float = minf(horiz_vel.length() * 1.08, SLIDE_MAX_SPEED * move_speed_mult)
+			var dir_xz: Vector3 = horiz_vel.normalized()
+			_velocity.x = dir_xz.x * bonus_spd
+			_velocity.z = dir_xz.z * bonus_spd
+			horiz_vel = Vector3(_velocity.x, 0.0, _velocity.z)
 		_grounded = false
+		_is_sliding = false
+		_slide_tap_timer = 0.0
 		_coyote_timer = 0.0
 		_jump_buffer_timer = 0.0
 		_squash_scale = Vector3(0.82, 1.26, 0.82)
@@ -374,7 +511,7 @@ func _physics_process(delta: float) -> void:
 
 	_update_visuals(dt, horiz_vel)
 	_update_shadow()
-	_update_camera(dt)
+	_apply_camera_transform(dt)
 
 	if did_land and land_impact_speed > 1.5:
 		landed.emit(land_impact_speed)
@@ -382,8 +519,10 @@ func _physics_process(delta: float) -> void:
 
 func _update_visuals(dt: float, horiz_vel: Vector3) -> void:
 	var speed: float = horiz_vel.length()
+	var turn_delta: float = 0.0
 	if speed > 0.35:
 		var target_yaw: float = atan2(-horiz_vel.x, -horiz_vel.z)
+		turn_delta = angle_difference(_facing_yaw, target_yaw)
 		_facing_yaw = lerp_angle(_facing_yaw, target_yaw, 1.0 - exp(-TURN_SPEED * dt))
 
 	_visual_root.rotation.y = _facing_yaw
@@ -393,19 +532,34 @@ func _update_visuals(dt: float, horiz_vel: Vector3) -> void:
 	_squash_scale = _squash_scale.lerp(Vector3.ONE, spring_alpha)
 
 	var lean_x: float = 0.0
-	if not _grounded:
+	var target_offset_y: float = 0.0
+	var target_scale: Vector3 = _squash_scale
+	var target_bank: float = clampf(turn_delta * BANK_STRENGTH, -0.22, 0.22) * clampf(speed / BASE_MOVE_SPEED, 0.0, 1.0)
+
+	if _is_sliding:
+		# Crouched backward-leaning Megabonk-style downhill slide posture.
+		_play_anim("Jump_Idle", 0.6, 0.08)
+		lean_x = 0.58
+		target_offset_y = -0.34
+		target_scale = Vector3(_squash_scale.x * 1.06, _squash_scale.y * 0.78, _squash_scale.z * 1.10)
+		target_bank *= 1.4
+	elif not _grounded:
 		_play_anim("Jump_Idle", 1.0, 0.10)
-		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.0) * 0.08
+		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.2) * 0.10
 	elif speed > 0.6:
-		var anim_spd: float = clampf((speed / BASE_MOVE_SPEED) * 1.15, 0.85, 1.85)
+		var anim_spd: float = clampf((speed / BASE_MOVE_SPEED) * 1.15, 0.85, 1.95)
 		_play_anim("Running_A", anim_spd, 0.12)
-		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.2) * 0.06
+		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.3) * 0.09
 	else:
 		_play_anim("Idle", 1.0, 0.14)
 
-	_visual_root.position.y = 0.0
-	_visual_root.scale = _squash_scale
-	_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, lean_x, 1.0 - exp(-12.0 * dt))
+	_visual_offset_y = lerpf(_visual_offset_y, target_offset_y, 1.0 - exp(-16.0 * dt))
+	_bank_angle = lerp_angle(_bank_angle, target_bank, 1.0 - exp(-12.0 * dt))
+
+	_visual_root.position.y = _visual_offset_y
+	_visual_root.scale = _visual_root.scale.lerp(target_scale, 1.0 - exp(-18.0 * dt))
+	_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, lean_x, 1.0 - exp(-14.0 * dt))
+	_visual_root.rotation.z = _bank_angle
 
 
 func _update_shadow() -> void:
@@ -428,23 +582,34 @@ func _update_shadow() -> void:
 	_shadow_mesh.global_transform = Transform3D(basis, Vector3(global_position.x, ground_y + 0.05, global_position.z))
 
 
-func _update_camera(dt: float) -> void:
+func _apply_camera_transform(dt: float) -> void:
 	if _camera == null:
 		return
 
-	# Rigid horizontal lock eliminates trailing latency when starting/stopping/turning.
-	var cam_x: float = global_position.x + CAM_OFFSET.x
-	var cam_z: float = global_position.z + CAM_OFFSET.z
+	var pivot: Vector3 = global_position + Vector3(0.0, CAM_PIVOT_HEIGHT, 0.0)
+	var cos_p: float = cos(cam_pitch)
+	var sin_p: float = sin(cam_pitch)
+	var back_dir := Vector3(sin(cam_yaw) * cos_p, sin_p, cos(cam_yaw) * cos_p)
 
-	# Smooth damping only on vertical axis so hills and jumps feel fluid.
-	var desired_y: float = global_position.y + CAM_OFFSET.y
-	var min_cam_y: float = TerrainMath.get_height(cam_x, cam_z) + CAM_MIN_HEIGHT_ABOVE_GROUND
-	desired_y = maxf(desired_y, min_cam_y)
-	var alpha_y: float = 1.0 - exp(-CAM_Y_FOLLOW_SPEED * dt)
-	_cam_smooth_y = lerpf(_cam_smooth_y, desired_y, alpha_y)
+	# Check terrain clearance along the orbit arm so camera never clips into hills.
+	var safe_dist: float = cam_distance
+	for frac: float in [0.40, 0.65, 0.85, 1.0]:
+		var probe_d: float = cam_distance * frac
+		var probe: Vector3 = pivot + back_dir * probe_d
+		var min_y: float = TerrainMath.get_height(probe.x, probe.z) + CAM_TERRAIN_CLEARANCE
+		if probe.y < min_y:
+			safe_dist = minf(safe_dist, maxf(CAM_MIN_DISTANCE, probe_d * 0.82))
+
+	if dt > 0.0:
+		if safe_dist < _cam_current_dist:
+			_cam_current_dist = safe_dist
+		else:
+			_cam_current_dist = lerpf(_cam_current_dist, safe_dist, 1.0 - exp(-CAM_DIST_RECOVER_SPEED * dt))
+	else:
+		_cam_current_dist = safe_dist
 
 	var shake_offset := Vector3.ZERO
-	if _shake_timer > 0.0:
+	if dt > 0.0 and _shake_timer > 0.0:
 		_shake_timer = maxf(_shake_timer - dt, 0.0)
 		var decay: float = _shake_timer / maxf(_shake_duration, 0.001)
 		var amp: float = _shake_intensity * decay * decay
@@ -454,16 +619,12 @@ func _update_camera(dt: float) -> void:
 			_shake_rng.randf_range(-amp, amp)
 		)
 
-	var final_x: float = cam_x + shake_offset.x
-	var final_z: float = cam_z + shake_offset.z
-	var final_y: float = _cam_smooth_y + shake_offset.y
-	var safe_y: float = TerrainMath.get_height(final_x, final_z) + CAM_MIN_HEIGHT_ABOVE_GROUND
-	final_y = maxf(final_y, safe_y)
+	# Rigidly locked pivot sync in X/Z/Y -> zero trailing latency behind the Barbarian.
+	var cam_pos: Vector3 = pivot + back_dir * _cam_current_dist + shake_offset
+	var min_cam_y: float = TerrainMath.get_height(cam_pos.x, cam_pos.z) + CAM_TERRAIN_CLEARANCE
+	if cam_pos.y < min_cam_y:
+		cam_pos.y = min_cam_y
 
-	_camera.global_position = Vector3(final_x, final_y, final_z)
-	var look_target := Vector3(
-		global_position.x + shake_offset.x * 0.35,
-		global_position.y + CAM_LOOK_HEIGHT + shake_offset.y * 0.25,
-		global_position.z + shake_offset.z * 0.35
-	)
+	_camera.global_position = cam_pos
+	var look_target: Vector3 = pivot + Vector3(shake_offset.x * 0.30, shake_offset.y * 0.25, shake_offset.z * 0.30)
 	_camera.look_at(look_target, Vector3.UP)

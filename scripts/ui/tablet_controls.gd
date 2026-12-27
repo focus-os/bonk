@@ -3,20 +3,31 @@ extends CanvasLayer
 
 signal move_changed(direction: Vector2)
 signal jump_pressed()
+signal slide_changed(held: bool)
+signal look_delta(delta_yaw: float, delta_pitch: float)
 signal spawn_burst_requested()
 signal restart_requested()
 signal upgrade_selected(upgrade_id: String)
 signal mute_toggled(muted: bool)
 
 const STICK_ZONE_RATIO: float = 0.45
+const LOOK_ZONE_START_RATIO: float = 0.45
 const STICK_RADIUS: float = 68.0
 const STICK_NUB_RADIUS: float = 28.0
 const STICK_DEADZONE: float = 0.12
 
 const JUMP_RADIUS: float = 56.0
 const JUMP_HIT_PADDING: float = 18.0
-const JUMP_MARGIN_RIGHT: float = 54.0
-const JUMP_MARGIN_BOTTOM: float = 46.0
+const JUMP_MARGIN_RIGHT: float = 44.0
+const JUMP_MARGIN_BOTTOM: float = 44.0
+
+const SLIDE_RADIUS: float = 48.0
+const SLIDE_HIT_PADDING: float = 16.0
+const SLIDE_OFFSET_FROM_JUMP := Vector2(-128.0, 8.0)
+
+const LOOK_YAW_SENS: float = 0.0062
+const LOOK_PITCH_SENS: float = 0.0046
+const KEY_LOOK_SPEED: float = 2.15
 
 const HUD_UPDATE_INTERVAL: float = 0.2
 const DAMAGE_FLASH_DURATION: float = 0.28
@@ -27,8 +38,15 @@ var _stick_origin: Vector2 = Vector2.ZERO
 var _stick_current: Vector2 = Vector2.ZERO
 var _stick_output: Vector2 = Vector2.ZERO
 
+var look_touch_id: int = -1
+var _look_last_pos: Vector2 = Vector2.ZERO
+var _mouse_look_active: bool = false
+
 var _jump_finger_id: int = -1
 var _jump_flash_timer: float = 0.0
+var _slide_finger_id: int = -1
+var _slide_key_held: bool = false
+var _last_emitted_slide: bool = false
 var _damage_flash_timer: float = 0.0
 
 var _last_emitted_move: Vector2 = Vector2.ZERO
@@ -148,10 +166,15 @@ func trigger_damage_flash() -> void:
 
 func reset_touch_state() -> void:
 	_stick_finger_id = -1
+	look_touch_id = -1
+	_mouse_look_active = false
 	_jump_finger_id = -1
+	_slide_finger_id = -1
+	_slide_key_held = false
 	_stick_output = Vector2.ZERO
 	_jump_flash_timer = 0.0
 	_emit_move_if_changed(Vector2.ZERO)
+	_emit_slide_if_changed(false)
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -742,12 +765,25 @@ func _input(event: InputEvent) -> void:
 	elif event is InputEventScreenDrag:
 		var drag: InputEventScreenDrag = event
 		_handle_touch_drag(drag.index, drag.position)
+	elif event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.device != InputEvent.DEVICE_ID_EMULATION:
+			_mouse_look_active = mb.pressed
+	elif event is InputEventMouseMotion:
+		var mm: InputEventMouseMotion = event
+		if _mouse_look_active and mm.device != InputEvent.DEVICE_ID_EMULATION and look_touch_id == -1:
+			look_delta.emit(-mm.relative.x * LOOK_YAW_SENS, mm.relative.y * LOOK_PITCH_SENS)
 	elif event is InputEventKey:
 		var key_ev: InputEventKey = event
-		if key_ev.pressed and not key_ev.echo:
-			if key_ev.keycode == KEY_SPACE or key_ev.physical_keycode == KEY_SPACE:
+		if not key_ev.echo:
+			if key_ev.pressed and (key_ev.keycode == KEY_SPACE or key_ev.physical_keycode == KEY_SPACE):
 				_trigger_jump_visual()
 				jump_pressed.emit()
+			elif key_ev.keycode == KEY_SHIFT or key_ev.physical_keycode == KEY_SHIFT or key_ev.keycode == KEY_CTRL or key_ev.physical_keycode == KEY_CTRL:
+				_slide_key_held = key_ev.pressed
+				_emit_slide_if_changed(_slide_finger_id != -1 or _slide_key_held)
+				if _overlay != null:
+					_overlay.queue_redraw()
 
 
 func _is_over_top_right_buttons(pos: Vector2) -> bool:
@@ -762,8 +798,9 @@ func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
 
 	var vp_size: Vector2 = _get_viewport_size()
 	var jump_center: Vector2 = _get_jump_center(vp_size)
+	var slide_center: Vector2 = _get_slide_center(vp_size)
 
-	# Check jump button first so bottom-right presses register instantaneously.
+	# Check action buttons first so bottom-right taps register instantaneously.
 	if _jump_finger_id == -1 and pos.distance_to(jump_center) <= (JUMP_RADIUS + JUMP_HIT_PADDING):
 		_jump_finger_id = finger_id
 		_trigger_jump_visual()
@@ -771,17 +808,36 @@ func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
 		_overlay.queue_redraw()
 		return
 
+	if _slide_finger_id == -1 and pos.distance_to(slide_center) <= (SLIDE_RADIUS + SLIDE_HIT_PADDING):
+		_slide_finger_id = finger_id
+		_emit_slide_if_changed(true)
+		_overlay.queue_redraw()
+		return
+
 	# Left 45% of screen spawns floating virtual thumbstick.
-	if _stick_finger_id == -1 and pos.x <= vp_size.x * STICK_ZONE_RATIO:
+	if _stick_finger_id == -1 and pos.x < vp_size.x * STICK_ZONE_RATIO:
 		_stick_finger_id = finger_id
 		_stick_origin = pos
 		_stick_current = pos
 		_stick_output = Vector2.ZERO
 		_emit_move_if_changed(Vector2.ZERO)
 		_overlay.queue_redraw()
+		return
+
+	# Right 55% of screen (off buttons) starts free-look camera drag.
+	if look_touch_id == -1 and pos.x >= vp_size.x * LOOK_ZONE_START_RATIO:
+		look_touch_id = finger_id
+		_look_last_pos = pos
 
 
 func _handle_touch_drag(finger_id: int, pos: Vector2) -> void:
+	if finger_id == look_touch_id:
+		var delta_px: Vector2 = pos - _look_last_pos
+		_look_last_pos = pos
+		if delta_px.length_squared() > 0.0001:
+			look_delta.emit(-delta_px.x * LOOK_YAW_SENS, delta_px.y * LOOK_PITCH_SENS)
+		return
+
 	if finger_id != _stick_finger_id:
 		return
 
@@ -810,8 +866,14 @@ func _handle_touch_up(finger_id: int) -> void:
 		_stick_output = Vector2.ZERO
 		_emit_move_if_changed(Vector2.ZERO)
 		_overlay.queue_redraw()
+	elif finger_id == look_touch_id:
+		look_touch_id = -1
 	elif finger_id == _jump_finger_id:
 		_jump_finger_id = -1
+		_overlay.queue_redraw()
+	elif finger_id == _slide_finger_id:
+		_slide_finger_id = -1
+		_emit_slide_if_changed(_slide_key_held)
 		_overlay.queue_redraw()
 
 
@@ -828,8 +890,16 @@ func _process(delta: float) -> void:
 	if needs_redraw and _overlay != null:
 		_overlay.queue_redraw()
 
-	if not _game_over_active and not _level_up_active and _stick_finger_id == -1:
-		_emit_move_if_changed(_read_keyboard_move())
+	if not _game_over_active and not _level_up_active:
+		if _stick_finger_id == -1:
+			_emit_move_if_changed(_read_keyboard_move())
+		var key_yaw: float = 0.0
+		if Input.is_physical_key_pressed(KEY_Q):
+			key_yaw += KEY_LOOK_SPEED * delta
+		if Input.is_physical_key_pressed(KEY_E):
+			key_yaw -= KEY_LOOK_SPEED * delta
+		if absf(key_yaw) > 0.0001:
+			look_delta.emit(key_yaw, 0.0)
 
 	_hud_timer += delta
 	if _hud_timer >= HUD_UPDATE_INTERVAL:
@@ -860,6 +930,12 @@ func _emit_move_if_changed(vec: Vector2) -> void:
 	if vec.distance_squared_to(_last_emitted_move) > 0.00001:
 		_last_emitted_move = vec
 		move_changed.emit(vec)
+
+
+func _emit_slide_if_changed(held: bool) -> void:
+	if held != _last_emitted_slide:
+		_last_emitted_slide = held
+		slide_changed.emit(held)
 
 
 func _trigger_jump_visual() -> void:
@@ -935,6 +1011,10 @@ func _get_jump_center(vp_size: Vector2) -> Vector2:
 	)
 
 
+func _get_slide_center(vp_size: Vector2) -> Vector2:
+	return _get_jump_center(vp_size) + SLIDE_OFFSET_FROM_JUMP
+
+
 func _draw_overlay(canvas: Control) -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 
@@ -959,6 +1039,31 @@ func _draw_overlay(canvas: Control) -> void:
 		canvas.draw_circle(_stick_current, STICK_NUB_RADIUS, Color(1.0, 1.0, 1.0, 0.62))
 		canvas.draw_arc(_stick_current, STICK_NUB_RADIUS, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0, true)
 
+	var font: Font = ThemeDB.fallback_font
+
+	# Bottom-right Slide button (~96px diameter, nestled beside Jump).
+	var slide_center: Vector2 = _get_slide_center(vp_size)
+	var slide_pressed: bool = _slide_finger_id != -1 or _slide_key_held
+	var slide_draw_r: float = SLIDE_RADIUS * (0.93 if slide_pressed else 1.0)
+	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.74) if slide_pressed else Color(0.06, 0.09, 0.14, 0.46)
+	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.94) if slide_pressed else Color(0.68, 0.90, 1.0, 0.56)
+
+	canvas.draw_circle(slide_center, slide_draw_r, slide_fill)
+	canvas.draw_arc(slide_center, slide_draw_r, 0.0, TAU, 44, slide_ring, 3.2, true)
+	if font != null:
+		var s_text: String = "SLIDE"
+		var s_size: int = 19
+		var s_dim: Vector2 = font.get_string_size(s_text, HORIZONTAL_ALIGNMENT_CENTER, -1.0, s_size)
+		canvas.draw_string(
+			font,
+			Vector2(slide_center.x - s_dim.x * 0.5, slide_center.y + s_dim.y * 0.30),
+			s_text,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1.0,
+			s_size,
+			Color(1.0, 1.0, 1.0, 0.94)
+		)
+
 	# Bottom-right Jump button (~112px diameter).
 	var jump_center: Vector2 = _get_jump_center(vp_size)
 	var is_pressed: bool = _jump_finger_id != -1 or _jump_flash_timer > 0.0
@@ -969,7 +1074,6 @@ func _draw_overlay(canvas: Control) -> void:
 	canvas.draw_circle(jump_center, draw_radius, fill_color)
 	canvas.draw_arc(jump_center, draw_radius, 0.0, TAU, 48, ring_color, 3.5, true)
 
-	var font: Font = ThemeDB.fallback_font
 	if font != null:
 		var text: String = "JUMP"
 		var font_size: int = 22

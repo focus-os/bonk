@@ -189,7 +189,7 @@ func trigger_jump_slam(player_pos: Vector3) -> bool:
 
 
 func _build_multimeshes() -> void:
-	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
+	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
 
 	# 1) Bonk Bolts — sleek glowing golden-amber energy shards.
 	var bolt_mat := StandardMaterial3D.new()
@@ -422,6 +422,30 @@ func _sync_multimesh_counts() -> void:
 		_spark_mm.visible_instance_count = spark_active_count
 	if _club_mm != null:
 		_club_mm.visible_instance_count = _club_count
+
+
+func prepare_warmup(front_pos: Vector3) -> void:
+	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
+	var xf := Transform3D(tiny, front_pos)
+	if _bolt_mm != null:
+		_bolt_mm.set_instance_transform(0, xf)
+		_bolt_mm.visible_instance_count = maxi(proj_active_count, 1)
+	if _spark_mm != null:
+		_spark_mm.set_instance_transform(0, xf)
+		_spark_mm.set_instance_color(0, HIT_SPARK_COLOR)
+		_spark_mm.visible_instance_count = maxi(spark_active_count, 1)
+	if _club_mm != null:
+		_club_mm.set_instance_transform(0, xf)
+		_club_mm.visible_instance_count = maxi(_club_count, 1)
+	if _slam_ring_mesh != null:
+		_slam_ring_mesh.global_transform = xf
+		_slam_ring_mesh.visible = true
+
+
+func finish_warmup() -> void:
+	_sync_multimesh_counts()
+	if _slam_ring_mesh != null and _slam_ring_timer <= 0.0:
+		_slam_ring_mesh.visible = false
 
 
 func reset_pool() -> void:

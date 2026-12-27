@@ -10,10 +10,11 @@ const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
 const PLAYER_DODGE_HEIGHT: float = 1.6
 
-const SKELETON_MODEL_PATH: String = "res://assets/kaykit/Skeleton_Minion.glb"
-const SKELETON_TEX_PATH: String = "res://assets/kaykit/Skeleton_Minion_skeleton_texture.png"
+const SKELETON_MESH_PATH: String = "res://assets/kaykit/skeleton_horde_mesh.res"
 const SKELETON_SHADER_PATH: String = "res://scripts/shaders/skeleton_horde.gdshader"
-const SKELETON_SCALE: float = 0.78
+const SKELETON_HIP_Y: float = 0.56
+const SKELETON_SHOULDER_X: float = 0.24
+const SKELETON_ARM_TOP_Y: float = 1.24
 
 var pos_x: PackedFloat32Array = PackedFloat32Array()
 var pos_z: PackedFloat32Array = PackedFloat32Array()
@@ -74,24 +75,18 @@ func _allocate() -> void:
 
 
 func _build_multimeshes() -> void:
-	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
+	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
 
-	var build_info: Dictionary = _build_skeleton_mesh_and_bounds()
-	var skel_mesh: ArrayMesh = build_info["mesh"]
-	var hip_y: float = float(build_info["hip_y"])
-	var shoulder_x: float = float(build_info["shoulder_x"])
-	var albedo_tex: Texture2D = build_info["texture"]
-	if albedo_tex == null:
-		albedo_tex = load(SKELETON_TEX_PATH)
+	var skel_mesh: ArrayMesh = load(SKELETON_MESH_PATH)
+	if skel_mesh == null:
+		push_error("Failed to load baked skeleton mesh: " + SKELETON_MESH_PATH)
 
 	var shader: Shader = load(SKELETON_SHADER_PATH)
 	_enemy_mat = ShaderMaterial.new()
 	_enemy_mat.shader = shader
-	if albedo_tex != null:
-		_enemy_mat.set_shader_parameter("albedo_tex", albedo_tex)
-	_enemy_mat.set_shader_parameter("hip_y", hip_y)
-	_enemy_mat.set_shader_parameter("shoulder_x", shoulder_x)
-	_enemy_mat.set_shader_parameter("arm_top_y", 1.02)
+	_enemy_mat.set_shader_parameter("hip_y", SKELETON_HIP_Y)
+	_enemy_mat.set_shader_parameter("shoulder_x", SKELETON_SHOULDER_X)
+	_enemy_mat.set_shader_parameter("arm_top_y", SKELETON_ARM_TOP_Y)
 
 	_enemy_mm = MultiMesh.new()
 	_enemy_mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -138,90 +133,25 @@ func _build_multimeshes() -> void:
 	add_child(_shadow_mmi)
 
 
-func _build_skeleton_mesh_and_bounds() -> Dictionary:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+func get_skeleton_mesh() -> ArrayMesh:
+	if _enemy_mm != null and _enemy_mm.mesh is ArrayMesh:
+		return _enemy_mm.mesh as ArrayMesh
+	return load(SKELETON_MESH_PATH) as ArrayMesh
 
-	var albedo_tex: Texture2D = null
-	var leg_top_y: float = 0.42
-	var shoulder_x: float = 0.30
 
-	var skel_scene: PackedScene = load(SKELETON_MODEL_PATH)
-	if skel_scene != null:
-		var root: Node = skel_scene.instantiate()
-		var mesh_nodes: Array[Node] = root.find_children("*", "MeshInstance3D", true, false)
+func prepare_warmup(front_pos: Vector3) -> void:
+	if _enemy_mm == null or _shadow_mm == null:
+		return
+	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
+	_enemy_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+	_enemy_mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
+	_enemy_mm.visible_instance_count = maxi(active_count, 1)
+	_shadow_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+	_shadow_mm.visible_instance_count = maxi(active_count, 1)
 
-		for node: Node in mesh_nodes:
-			var mi: MeshInstance3D = node
-			if mi.mesh == null or mi.mesh.get_surface_count() == 0:
-				continue
 
-			var is_eye: bool = mi.name == "Skeleton_Minion_Eyes"
-			var is_left_arm: bool = mi.name == "Skeleton_Minion_ArmLeft"
-			var is_right_arm: bool = mi.name == "Skeleton_Minion_ArmRight"
-			var is_leg: bool = mi.name == "Skeleton_Minion_LegLeft" or mi.name == "Skeleton_Minion_LegRight"
-
-			if is_leg:
-				var leg_aabb: AABB = mi.mesh.get_aabb()
-				leg_top_y = maxf(leg_top_y, leg_aabb.end.y * SKELETON_SCALE)
-
-			if albedo_tex == null and not is_eye:
-				var mat: Material = mi.mesh.surface_get_material(0)
-				if mat is StandardMaterial3D and (mat as StandardMaterial3D).albedo_texture != null:
-					albedo_tex = (mat as StandardMaterial3D).albedo_texture
-
-			var arm_pivot := Vector3.ZERO
-			var arm_basis := Basis.IDENTITY
-			if is_left_arm:
-				arm_pivot = Vector3(0.14, 1.10, 0.0)
-				arm_basis = Basis.from_euler(Vector3(0.0, 0.38, -0.49))
-			elif is_right_arm:
-				arm_pivot = Vector3(-0.14, 1.10, 0.0)
-				arm_basis = Basis.from_euler(Vector3(0.0, -0.38, 0.49))
-
-			var vcolor := Color(0.0, 1.0, 1.0, 1.0) if is_eye else Color(1.0, 1.0, 1.0, 1.0)
-
-			for surf_idx: int in range(mi.mesh.get_surface_count()):
-				var arrays: Array = mi.mesh.surface_get_arrays(surf_idx)
-				if arrays.is_empty():
-					continue
-				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-				var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-				var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
-				var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
-				var has_norms: bool = norms.size() == verts.size()
-				var has_uvs: bool = uvs.size() == verts.size()
-				var count: int = indices.size() if not indices.is_empty() else verts.size()
-
-				for k: int in range(count):
-					var vi: int = indices[k] if not indices.is_empty() else k
-					var v: Vector3 = verts[vi]
-					var n: Vector3 = norms[vi] if has_norms else Vector3.UP
-					if is_left_arm or is_right_arm:
-						v = arm_pivot + arm_basis * (v - arm_pivot)
-						n = (arm_basis * n).normalized()
-					v *= SKELETON_SCALE
-
-					st.set_normal(n)
-					st.set_color(vcolor)
-					if has_uvs:
-						st.set_uv(uvs[vi])
-					else:
-						st.set_uv(Vector2.ZERO)
-					st.add_vertex(v)
-
-		root.free()
-	else:
-		push_error("Failed to load skeleton model: " + SKELETON_MODEL_PATH)
-
-	st.index()
-	var merged_mesh: ArrayMesh = st.commit()
-	return {
-		"mesh": merged_mesh,
-		"hip_y": clampf(leg_top_y, 0.36, 0.50),
-		"shoulder_x": shoulder_x,
-		"texture": albedo_tex,
-	}
+func finish_warmup() -> void:
+	_sync_multimesh_counts()
 
 
 func get_scaled_enemy_hp() -> float:

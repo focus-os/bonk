@@ -18,6 +18,12 @@ var _upgrade_levels: Dictionary = UpgradeConfig.default_levels()
 var _game_over: bool = false
 var _level_up_paused: bool = false
 
+var _warmup_layer: CanvasLayer
+var _warmup_curtain: ColorRect
+var _warmup_frames_left: int = 0
+var _warmup_fade_timer: float = 0.0
+const WARMUP_FADE_DURATION: float = 0.25
+
 
 func _ready() -> void:
 	arena = ArenaBuilder.new()
@@ -63,6 +69,8 @@ func _ready() -> void:
 
 	controls.move_changed.connect(player.set_move_input)
 	controls.jump_pressed.connect(player.trigger_jump)
+	controls.slide_changed.connect(player.set_slide_held)
+	controls.look_delta.connect(player.add_look_delta)
 	controls.spawn_burst_requested.connect(_on_spawn_burst_requested)
 	controls.restart_requested.connect(restart_game)
 	controls.upgrade_selected.connect(_on_upgrade_selected)
@@ -82,6 +90,52 @@ func _ready() -> void:
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
+
+	_begin_shader_warmup()
+
+
+func _begin_shader_warmup() -> void:
+	_warmup_layer = CanvasLayer.new()
+	_warmup_layer.name = "WarmupCurtainLayer"
+	_warmup_layer.layer = 100
+	add_child(_warmup_layer)
+
+	_warmup_curtain = ColorRect.new()
+	_warmup_curtain.color = Color(0.0, 0.0, 0.0, 1.0)
+	_warmup_curtain.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_warmup_curtain.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_warmup_layer.add_child(_warmup_curtain)
+
+	var cam: Camera3D = player.get_camera()
+	var front_pos: Vector3 = player.global_position + Vector3(0.0, 1.5, -4.0)
+	if cam != null:
+		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
+
+	enemy_pool.prepare_warmup(front_pos)
+	projectile_pool.prepare_warmup(front_pos)
+	pickup_pool.prepare_warmup(front_pos)
+	_warmup_frames_left = 2
+	_warmup_fade_timer = WARMUP_FADE_DURATION
+
+
+func _process(delta: float) -> void:
+	if _warmup_layer == null:
+		return
+	if _warmup_frames_left > 0:
+		_warmup_frames_left -= 1
+		if _warmup_frames_left == 0:
+			enemy_pool.finish_warmup()
+			projectile_pool.finish_warmup()
+			pickup_pool.finish_warmup()
+		return
+	if _warmup_fade_timer > 0.0:
+		_warmup_fade_timer = maxf(_warmup_fade_timer - delta, 0.0)
+		var alpha: float = clampf(_warmup_fade_timer / WARMUP_FADE_DURATION, 0.0, 1.0)
+		_warmup_curtain.color.a = alpha
+		if _warmup_fade_timer <= 0.0:
+			_warmup_layer.queue_free()
+			_warmup_layer = null
+			_warmup_curtain = null
 
 
 func _physics_process(delta: float) -> void:

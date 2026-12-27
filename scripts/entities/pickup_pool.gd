@@ -133,6 +133,19 @@ func _sync_multimesh_count() -> void:
 		_gem_mm.visible_instance_count = active_count
 
 
+func prepare_warmup(front_pos: Vector3) -> void:
+	if _gem_mm == null:
+		return
+	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
+	_gem_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+	_gem_mm.set_instance_color(0, GEM_COLOR_CYAN)
+	_gem_mm.visible_instance_count = maxi(active_count, 1)
+
+
+func finish_warmup() -> void:
+	_sync_multimesh_count()
+
+
 func reset_pool() -> void:
 	active_count = 0
 	_sync_multimesh_count()
