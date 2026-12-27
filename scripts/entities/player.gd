@@ -30,8 +30,11 @@ const CAM_MIN_HEIGHT_ABOVE_GROUND: float = 2.2
 const BASE_MAX_HP: float = 100.0
 const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
-const BODY_BASE_COLOR := Color(0.98, 0.46, 0.20)
-const BODY_FLASH_COLOR := Color(1.0, 0.08, 0.08)
+const HERO_MODEL_PATH: String = "res://assets/kaykit/Barbarian.glb"
+const HERO_MODEL_SCALE: float = 0.85
+const HERO_HIDDEN_MESHES: Array[String] = ["1H_Axe_Offhand", "2H_Axe", "Mug"]
+const BODY_FLASH_COLOR := Color(1.0, 0.22, 0.22)
+const BODY_FLASH_EMISSION := Color(0.95, 0.10, 0.08)
 
 var max_hp: float = BASE_MAX_HP
 var hp: float = BASE_MAX_HP
@@ -46,8 +49,8 @@ var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
 var _facing_yaw: float = 0.0
 var _squash_scale: Vector3 = Vector3.ONE
-var _run_phase: float = 0.0
 var _hit_flash_timer: float = 0.0
+var _current_anim: String = ""
 
 var _cam_smooth_y: float = 0.0
 var _shake_intensity: float = 0.0
@@ -56,7 +59,9 @@ var _shake_duration: float = 0.0
 var _shake_rng := RandomNumberGenerator.new()
 
 var _visual_root: Node3D
-var _body_mat: StandardMaterial3D
+var _hero_instance: Node3D
+var _anim_player: AnimationPlayer
+var _hero_mat: StandardMaterial3D
 var _shadow_mesh: MeshInstance3D
 var _shadow_mat: StandardMaterial3D
 var _camera: Camera3D
@@ -112,8 +117,7 @@ func take_damage(amount: float) -> bool:
 	hp = maxf(hp - amount, 0.0)
 	invuln_timer = INVULN_DURATION
 	_hit_flash_timer = HIT_FLASH_DURATION
-	if _body_mat != null:
-		_body_mat.albedo_color = BODY_FLASH_COLOR
+	_apply_hit_flash(1.0)
 	add_screen_shake(0.32, 0.16)
 	hp_changed.emit(hp, max_hp)
 	damaged.emit(amount)
@@ -132,7 +136,6 @@ func reset_player() -> void:
 	_jump_buffer_timer = 0.0
 	_facing_yaw = 0.0
 	_squash_scale = Vector3.ONE
-	_run_phase = 0.0
 	move_speed_mult = 1.0
 	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS
 	max_hp = BASE_MAX_HP
@@ -142,8 +145,9 @@ func reset_player() -> void:
 	_shake_intensity = 0.0
 	_shake_timer = 0.0
 	_shake_duration = 0.0
-	if _body_mat != null:
-		_body_mat.albedo_color = BODY_BASE_COLOR
+	_apply_hit_flash(0.0)
+	_current_anim = ""
+	_play_anim("Idle", 1.0)
 	if _visual_root != null:
 		_visual_root.position.y = 0.0
 		_visual_root.rotation = Vector3.ZERO
@@ -169,58 +173,69 @@ func _build_visuals() -> void:
 	_visual_root.name = "VisualRoot"
 	add_child(_visual_root)
 
-	var body_mesh := CapsuleMesh.new()
-	body_mesh.radius = 0.52
-	body_mesh.height = 1.76
-	body_mesh.radial_segments = 12
-	body_mesh.rings = 3
+	var hero_scene: PackedScene = load(HERO_MODEL_PATH)
+	if hero_scene != null:
+		var inst: Node = hero_scene.instantiate()
+		if inst is Node3D:
+			_hero_instance = inst
+			_hero_instance.name = "KayKitHero"
+			# KayKit Barbarian faces +Z; rotate 180° so front aligns with -Z facing yaw.
+			_hero_instance.rotation.y = PI
+			_hero_instance.scale = Vector3.ONE * HERO_MODEL_SCALE
+			_hero_instance.position = Vector3.ZERO
+			_visual_root.add_child(_hero_instance)
 
-	_body_mat = StandardMaterial3D.new()
-	_body_mat.albedo_color = BODY_BASE_COLOR
-	_body_mat.roughness = 1.0
-	_body_mat.metallic = 0.0
+			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
+			for node: Node in meshes:
+				var mi: MeshInstance3D = node
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				if HERO_HIDDEN_MESHES.has(mi.name):
+					mi.visible = false
+					continue
+				if _hero_mat == null and mi.mesh != null and mi.mesh.get_surface_count() > 0:
+					var base_mat: Material = mi.mesh.surface_get_material(0)
+					if base_mat is StandardMaterial3D:
+						_hero_mat = (base_mat as StandardMaterial3D).duplicate()
+						_hero_mat.roughness = 0.92
+						_hero_mat.metallic = 0.0
+						_hero_mat.albedo_color = Color.WHITE
+						_hero_mat.emission_enabled = false
+				if _hero_mat != null:
+					mi.material_override = _hero_mat
 
-	var body := MeshInstance3D.new()
-	body.name = "Body"
-	body.mesh = body_mesh
-	body.material_override = _body_mat
-	body.position = Vector3(0.0, 0.88, 0.0)
-	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_visual_root.add_child(body)
+			var anim_nodes: Array[Node] = _hero_instance.find_children("*", "AnimationPlayer", true, false)
+			if not anim_nodes.is_empty():
+				_anim_player = anim_nodes[0]
+				for loop_name: String in ["Idle", "Running_A", "Jump_Idle"]:
+					if _anim_player.has_animation(loop_name):
+						var anim: Animation = _anim_player.get_animation(loop_name)
+						anim.loop_mode = Animation.LOOP_LINEAR
+				_play_anim("Idle", 1.0)
+	else:
+		push_error("Failed to load hero model: " + HERO_MODEL_PATH)
 
-	# Dark frame + bright visor strip on -Z face to show facing direction clearly.
-	var frame_mesh := BoxMesh.new()
-	frame_mesh.size = Vector3(0.72, 0.24, 0.22)
 
-	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.11, 0.14, 0.20)
-	frame_mat.roughness = 1.0
-	frame_mat.metallic = 0.0
+func _apply_hit_flash(amount: float) -> void:
+	if _hero_mat == null:
+		return
+	var t: float = clampf(amount, 0.0, 1.0)
+	_hero_mat.albedo_color = Color.WHITE.lerp(BODY_FLASH_COLOR, t)
+	if t > 0.001:
+		_hero_mat.emission_enabled = true
+		_hero_mat.emission = BODY_FLASH_EMISSION
+		_hero_mat.emission_energy_multiplier = t * 1.15
+	else:
+		_hero_mat.emission_enabled = false
+		_hero_mat.emission_energy_multiplier = 0.0
 
-	var visor_frame := MeshInstance3D.new()
-	visor_frame.name = "VisorFrame"
-	visor_frame.mesh = frame_mesh
-	visor_frame.material_override = frame_mat
-	visor_frame.position = Vector3(0.0, 1.24, -0.43)
-	visor_frame.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_visual_root.add_child(visor_frame)
 
-	var lens_mesh := BoxMesh.new()
-	lens_mesh.size = Vector3(0.58, 0.13, 0.08)
-
-	var lens_mat := StandardMaterial3D.new()
-	lens_mat.albedo_color = Color(0.45, 0.94, 1.0)
-	lens_mat.roughness = 1.0
-	lens_mat.metallic = 0.0
-	lens_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-
-	var visor_lens := MeshInstance3D.new()
-	visor_lens.name = "VisorLens"
-	visor_lens.mesh = lens_mesh
-	visor_lens.material_override = lens_mat
-	visor_lens.position = Vector3(0.0, 1.24, -0.52)
-	visor_lens.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	_visual_root.add_child(visor_lens)
+func _play_anim(anim_name: String, speed_scale: float = 1.0, blend: float = 0.12) -> void:
+	if _anim_player == null or not _anim_player.has_animation(anim_name):
+		return
+	_anim_player.speed_scale = speed_scale
+	if _current_anim != anim_name or not _anim_player.is_playing():
+		_current_anim = anim_name
+		_anim_player.play(anim_name, blend)
 
 
 func _build_shadow() -> void:
@@ -266,9 +281,7 @@ func _physics_process(delta: float) -> void:
 
 	if _hit_flash_timer > 0.0:
 		_hit_flash_timer = maxf(_hit_flash_timer - dt, 0.0)
-		if _body_mat != null:
-			var t: float = _hit_flash_timer / HIT_FLASH_DURATION
-			_body_mat.albedo_color = BODY_BASE_COLOR.lerp(BODY_FLASH_COLOR, t)
+		_apply_hit_flash(_hit_flash_timer / HIT_FLASH_DURATION)
 
 	if _jump_buffer_timer > 0.0:
 		_jump_buffer_timer = maxf(_jump_buffer_timer - dt, 0.0)
@@ -379,16 +392,18 @@ func _update_visuals(dt: float, horiz_vel: Vector3) -> void:
 	var spring_alpha: float = 1.0 - exp(-14.0 * dt)
 	_squash_scale = _squash_scale.lerp(Vector3.ONE, spring_alpha)
 
-	var bob_y: float = 0.0
 	var lean_x: float = 0.0
-	if _grounded and speed > 0.6:
-		_run_phase += dt * lerpf(8.0, 15.0, clampf(speed / BASE_MOVE_SPEED, 0.0, 1.0))
-		bob_y = absf(sin(_run_phase)) * 0.10 * clampf(speed / BASE_MOVE_SPEED, 0.0, 1.0)
-		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.2) * 0.12
-	else:
+	if not _grounded:
+		_play_anim("Jump_Idle", 1.0, 0.10)
 		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.0) * 0.08
+	elif speed > 0.6:
+		var anim_spd: float = clampf((speed / BASE_MOVE_SPEED) * 1.15, 0.85, 1.85)
+		_play_anim("Running_A", anim_spd, 0.12)
+		lean_x = -clampf(speed / BASE_MOVE_SPEED, 0.0, 1.2) * 0.06
+	else:
+		_play_anim("Idle", 1.0, 0.14)
 
-	_visual_root.position.y = bob_y
+	_visual_root.position.y = 0.0
 	_visual_root.scale = _squash_scale
 	_visual_root.rotation.x = lerp_angle(_visual_root.rotation.x, lean_x, 1.0 - exp(-12.0 * dt))
 

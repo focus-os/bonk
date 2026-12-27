@@ -9,21 +9,25 @@ const SPAWN_CLEARING_RADIUS: float = 14.0
 const RING_SEGMENTS: int = 96
 
 
+const GRASS_TUFT_COUNT: int = 250
+
+
 func _ready() -> void:
 	_build_environment()
 	_build_terrain()
 	_build_boundary_ring()
 	_build_props()
+	_build_grass_tufts()
 
 
 func _build_environment() -> void:
 	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color(0.24, 0.56, 0.90)
-	sky_mat.sky_horizon_color = Color(0.75, 0.88, 0.97)
-	sky_mat.ground_horizon_color = Color(0.70, 0.82, 0.82)
-	sky_mat.ground_bottom_color = Color(0.32, 0.44, 0.34)
-	sky_mat.sun_angle_max = 28.0
-	sky_mat.sun_curve = 0.12
+	sky_mat.sky_top_color = Color(0.28, 0.56, 0.88)
+	sky_mat.sky_horizon_color = Color(0.98, 0.85, 0.62)
+	sky_mat.ground_horizon_color = Color(0.91, 0.78, 0.55)
+	sky_mat.ground_bottom_color = Color(0.42, 0.39, 0.24)
+	sky_mat.sun_angle_max = 36.0
+	sky_mat.sun_curve = 0.14
 
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
@@ -32,14 +36,14 @@ func _build_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_sky_contribution = 0.65
-	env.ambient_light_energy = 0.65
+	env.ambient_light_sky_contribution = 0.72
+	env.ambient_light_energy = 0.72
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	env.fog_enabled = true
 	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color(0.76, 0.88, 0.96)
-	env.fog_depth_begin = 85.0
-	env.fog_depth_end = 195.0
+	env.fog_light_color = Color(0.96, 0.84, 0.64)
+	env.fog_depth_begin = 45.0
+	env.fog_depth_end = 115.0
 	env.fog_sky_affect = 0.0
 
 	var world_env := WorldEnvironment.new()
@@ -50,9 +54,9 @@ func _build_environment() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
 	sun.shadow_enabled = false
-	sun.light_color = Color(1.0, 0.96, 0.88)
-	sun.light_energy = 1.15
-	sun.rotation_degrees = Vector3(-48.0, -38.0, 0.0)
+	sun.light_color = Color(1.0, 0.953, 0.839)
+	sun.light_energy = 1.32
+	sun.rotation_degrees = Vector3(-42.0, -34.0, 0.0)
 	add_child(sun)
 
 
@@ -125,31 +129,32 @@ func _sample_terrain_color(
 	gz: int,
 	tri_idx: int
 ) -> Color:
-	var low_grass := Color(0.28, 0.56, 0.26)
-	var mid_grass := Color(0.41, 0.67, 0.30)
-	var sunlit_hill := Color(0.58, 0.71, 0.35)
-	var warm_rock := Color(0.64, 0.56, 0.44)
+	# Rich sunlit Megabonk-style highland biome palette.
+	var low_grass := Color(0.22, 0.48, 0.20)
+	var mid_grass := Color(0.45, 0.63, 0.24)
+	var sunlit_ochre := Color(0.74, 0.64, 0.31)
+	var sandstone := Color(0.72, 0.55, 0.35)
 
 	var h_norm: float = clampf((center.y + 4.5) / 11.5, 0.0, 1.0)
-	var color: Color = low_grass.lerp(mid_grass, smoothstep(0.0, 0.52, h_norm))
-	color = color.lerp(sunlit_hill, smoothstep(0.45, 0.80, h_norm))
-	color = color.lerp(warm_rock, smoothstep(0.72, 1.0, h_norm))
+	var color: Color = low_grass.lerp(mid_grass, smoothstep(0.0, 0.48, h_norm))
+	color = color.lerp(sunlit_ochre, smoothstep(0.44, 0.78, h_norm))
+	color = color.lerp(sandstone, smoothstep(0.72, 1.0, h_norm))
 
-	# Blend subtle warm rock onto steeper slopes for readable topography.
+	# Blend warm sandstone onto steeper slopes for readable topography.
 	var slope: float = 1.0 - clampf(normal.y, 0.0, 1.0)
-	color = color.lerp(warm_rock, smoothstep(0.10, 0.36, slope) * 0.6)
+	color = color.lerp(sandstone, smoothstep(0.10, 0.36, slope) * 0.65)
 
-	# Soft sandy clearing ring right around spawn for immediate visual grounding.
+	# Warm golden-olive clearing around spawn for immediate visual grounding.
 	var r: float = sqrt(center.x * center.x + center.z * center.z)
-	var spawn_blend: float = 1.0 - smoothstep(4.5, 11.0, r)
-	color = color.lerp(Color(0.54, 0.72, 0.36), spawn_blend * 0.55)
+	var spawn_blend: float = 1.0 - smoothstep(4.5, 11.5, r)
+	color = color.lerp(Color(0.62, 0.66, 0.30), spawn_blend * 0.50)
 
 	# Deterministic subtle per-facet jitter to accentuate low-poly triangles.
 	var hash_val: float = fposmod(
 		sin(float(gx) * 12.9898 + float(gz) * 78.233 + float(tri_idx) * 37.719) * 43758.5453,
 		1.0
 	)
-	var shade: float = lerpf(0.955, 1.045, hash_val)
+	var shade: float = lerpf(0.95, 1.05, hash_val)
 	return Color(
 		clampf(color.r * shade, 0.0, 1.0),
 		clampf(color.g * shade, 0.0, 1.0),
@@ -163,9 +168,9 @@ func _build_boundary_ring() -> void:
 
 	var inner_r: float = TerrainMath.ARENA_RADIUS - 0.55
 	var outer_r: float = TerrainMath.ARENA_RADIUS + 0.55
-	var wall_height: float = 1.35
-	var band_color := Color(0.96, 0.52, 0.24)
-	var cap_color := Color(1.0, 0.80, 0.42)
+	var wall_height: float = 1.45
+	var band_color := Color(0.24, 0.22, 0.21)
+	var cap_color := Color(0.42, 0.38, 0.34)
 
 	for i: int in range(RING_SEGMENTS):
 		var a0: float = TAU * float(i) / float(RING_SEGMENTS)
@@ -319,6 +324,87 @@ func _build_props() -> void:
 	add_child(rocks_node)
 
 
+func _build_grass_tufts() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 808135
+
+	var grass_mm := MultiMesh.new()
+	grass_mm.transform_format = MultiMesh.TRANSFORM_3D
+	grass_mm.use_colors = true
+	grass_mm.mesh = _build_grass_tuft_mesh()
+	grass_mm.instance_count = GRASS_TUFT_COUNT
+
+	for i: int in range(GRASS_TUFT_COUNT):
+		var angle: float = rng.randf_range(0.0, TAU)
+		var dist: float = sqrt(rng.randf()) * (TerrainMath.ARENA_RADIUS - 4.0)
+		var px: float = cos(angle) * dist
+		var pz: float = sin(angle) * dist
+		var h: float = TerrainMath.get_height(px, pz)
+		var s: float = rng.randf_range(0.75, 1.45)
+		var yaw: float = rng.randf_range(0.0, TAU)
+		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.35), s))
+		grass_mm.set_instance_transform(i, Transform3D(basis, Vector3(px, h - 0.05, pz)))
+
+		# Blend grass tuft tint slightly warmer on high ochre hills.
+		var h_t: float = clampf((h + 2.0) / 8.0, 0.0, 1.0)
+		var base_col := Color(0.32, 0.58, 0.20).lerp(Color(0.68, 0.66, 0.26), h_t)
+		var shade: float = rng.randf_range(0.90, 1.12)
+		grass_mm.set_instance_color(i, Color(
+			clampf(base_col.r * shade, 0.0, 1.0),
+			clampf(base_col.g * shade, 0.0, 1.0),
+			clampf(base_col.b * shade, 0.0, 1.0)
+		))
+
+	var grass_mat := StandardMaterial3D.new()
+	grass_mat.vertex_color_use_as_albedo = true
+	grass_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	grass_mat.roughness = 1.0
+	grass_mat.metallic = 0.0
+
+	var grass_node := MultiMeshInstance3D.new()
+	grass_node.name = "GrassTufts"
+	grass_node.multimesh = grass_mm
+	grass_node.material_override = grass_mat
+	grass_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(grass_node)
+
+
+func _build_grass_tuft_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Three small splayed triangular grass blades per tuft (9 verts total).
+	var col_base := Color(0.75, 0.75, 0.75)
+	var col_tip := Color(1.0, 1.0, 1.0)
+	for b: int in range(3):
+		var a: float = (float(b) / 3.0) * TAU + 0.25
+		var dir_x: float = cos(a)
+		var dir_z: float = sin(a)
+		var side_x: float = -dir_z * 0.14
+		var side_z: float = dir_x * 0.14
+		var height: float = 0.56 + float(b % 2) * 0.14
+		var lean: float = 0.18
+
+		var p0 := Vector3(side_x, 0.0, side_z)
+		var p1 := Vector3(-side_x, 0.0, -side_z)
+		var tip := Vector3(dir_x * lean, height, dir_z * lean)
+		var n: Vector3 = (p1 - p0).cross(tip - p0).normalized()
+
+		st.set_normal(n)
+		st.set_color(col_base)
+		st.add_vertex(p0)
+
+		st.set_normal(n)
+		st.set_color(col_base)
+		st.add_vertex(p1)
+
+		st.set_normal(n)
+		st.set_color(col_tip)
+		st.add_vertex(tip)
+
+	return st.commit()
+
+
 func _is_too_close(candidate: Vector2, existing: Array[Vector2], min_dist: float) -> bool:
 	var min_sq: float = min_dist * min_dist
 	for p: Vector2 in existing:
@@ -332,11 +418,11 @@ func _build_pine_tree_mesh() -> ArrayMesh:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	# Trunk (6-sided cylinder).
-	_add_cylinder_prism(st, 0.0, 1.55, 0.34, 0.28, 6, Color(0.42, 0.27, 0.16))
-	# Three tiered pine cones.
-	_add_cone(st, 1.25, 3.65, 1.85, 6, Color(0.14, 0.38, 0.20))
-	_add_cone(st, 2.55, 4.95, 1.48, 6, Color(0.17, 0.45, 0.22))
-	_add_cone(st, 3.85, 6.20, 1.05, 6, Color(0.22, 0.52, 0.25))
+	_add_cylinder_prism(st, 0.0, 1.55, 0.34, 0.28, 6, Color(0.44, 0.27, 0.15))
+	# Three tiered warm sunlit pine cones.
+	_add_cone(st, 1.25, 3.65, 1.85, 6, Color(0.16, 0.38, 0.17))
+	_add_cone(st, 2.55, 4.95, 1.48, 6, Color(0.21, 0.45, 0.19))
+	_add_cone(st, 3.85, 6.20, 1.05, 6, Color(0.29, 0.54, 0.22))
 
 	return st.commit()
 
@@ -358,9 +444,9 @@ func _build_rock_mesh() -> ArrayMesh:
 		base_pts.append(Vector3(cos(a) * r_base, 0.0, sin(a) * r_base))
 		top_pts.append(Vector3(cos(a + 0.14) * r_mid, h_mid, sin(a + 0.14) * r_mid))
 
-	var base_col := Color(0.50, 0.50, 0.48)
-	var mid_col := Color(0.58, 0.57, 0.54)
-	var top_col := Color(0.66, 0.65, 0.61)
+	var base_col := Color(0.46, 0.40, 0.34)
+	var mid_col := Color(0.58, 0.50, 0.41)
+	var top_col := Color(0.68, 0.60, 0.48)
 
 	for i: int in range(sides):
 		var ni: int = (i + 1) % sides

@@ -10,9 +10,10 @@ const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
 const PLAYER_DODGE_HEIGHT: float = 1.6
 
-const ENEMY_COLOR_A := Color(0.95, 0.24, 0.14)
-const ENEMY_COLOR_B := Color(0.98, 0.36, 0.16)
-const FLASH_COLOR := Color(1.0, 1.0, 1.0)
+const SKELETON_MODEL_PATH: String = "res://assets/kaykit/Skeleton_Minion.glb"
+const SKELETON_TEX_PATH: String = "res://assets/kaykit/Skeleton_Minion_skeleton_texture.png"
+const SKELETON_SHADER_PATH: String = "res://scripts/shaders/skeleton_horde.gdshader"
+const SKELETON_SCALE: float = 0.78
 
 var pos_x: PackedFloat32Array = PackedFloat32Array()
 var pos_z: PackedFloat32Array = PackedFloat32Array()
@@ -25,17 +26,18 @@ var flash_timer: PackedFloat32Array = PackedFloat32Array()
 var hop_phase: PackedFloat32Array = PackedFloat32Array()
 var club_hit_cd: PackedFloat32Array = PackedFloat32Array()
 var active_count: int = 0
+var elapsed_time: float = 0.0
 
 var spatial_grid: SpatialGrid
 
 var _enemy_mmi: MultiMeshInstance3D
 var _enemy_mm: MultiMesh
+var _enemy_mat: ShaderMaterial
 var _shadow_mmi: MultiMeshInstance3D
 var _shadow_mm: MultiMesh
 
 var _neighbor_buf: Array[int] = []
 var _rng := RandomNumberGenerator.new()
-var _elapsed_time: float = 0.0
 var _spawn_timer: float = 0.0
 
 var _enemy_radius: float = float(CombatConfig.ENEMY_DEFAULTS["radius"])
@@ -74,23 +76,35 @@ func _allocate() -> void:
 func _build_multimeshes() -> void:
 	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
 
-	var enemy_mat := StandardMaterial3D.new()
-	enemy_mat.albedo_color = Color.WHITE
-	enemy_mat.vertex_color_use_as_albedo = true
-	enemy_mat.roughness = 1.0
-	enemy_mat.metallic = 0.0
+	var build_info: Dictionary = _build_skeleton_mesh_and_bounds()
+	var skel_mesh: ArrayMesh = build_info["mesh"]
+	var hip_y: float = float(build_info["hip_y"])
+	var shoulder_x: float = float(build_info["shoulder_x"])
+	var albedo_tex: Texture2D = build_info["texture"]
+	if albedo_tex == null:
+		albedo_tex = load(SKELETON_TEX_PATH)
+
+	var shader: Shader = load(SKELETON_SHADER_PATH)
+	_enemy_mat = ShaderMaterial.new()
+	_enemy_mat.shader = shader
+	if albedo_tex != null:
+		_enemy_mat.set_shader_parameter("albedo_tex", albedo_tex)
+	_enemy_mat.set_shader_parameter("hip_y", hip_y)
+	_enemy_mat.set_shader_parameter("shoulder_x", shoulder_x)
+	_enemy_mat.set_shader_parameter("arm_top_y", 1.02)
 
 	_enemy_mm = MultiMesh.new()
 	_enemy_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_enemy_mm.use_colors = true
-	_enemy_mm.mesh = _build_enemy_mesh()
+	_enemy_mm.use_colors = false
+	_enemy_mm.use_custom_data = true
+	_enemy_mm.mesh = skel_mesh
 	_enemy_mm.instance_count = CombatConfig.MAX_ENEMIES
 	_enemy_mm.visible_instance_count = 0
 
 	_enemy_mmi = MultiMeshInstance3D.new()
 	_enemy_mmi.name = "EnemiesMultiMesh"
 	_enemy_mmi.multimesh = _enemy_mm
-	_enemy_mmi.material_override = enemy_mat
+	_enemy_mmi.material_override = _enemy_mat
 	_enemy_mmi.custom_aabb = arena_aabb
 	_enemy_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_enemy_mmi)
@@ -105,7 +119,7 @@ func _build_multimeshes() -> void:
 	var shadow_mat := StandardMaterial3D.new()
 	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shadow_mat.albedo_color = Color(0.04, 0.08, 0.12, 0.34)
+	shadow_mat.albedo_color = Color(0.08, 0.06, 0.04, 0.34)
 	shadow_mat.roughness = 1.0
 	shadow_mat.metallic = 0.0
 
@@ -124,92 +138,103 @@ func _build_multimeshes() -> void:
 	add_child(_shadow_mmi)
 
 
-func _build_enemy_mesh() -> ArrayMesh:
+func _build_skeleton_mesh_and_bounds() -> Dictionary:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	# Neutral white vertex color so MultiMesh instance color drives base tint and pure-white hit flash.
-	var white := Color.WHITE
+	var albedo_tex: Texture2D = null
+	var leg_top_y: float = 0.42
+	var shoulder_x: float = 0.30
 
-	# Chunky main body cube (slightly wider at shoulders for a bold hostile silhouette).
-	_add_tapered_box(st, 0.0, 1.08, 0.44, 0.42, 0.56, 0.48, white)
-	# Stubby head block.
-	_add_tapered_box(st, 1.02, 1.46, 0.38, 0.34, 0.32, 0.30, white)
-	# Pair of chunky low-poly horns sweeping slightly outward.
-	_add_horn(st, -0.26, 1.38, 0.0, -0.14, 0.36, 0.12, white)
-	_add_horn(st, 0.26, 1.38, 0.0, 0.14, 0.36, 0.12, white)
+	var skel_scene: PackedScene = load(SKELETON_MODEL_PATH)
+	if skel_scene != null:
+		var root: Node = skel_scene.instantiate()
+		var mesh_nodes: Array[Node] = root.find_children("*", "MeshInstance3D", true, false)
 
-	return st.commit()
+		for node: Node in mesh_nodes:
+			var mi: MeshInstance3D = node
+			if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+				continue
+
+			var is_eye: bool = mi.name == "Skeleton_Minion_Eyes"
+			var is_left_arm: bool = mi.name == "Skeleton_Minion_ArmLeft"
+			var is_right_arm: bool = mi.name == "Skeleton_Minion_ArmRight"
+			var is_leg: bool = mi.name == "Skeleton_Minion_LegLeft" or mi.name == "Skeleton_Minion_LegRight"
+
+			if is_leg:
+				var leg_aabb: AABB = mi.mesh.get_aabb()
+				leg_top_y = maxf(leg_top_y, leg_aabb.end.y * SKELETON_SCALE)
+
+			if albedo_tex == null and not is_eye:
+				var mat: Material = mi.mesh.surface_get_material(0)
+				if mat is StandardMaterial3D and (mat as StandardMaterial3D).albedo_texture != null:
+					albedo_tex = (mat as StandardMaterial3D).albedo_texture
+
+			var arm_pivot := Vector3.ZERO
+			var arm_basis := Basis.IDENTITY
+			if is_left_arm:
+				arm_pivot = Vector3(0.14, 1.10, 0.0)
+				arm_basis = Basis.from_euler(Vector3(0.0, 0.38, -0.49))
+			elif is_right_arm:
+				arm_pivot = Vector3(-0.14, 1.10, 0.0)
+				arm_basis = Basis.from_euler(Vector3(0.0, -0.38, 0.49))
+
+			var vcolor := Color(0.0, 1.0, 1.0, 1.0) if is_eye else Color(1.0, 1.0, 1.0, 1.0)
+
+			for surf_idx: int in range(mi.mesh.get_surface_count()):
+				var arrays: Array = mi.mesh.surface_get_arrays(surf_idx)
+				if arrays.is_empty():
+					continue
+				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+				var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+				var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+				var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+				var has_norms: bool = norms.size() == verts.size()
+				var has_uvs: bool = uvs.size() == verts.size()
+				var count: int = indices.size() if not indices.is_empty() else verts.size()
+
+				for k: int in range(count):
+					var vi: int = indices[k] if not indices.is_empty() else k
+					var v: Vector3 = verts[vi]
+					var n: Vector3 = norms[vi] if has_norms else Vector3.UP
+					if is_left_arm or is_right_arm:
+						v = arm_pivot + arm_basis * (v - arm_pivot)
+						n = (arm_basis * n).normalized()
+					v *= SKELETON_SCALE
+
+					st.set_normal(n)
+					st.set_color(vcolor)
+					if has_uvs:
+						st.set_uv(uvs[vi])
+					else:
+						st.set_uv(Vector2.ZERO)
+					st.add_vertex(v)
+
+		root.free()
+	else:
+		push_error("Failed to load skeleton model: " + SKELETON_MODEL_PATH)
+
+	st.index()
+	var merged_mesh: ArrayMesh = st.commit()
+	return {
+		"mesh": merged_mesh,
+		"hip_y": clampf(leg_top_y, 0.36, 0.50),
+		"shoulder_x": shoulder_x,
+		"texture": albedo_tex,
+	}
 
 
-func _add_tapered_box(
-	st: SurfaceTool,
-	y_bot: float,
-	y_top: float,
-	bx: float,
-	bz: float,
-	tx: float,
-	tz: float,
-	color: Color
-) -> void:
-	var b0 := Vector3(-bx, y_bot, -bz)
-	var b1 := Vector3(bx, y_bot, -bz)
-	var b2 := Vector3(bx, y_bot, bz)
-	var b3 := Vector3(-bx, y_bot, bz)
-
-	var t0 := Vector3(-tx, y_top, -tz)
-	var t1 := Vector3(tx, y_top, -tz)
-	var t2 := Vector3(tx, y_top, tz)
-	var t3 := Vector3(-tx, y_top, tz)
-
-	# Front, right, back, left, top, bottom.
-	_add_flat_quad(st, t0, b0, b1, t1, color)
-	_add_flat_quad(st, t1, b1, b2, t2, color)
-	_add_flat_quad(st, t2, b2, b3, t3, color)
-	_add_flat_quad(st, t3, b3, b0, t0, color)
-	_add_flat_quad(st, t3, t0, t1, t2, color)
-	_add_flat_quad(st, b0, b3, b2, b1, color)
+func get_scaled_enemy_hp() -> float:
+	var tier: float = floor(maxf(elapsed_time, 0.0) / 30.0)
+	var per_tier: float = float(CombatConfig.ENEMY_DEFAULTS["hp_scale_per_30s"])
+	return _enemy_max_hp * (1.0 + per_tier * tier)
 
 
-func _add_horn(
-	st: SurfaceTool,
-	cx: float,
-	cy: float,
-	cz: float,
-	lean_x: float,
-	height: float,
-	radius: float,
-	color: Color
-) -> void:
-	var apex := Vector3(cx + lean_x, cy + height, cz - 0.06)
-	var p0 := Vector3(cx - radius, cy, cz - radius)
-	var p1 := Vector3(cx + radius, cy, cz - radius)
-	var p2 := Vector3(cx + radius, cy, cz + radius)
-	var p3 := Vector3(cx - radius, cy, cz + radius)
-	_add_flat_tri(st, apex, p0, p1, color)
-	_add_flat_tri(st, apex, p1, p2, color)
-	_add_flat_tri(st, apex, p2, p3, color)
-	_add_flat_tri(st, apex, p3, p0, color)
-
-
-func _add_flat_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
-	_add_flat_tri(st, a, b, c, color)
-	_add_flat_tri(st, a, c, d, color)
-
-
-func _add_flat_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
-	var normal: Vector3 = (c - a).cross(b - a).normalized()
-	st.set_normal(normal)
-	st.set_color(color)
-	st.add_vertex(a)
-
-	st.set_normal(normal)
-	st.set_color(color)
-	st.add_vertex(b)
-
-	st.set_normal(normal)
-	st.set_color(color)
-	st.add_vertex(c)
+func get_scaled_enemy_speed() -> float:
+	var per_min: float = float(CombatConfig.ENEMY_DEFAULTS["speed_scale_per_min"])
+	var max_mult: float = float(CombatConfig.ENEMY_DEFAULTS["speed_scale_max_mult"])
+	var mult: float = minf(1.0 + per_min * (maxf(elapsed_time, 0.0) / 60.0), max_mult)
+	return _enemy_speed * mult
 
 
 func _sync_multimesh_counts() -> void:
@@ -221,7 +246,7 @@ func _sync_multimesh_counts() -> void:
 
 func reset_pool() -> void:
 	active_count = 0
-	_elapsed_time = 0.0
+	elapsed_time = 0.0
 	_spawn_timer = 0.25
 	spatial_grid.clear()
 	_sync_multimesh_counts()
@@ -251,7 +276,7 @@ func spawn_at(x: float, z: float) -> int:
 	vel_z[idx] = 0.0
 	kb_x[idx] = 0.0
 	kb_z[idx] = 0.0
-	hp[idx] = _enemy_max_hp
+	hp[idx] = get_scaled_enemy_hp()
 	flash_timer[idx] = 0.0
 	hop_phase[idx] = _rng.randf_range(0.0, TAU)
 	club_hit_cd[idx] = 0.0
@@ -317,8 +342,9 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 	var player_pos: Vector3 = player.global_position
 
 	# Automatic wave spawner ramping smoothly from a gentle pack up to ~80 active enemies.
-	_elapsed_time += dt
-	var ramp_t: float = clampf(_elapsed_time / WAVE_RAMP_SECONDS, 0.0, 1.0)
+	elapsed_time += dt
+	var ramp_t: float = clampf(elapsed_time / WAVE_RAMP_SECONDS, 0.0, 1.0)
+	var cur_speed: float = get_scaled_enemy_speed()
 	var wave_target: int = int(round(lerpf(WAVE_START_CAP, WAVE_MAX_CAP, ramp_t)))
 	_spawn_timer -= dt
 	if _spawn_timer <= 0.0:
@@ -387,7 +413,7 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 		var desired_z: float = steer_z + sep_z
 		var desired_len_sq: float = desired_x * desired_x + desired_z * desired_z
 		if desired_len_sq > 0.0001:
-			var inv_len: float = _enemy_speed / sqrt(desired_len_sq)
+			var inv_len: float = cur_speed / sqrt(desired_len_sq)
 			vel_x[i] = desired_x * inv_len
 			vel_z[i] = desired_z * inv_len
 		else:
@@ -423,25 +449,17 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 				kb_z[i] -= (cdz / push_len) * 8.0
 
 		var ground_y: float = TerrainMath.get_height(px, pz)
-		var phase: float = hop_phase[i] + dt * 9.5
-		hop_phase[i] = phase
-		var hop_y: float = absf(sin(phase)) * 0.24
-		var wobble_z: float = sin(phase) * 0.13
-		var squash_y: float = 0.94 + absf(sin(phase)) * 0.12
-		var squash_xz: float = 1.04 - absf(sin(phase)) * 0.06
-		var yaw: float = atan2(-steer_x, -steer_z)
+		var phase: float = hop_phase[i]
+		# KayKit Skeleton_Minion faces +Z, so atan2(steer_x, steer_z) aims its front at the player.
+		var yaw: float = atan2(steer_x, steer_z)
 
 		if _enemy_mm != null:
-			var e_basis := Basis.from_euler(Vector3(0.0, yaw, wobble_z)).scaled(Vector3(squash_xz, squash_y, squash_xz))
-			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, ground_y + hop_y, pz)))
-			if flash_timer[i] > 0.0:
-				_enemy_mm.set_instance_color(i, FLASH_COLOR)
-			else:
-				_enemy_mm.set_instance_color(i, ENEMY_COLOR_A if (i & 1) == 0 else ENEMY_COLOR_B)
+			var e_basis := Basis(Vector3.UP, yaw)
+			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, ground_y, pz)))
+			var flash_amount: float = clampf(flash_timer[i] / HIT_FLASH_DURATION, 0.0, 1.0)
+			_enemy_mm.set_instance_custom_data(i, Color(flash_amount, phase, 1.0, 0.0))
 
 		if _shadow_mm != null:
-			var s_scale: float = clampf(1.0 - hop_y * 0.55, 0.72, 1.0)
-			var s_basis := Basis.IDENTITY.scaled(Vector3(s_scale, 1.0, s_scale))
-			_shadow_mm.set_instance_transform(i, Transform3D(s_basis, Vector3(px, ground_y + 0.05, pz)))
+			_shadow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(px, ground_y + 0.05, pz)))
 
 	_sync_multimesh_counts()

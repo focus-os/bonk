@@ -131,7 +131,8 @@ func _on_enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool) -> void:
 
 func _on_enemy_killed(world_pos: Vector3) -> void:
 	_kills += 1
-	pickup_pool.spawn_xp(world_pos.x, world_pos.z, UpgradeConfig.BASE_XP_PER_KILL)
+	var xp_val: int = UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)
+	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
 	sfx.play_enemy_kill()
 	player.add_screen_shake(0.18, 0.10)
 	controls.set_kills(_kills)

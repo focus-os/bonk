@@ -1,0 +1,14 @@
+KayKit Character Pack: Adventurers 1.0 & Skeletons 1.0
+Created/distributed by Kay Lousberg (https://www.kaylousberg.com)
+
+License: Creative Commons Zero v1.0 Universal (CC0 1.0)
+http://creativecommons.org/publicdomain/zero/1.0/
+
+This content is free to use in personal, educational, and commercial projects
+with no attribution required (crediting Kay Lousberg is optional).
+
+Files included (trimmed to minimal runtime subset):
+- Barbarian.glb (Adventurers pack, trimmed to Idle/Running_A/Jump_*/Hit_A/Death_A clips)
+- Skeleton_Minion.glb (Skeletons pack, static mesh only — GPU-animated via MultiMesh shader)
+- axe_2handed.gltf + axe_2handed.bin (Adventurers pack melee weapon for Orbiting Clubs)
+- barbarian_texture.png & skeleton_texture.png (palette gradient atlases)

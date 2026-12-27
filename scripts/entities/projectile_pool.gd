@@ -17,11 +17,15 @@ const SLAM_RING_HEIGHT_OFFSET: float = 0.16
 const SPARK_MAX_LIFE: float = 0.25
 const SPARK_GRAVITY: float = -18.0
 
-const HIT_SPARK_COLOR := Color(0.45, 0.96, 1.0)
-const KILL_SPARK_COLOR := Color(1.0, 0.80, 0.22)
-const KILL_SPARK_ALT_COLOR := Color(1.0, 0.44, 0.18)
-const SLAM_COLOR := Color(0.30, 0.88, 1.0)
-const SLAM_LAND_COLOR := Color(1.0, 0.82, 0.22)
+const CLUB_MODEL_PATH: String = "res://assets/kaykit/axe_2handed.gltf"
+const CLUB_TEX_PATH: String = "res://assets/kaykit/barbarian_texture.png"
+const CLUB_MODEL_SCALE: float = 0.92
+
+const HIT_SPARK_COLOR := Color(1.0, 0.96, 0.86)
+const KILL_SPARK_COLOR := Color(1.0, 0.84, 0.26)
+const KILL_SPARK_ALT_COLOR := Color(1.0, 0.97, 0.90)
+const SLAM_COLOR := Color(0.28, 0.92, 1.0)
+const SLAM_LAND_COLOR := Color(1.0, 0.84, 0.26)
 
 # Pre-allocated packed arrays for Bonk Bolts.
 var proj_x: PackedFloat32Array = PackedFloat32Array()
@@ -187,19 +191,18 @@ func trigger_jump_slam(player_pos: Vector3) -> bool:
 func _build_multimeshes() -> void:
 	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
 
-	# 1) Bonk Bolts
-	var bolt_mesh := BoxMesh.new()
-	bolt_mesh.size = Vector3(0.42, 0.34, 1.05)
-
+	# 1) Bonk Bolts — sleek glowing golden-amber energy shards.
 	var bolt_mat := StandardMaterial3D.new()
-	bolt_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	bolt_mat.albedo_color = Color(1.0, 0.88, 0.24)
-	bolt_mat.roughness = 1.0
+	bolt_mat.albedo_color = Color(1.0, 0.84, 0.24)
+	bolt_mat.emission_enabled = true
+	bolt_mat.emission = Color(1.0, 0.72, 0.16)
+	bolt_mat.emission_energy_multiplier = 1.6
+	bolt_mat.roughness = 0.25
 	bolt_mat.metallic = 0.0
 
 	_bolt_mm = MultiMesh.new()
 	_bolt_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_bolt_mm.mesh = bolt_mesh
+	_bolt_mm.mesh = _build_bolt_shard_mesh()
 	_bolt_mm.instance_count = CombatConfig.MAX_PROJECTILES
 	_bolt_mm.visible_instance_count = 0
 
@@ -211,7 +214,7 @@ func _build_multimeshes() -> void:
 	_bolt_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_bolt_mmi)
 
-	# 2) Sparks
+	# 2) Sparks — warm bone-white and gold bursts.
 	var spark_mesh := BoxMesh.new()
 	spark_mesh.size = Vector3(0.28, 0.28, 0.28)
 
@@ -237,16 +240,23 @@ func _build_multimeshes() -> void:
 	_spark_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_spark_mmi)
 
-	# 3) Orbiting Clubs (up to 6 chunky low-poly clubs in 1 MultiMeshInstance3D)
+	# 3) Orbiting Clubs — real KayKit melee weapon (.gltf) in 1 MultiMeshInstance3D.
+	var club_info: Dictionary = _load_kaykit_club_mesh()
+	var club_tex: Texture2D = club_info["texture"]
+	if club_tex == null:
+		club_tex = load(CLUB_TEX_PATH)
+
 	var club_mat := StandardMaterial3D.new()
 	club_mat.albedo_color = Color.WHITE
-	club_mat.vertex_color_use_as_albedo = true
-	club_mat.roughness = 1.0
+	if club_tex != null:
+		club_mat.albedo_texture = club_tex
+	club_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	club_mat.roughness = 0.85
 	club_mat.metallic = 0.0
 
 	_club_mm = MultiMesh.new()
 	_club_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_club_mm.mesh = _build_club_mesh()
+	_club_mm.mesh = club_info["mesh"]
 	_club_mm.instance_count = MAX_ORBIT_CLUBS
 	_club_mm.visible_instance_count = 0
 
@@ -259,47 +269,80 @@ func _build_multimeshes() -> void:
 	add_child(_club_mmi)
 
 
-func _build_club_mesh() -> ArrayMesh:
+func _build_bolt_shard_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var handle_col := Color(0.56, 0.34, 0.18)
-	var band_col := Color(1.0, 0.80, 0.22)
-	var head_col := Color(0.86, 0.56, 0.28)
-	var tip_col := Color(0.98, 0.42, 0.20)
+	# Sleek double-pyramid energy shard oriented along -Z (forward).
+	var tip := Vector3(0.0, 0.0, -0.78)
+	var tail := Vector3(0.0, 0.0, 0.62)
+	var top := Vector3(0.0, 0.22, -0.05)
+	var bot := Vector3(0.0, -0.22, -0.05)
+	var left := Vector3(-0.26, 0.0, -0.05)
+	var right := Vector3(0.26, 0.0, -0.05)
 
-	# Horizontal chunky bat/club centered around origin, extending along +Z.
-	_add_club_box(st, Vector3(0.0, 0.0, -0.52), Vector3(0.18, 0.18, 0.65), handle_col)
-	_add_club_box(st, Vector3(0.0, 0.0, -0.10), Vector3(0.26, 0.26, 0.20), band_col)
-	_add_club_box(st, Vector3(0.0, 0.0, 0.34), Vector3(0.46, 0.44, 0.72), head_col)
-	_add_club_box(st, Vector3(0.0, 0.0, 0.76), Vector3(0.52, 0.50, 0.22), tip_col)
+	_add_flat_tri(st, tip, top, right, Color.WHITE)
+	_add_flat_tri(st, tip, right, bot, Color.WHITE)
+	_add_flat_tri(st, tip, bot, left, Color.WHITE)
+	_add_flat_tri(st, tip, left, top, Color.WHITE)
+
+	_add_flat_tri(st, tail, right, top, Color.WHITE)
+	_add_flat_tri(st, tail, bot, right, Color.WHITE)
+	_add_flat_tri(st, tail, left, bot, Color.WHITE)
+	_add_flat_tri(st, tail, top, left, Color.WHITE)
 
 	return st.commit()
 
 
-func _add_club_box(st: SurfaceTool, center: Vector3, size: Vector3, color: Color) -> void:
-	var h: Vector3 = size * 0.5
-	var b0 := center + Vector3(-h.x, -h.y, -h.z)
-	var b1 := center + Vector3(h.x, -h.y, -h.z)
-	var b2 := center + Vector3(h.x, -h.y, h.z)
-	var b3 := center + Vector3(-h.x, -h.y, h.z)
+func _load_kaykit_club_mesh() -> Dictionary:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var albedo_tex: Texture2D = null
 
-	var t0 := center + Vector3(-h.x, h.y, -h.z)
-	var t1 := center + Vector3(h.x, h.y, -h.z)
-	var t2 := center + Vector3(h.x, h.y, h.z)
-	var t3 := center + Vector3(-h.x, h.y, h.z)
+	var scene: PackedScene = load(CLUB_MODEL_PATH)
+	if scene != null:
+		var root: Node = scene.instantiate()
+		var meshes: Array[Node] = root.find_children("*", "MeshInstance3D", true, false)
+		# Rotate so the axe handle/blade lies flat horizontally extending toward +Z.
+		var lay_flat := Basis(Vector3.RIGHT, PI * 0.5)
+		for node: Node in meshes:
+			var mi: MeshInstance3D = node
+			if mi.mesh == null or mi.mesh.get_surface_count() == 0:
+				continue
+			if albedo_tex == null:
+				var mat: Material = mi.mesh.surface_get_material(0)
+				if mat is StandardMaterial3D and (mat as StandardMaterial3D).albedo_texture != null:
+					albedo_tex = (mat as StandardMaterial3D).albedo_texture
+			for si: int in range(mi.mesh.get_surface_count()):
+				var arrays: Array = mi.mesh.surface_get_arrays(si)
+				if arrays.is_empty():
+					continue
+				var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+				var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+				var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+				var indices: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+				var has_norms: bool = norms.size() == verts.size()
+				var has_uvs: bool = uvs.size() == verts.size()
+				var count: int = indices.size() if not indices.is_empty() else verts.size()
+				for k: int in range(count):
+					var vi: int = indices[k] if not indices.is_empty() else k
+					var v: Vector3 = (lay_flat * verts[vi]) * CLUB_MODEL_SCALE
+					var n: Vector3 = (lay_flat * (norms[vi] if has_norms else Vector3.UP)).normalized()
+					st.set_normal(n)
+					if has_uvs:
+						st.set_uv(uvs[vi])
+					else:
+						st.set_uv(Vector2.ZERO)
+					st.add_vertex(v)
+		root.free()
+	else:
+		push_error("Failed to load orbiting club model: " + CLUB_MODEL_PATH)
 
-	_add_flat_quad(st, t0, b0, b1, t1, color)
-	_add_flat_quad(st, t1, b1, b2, t2, color)
-	_add_flat_quad(st, t2, b2, b3, t3, color)
-	_add_flat_quad(st, t3, b3, b0, t0, color)
-	_add_flat_quad(st, t3, t0, t1, t2, color)
-	_add_flat_quad(st, b0, b3, b2, b1, color)
-
-
-func _add_flat_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
-	_add_flat_tri(st, a, b, c, color)
-	_add_flat_tri(st, a, c, d, color)
+	st.index()
+	return {
+		"mesh": st.commit(),
+		"texture": albedo_tex,
+	}
 
 
 func _add_flat_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
@@ -580,9 +623,8 @@ func _step_orbit_clubs(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) ->
 		var cy: float = TerrainMath.get_height(cx, cz) + CLUB_HEIGHT_OFFSET
 
 		if _club_mm != null:
-			var club_yaw: float = -orbit_ang
-			var spin: float = _club_angle * 2.8 + float(ci) * 1.1
-			var basis := Basis.from_euler(Vector3(0.0, club_yaw, spin))
+			var club_yaw: float = -orbit_ang + _club_angle * 3.2 + float(ci) * 1.1
+			var basis := Basis.from_euler(Vector3(0.22, club_yaw, 0.14))
 			_club_mm.set_instance_transform(ci, Transform3D(basis, Vector3(cx, cy, cz)))
 
 		if enemy_pool.active_count <= 0:

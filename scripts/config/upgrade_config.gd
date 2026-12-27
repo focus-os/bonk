@@ -4,7 +4,7 @@ extends RefCounted
 const MAX_WEAPON_LEVEL: int = 5
 const MAX_PASSIVE_LEVEL: int = 5
 
-const BASE_XP_PER_KILL: int = 5
+const BASE_XP_PER_KILL: int = 3
 const BASE_PICKUP_RADIUS: float = 4.6
 
 const BONK_BOLT_STATS: Array[Dictionary] = [
@@ -155,7 +155,15 @@ const DEFINITIONS: Dictionary = {
 static func xp_for_level(level: int) -> int:
 	var lv: int = maxi(level, 1)
 	var prev: float = float(lv - 1)
-	return int(20.0 + prev * 14.0 + pow(prev, 1.35) * 4.0)
+	return int(35.0 + prev * 30.0 + pow(prev, 1.75) * 10.0)
+
+
+static func xp_per_kill(elapsed_time: float) -> int:
+	if elapsed_time >= 240.0:
+		return 5
+	if elapsed_time >= 120.0:
+		return 4
+	return BASE_XP_PER_KILL
 
 
 static func default_levels() -> Dictionary:

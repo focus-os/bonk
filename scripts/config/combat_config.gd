@@ -11,6 +11,9 @@ const ENEMY_DEFAULTS: Dictionary = {
 	"hp": 30.0,
 	"contact_damage": 12.0,
 	"knockback_decay": 9.0,
+	"hp_scale_per_30s": 0.18,
+	"speed_scale_per_min": 0.03,
+	"speed_scale_max_mult": 1.25,
 }
 
 const BONK_BOLT: Dictionary = {

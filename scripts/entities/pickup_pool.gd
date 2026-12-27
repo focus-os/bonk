@@ -14,8 +14,8 @@ const MAGNET_MIN_SPEED: float = 11.0
 const MAGNET_MAX_SPEED: float = 34.0
 const GOLD_VALUE_THRESHOLD: int = 10
 
-const GEM_COLOR_CYAN := Color(0.18, 0.94, 1.0)
-const GEM_COLOR_GOLD := Color(1.0, 0.84, 0.16)
+const GEM_COLOR_CYAN := Color(0.20, 0.94, 1.0)
+const GEM_COLOR_GOLD := Color(1.0, 0.835, 0.29)
 
 var gem_x: PackedFloat32Array = PackedFloat32Array()
 var gem_z: PackedFloat32Array = PackedFloat32Array()
@@ -66,7 +66,8 @@ func _build_multimesh() -> void:
 	var gem_mat := StandardMaterial3D.new()
 	gem_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gem_mat.vertex_color_use_as_albedo = true
-	gem_mat.albedo_color = Color.WHITE
+	# Slightly above 1.0 gives crisp emissive-style pop for both cyan and gold crystals without cross-tinting.
+	gem_mat.albedo_color = Color(1.22, 1.22, 1.22)
 	gem_mat.roughness = 1.0
 	gem_mat.metallic = 0.0
 
@@ -90,24 +91,24 @@ func _build_gem_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var top := Vector3(0.0, 0.42, 0.0)
-	var bot := Vector3(0.0, -0.42, 0.0)
-	var r: float = 0.28
+	var top := Vector3(0.0, 0.44, 0.0)
+	var bot := Vector3(0.0, -0.44, 0.0)
+	var r: float = 0.29
 	var p0 := Vector3(r, 0.0, 0.0)
 	var p1 := Vector3(0.0, 0.0, r)
 	var p2 := Vector3(-r, 0.0, 0.0)
 	var p3 := Vector3(0.0, 0.0, -r)
 
-	# Subtle facet shading baked into neutral grayscale vertex colors so MultiMesh tint pops.
+	# Crisp facet shading baked into neutral grayscale vertex colors so cyan/gold glow sharply.
 	_add_gem_tri(st, top, p1, p0, Color(1.0, 1.0, 1.0))
-	_add_gem_tri(st, top, p2, p1, Color(0.86, 0.86, 0.86))
-	_add_gem_tri(st, top, p3, p2, Color(0.95, 0.95, 0.95))
-	_add_gem_tri(st, top, p0, p3, Color(0.80, 0.80, 0.80))
+	_add_gem_tri(st, top, p2, p1, Color(0.84, 0.84, 0.84))
+	_add_gem_tri(st, top, p3, p2, Color(0.96, 0.96, 0.96))
+	_add_gem_tri(st, top, p0, p3, Color(0.76, 0.76, 0.76))
 
-	_add_gem_tri(st, bot, p0, p1, Color(0.70, 0.70, 0.70))
-	_add_gem_tri(st, bot, p1, p2, Color(0.58, 0.58, 0.58))
-	_add_gem_tri(st, bot, p2, p3, Color(0.68, 0.68, 0.68))
-	_add_gem_tri(st, bot, p3, p0, Color(0.54, 0.54, 0.54))
+	_add_gem_tri(st, bot, p0, p1, Color(0.72, 0.72, 0.72))
+	_add_gem_tri(st, bot, p1, p2, Color(0.60, 0.60, 0.60))
+	_add_gem_tri(st, bot, p2, p3, Color(0.70, 0.70, 0.70))
+	_add_gem_tri(st, bot, p3, p0, Color(0.56, 0.56, 0.56))
 
 	return st.commit()
 
