@@ -6,7 +6,7 @@ const MAX_PROJECTILES: int = 120
 const MAX_SPARKS: int = 160
 
 const ENEMY_DEFAULTS: Dictionary = {
-	"radius": 0.75,
+	"radius": 0.92,
 	"speed": 6.2,
 	"hp": 30.0,
 	"contact_damage": 12.0,

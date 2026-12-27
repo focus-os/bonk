@@ -8,7 +8,7 @@ const WAVE_MAX_CAP: float = 80.0
 const WAVE_RAMP_SECONDS: float = 75.0
 const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
-const VERTICAL_HIT_TOLERANCE: float = 1.8
+const VERTICAL_HIT_TOLERANCE: float = 2.4
 const CLIMB_STEP_UP: float = 0.75
 const CLIMB_SPEED: float = 5.6
 const CLIMB_HORIZ_MULT: float = 0.28
@@ -17,6 +17,12 @@ const FALL_SNAP_THRESHOLD: float = 0.15
 
 const SKELETON_MESH_PATH: String = "res://assets/kaykit/skeleton_horde_mesh.res"
 const SKELETON_SHADER_PATH: String = "res://scripts/shaders/skeleton_horde.gdshader"
+# Raw baked skeleton_horde_mesh.res height is 1.735m -> scale Y = 1.33 gives ~2.31m (~108.6% of Gladius's 2.125m).
+# Slightly leaner XZ ratio (~0.93x of Y) keeps the classic towering, lanky PS1 skeleton silhouette.
+const SKELETON_SCALE_Y: float = 1.33
+const SKELETON_SCALE_XZ: float = 1.24
+const SKELETON_SHADOW_RADIUS: float = 0.84
+const SKELETON_SHADOW_HOVER_Y: float = 0.04
 const SKELETON_HIP_Y: float = 0.56
 const SKELETON_SHOULDER_X: float = 0.24
 const SKELETON_ARM_TOP_Y: float = 1.24
@@ -122,8 +128,8 @@ func _build_multimeshes() -> void:
 	add_child(_enemy_mmi)
 
 	var shadow_disc := CylinderMesh.new()
-	shadow_disc.top_radius = 0.68
-	shadow_disc.bottom_radius = 0.68
+	shadow_disc.top_radius = SKELETON_SHADOW_RADIUS
+	shadow_disc.bottom_radius = SKELETON_SHADOW_RADIUS
 	shadow_disc.height = 0.02
 	shadow_disc.radial_segments = 10
 	shadow_disc.rings = 1
@@ -512,18 +518,26 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 				kb_z[i] -= (cdz / push_len) * 8.0
 
 		var ground_y: float = TerrainMath.get_height(px, pz)
-		var shadow_y: float = minf(py, ground_y) + 0.05
+		var shadow_y: float = minf(py, ground_y) + SKELETON_SHADOW_HOVER_Y
 		var phase: float = hop_phase[i]
 		# KayKit Skeleton_Minion faces +Z, so atan2(steer_x, steer_z) aims its front at the player.
 		var yaw: float = atan2(steer_x, steer_z)
 
 		if _enemy_mm != null:
-			var e_basis := Basis(Vector3.UP, yaw)
+			var e_basis := Basis(Vector3.UP, yaw) * Basis.from_scale(
+				Vector3(SKELETON_SCALE_XZ, SKELETON_SCALE_Y, SKELETON_SCALE_XZ)
+			)
 			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, py, pz)))
 			var flash_amount: float = clampf(flash_timer[i] / HIT_FLASH_DURATION, 0.0, 1.0)
 			_enemy_mm.set_instance_custom_data(i, Color(flash_amount, phase, 1.0, 0.0))
 
 		if _shadow_mm != null:
-			_shadow_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(px, shadow_y, pz)))
+			var s_normal: Vector3 = TerrainMath.get_normal(px, pz)
+			var s_z: Vector3 = Vector3.RIGHT.cross(s_normal).normalized()
+			if s_z.length_squared() < 0.001:
+				s_z = Vector3.BACK
+			var s_x: Vector3 = s_normal.cross(s_z).normalized()
+			var s_basis := Basis(s_x, s_normal, s_z)
+			_shadow_mm.set_instance_transform(i, Transform3D(s_basis, Vector3(px, shadow_y, pz)))
 
 	_sync_multimesh_counts()
