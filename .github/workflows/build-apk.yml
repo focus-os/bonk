@@ -1,0 +1,139 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    env:
+      GODOT_VERSION: 4.8-stable
+      GODOT_TEMPLATE_DIR: 4.8.stable
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot 4.8-stable binary and export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/godot-bin
+            ~/.local/share/godot/export_templates/4.8.stable
+          key: godot-4.8-stable
+
+      - name: Download and install Godot 4.8-stable & export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}"
+          BIN_ZIP="Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          TPL_TPZ="Godot_v${GODOT_VERSION}_export_templates.tpz"
+
+          mkdir -p "${RUNNER_TEMP}/godot-bin"
+          mkdir -p "${RUNNER_TEMP}/godot-dl"
+          mkdir -p "${HOME}/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}"
+
+          curl -fSL "${BASE_URL}/${BIN_ZIP}" -o "${RUNNER_TEMP}/godot-dl/${BIN_ZIP}"
+          unzip -q -o "${RUNNER_TEMP}/godot-dl/${BIN_ZIP}" -d "${RUNNER_TEMP}/godot-bin"
+          mv "${RUNNER_TEMP}/godot-bin/Godot_v${GODOT_VERSION}_linux.x86_64" "${RUNNER_TEMP}/godot-bin/godot"
+          chmod +x "${RUNNER_TEMP}/godot-bin/godot"
+
+          curl -fSL "${BASE_URL}/${TPL_TPZ}" -o "${RUNNER_TEMP}/godot-dl/${TPL_TPZ}"
+          unzip -q -o "${RUNNER_TEMP}/godot-dl/${TPL_TPZ}" -d "${RUNNER_TEMP}/godot-dl/tpl"
+          mv "${RUNNER_TEMP}/godot-dl/tpl/templates/"* "${HOME}/.local/share/godot/export_templates/${GODOT_TEMPLATE_DIR}/"
+
+          rm -rf "${RUNNER_TEMP}/godot-dl"
+
+      - name: Add Godot to PATH and verify version
+        run: |
+          echo "${RUNNER_TEMP}/godot-bin" >> "${GITHUB_PATH}"
+          "${RUNNER_TEMP}/godot-bin/godot" --version
+
+      - name: Pre-heat project imports
+        run: |
+          set -euo pipefail
+          godot --headless --path . --import
+
+      - name: Verify Android SDK build-tools and generate debug keystore
+        run: |
+          set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "Using ANDROID_SDK=${ANDROID_SDK}"
+          if ! find "${ANDROID_SDK}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | grep -q apksigner; then
+            echo "apksigner not found; installing latest build-tools..."
+            SDKMANAGER="${ANDROID_SDK}/cmdline-tools/latest/bin/sdkmanager"
+            yes | "${SDKMANAGER}" --licenses >/dev/null || true
+            "${SDKMANAGER}" "build-tools;35.0.0" "platform-tools"
+          fi
+          find "${ANDROID_SDK}/build-tools" -maxdepth 2 -name apksigner | head -n 5
+
+          mkdir -p "${HOME}/.android"
+          rm -f "${HOME}/.android/debug.keystore"
+          keytool -genkeypair \
+            -keystore "${HOME}/.android/debug.keystore" \
+            -storepass android \
+            -keypass android \
+            -alias androiddebugkey \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Configure Godot 4.8 Android editor settings
+        run: |
+          set -euo pipefail
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          JAVA_DIR="${JAVA_HOME_17_X64:-${JAVA_HOME:-}}"
+          if [ -z "${JAVA_DIR}" ]; then
+            JAVA_DIR="$(dirname "$(dirname "$(readlink -f "$(which java)")")")"
+          fi
+          KEYSTORE_PATH="${HOME}/.android/debug.keystore"
+
+          echo "ANDROID_SDK=${ANDROID_SDK}"
+          echo "JAVA_DIR=${JAVA_DIR}"
+          echo "KEYSTORE_PATH=${KEYSTORE_PATH}"
+
+          mkdir -p "${HOME}/.config/godot"
+          cat > "${HOME}/.config/godot/editor_settings-4.8.tres" <<EOF
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/android_sdk_path = "${ANDROID_SDK}"
+          export/android/java_sdk_path = "${JAVA_DIR}"
+          export/android/debug_keystore = "${KEYSTORE_PATH}"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          EOF
+
+      - name: Export debug Android APK
+        run: |
+          set -euo pipefail
+          mkdir -p build
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PATH="${HOME}/.android/debug.keystore"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_USER="androiddebugkey"
+          export GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD="android"
+          godot --headless --path . --export-debug "Android" build/bonk-debug.apk
+
+      - name: Verify APK output
+        run: |
+          set -euo pipefail
+          test -s build/bonk-debug.apk
+          ls -lh build/bonk-debug.apk
+          ANDROID_SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "${ANDROID_SDK}/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1)"
+          if [ -n "${APKSIGNER}" ]; then
+            "${APKSIGNER}" verify --print-certs build/bonk-debug.apk
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bonk-proto-debug-apk
+          path: build/bonk-debug.apk
+          if-no-files-found: error

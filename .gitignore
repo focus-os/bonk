@@ -1,0 +1,5 @@
+# Godot 4.8+ generated cache & imports
+.godot/
+
+# Build outputs
+build/
