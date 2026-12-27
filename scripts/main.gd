@@ -196,7 +196,7 @@ func _process(delta: float) -> void:
 func _physics_process(delta: float) -> void:
 	if _objectives_spawn_pending:
 		_objectives_spawn_pending = false
-		map_objectives.spawn_all(arena, Vector3(0.0, TerrainMath.get_height(0.0, 0.0), 0.0))
+		map_objectives.spawn_all(arena, TerrainMath.get_spawn_position())
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var dt: float = minf(delta, 0.05)
