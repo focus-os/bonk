@@ -32,8 +32,9 @@ const SLIDE_MAX_SPEED: float = 24.5
 const SLIDE_STEER_RATE: float = 5.2
 const SLIDE_PUFF_INTERVAL: float = 0.075
 const RUN_PUFF_INTERVAL: float = 0.165
-const SLIDE_OFFSET_Y: float = 0.18
-const SLIDE_BACK_LEAN_DEG: float = 6.0
+const SLIDE_OFFSET_Y: float = 0.30
+# Raw Mixamo Slide leans back ~43 deg; tilt forward -24 deg so upper torso stays ~16 deg upright above grass.
+const SLIDE_BACK_LEAN_DEG: float = -24.0
 
 const GRAVITY: float = -28.0
 const JUMP_IMPULSE: float = 11.5
@@ -254,6 +255,10 @@ func get_right_hand_bone_name() -> String:
 
 func get_sword_attachment() -> BoneAttachment3D:
 	return _sword_attachment
+
+
+func get_chest_position() -> Vector3:
+	return global_position + Vector3(0.0, 0.72 if _is_sliding else 1.18, 0.0)
 
 
 func get_horizontal_speed() -> float:

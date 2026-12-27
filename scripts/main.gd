@@ -146,6 +146,8 @@ func _begin_shader_warmup() -> void:
 
 
 func _process(delta: float) -> void:
+	if arena != null and player != null:
+		arena.set_player_chest_position(player.get_chest_position())
 	if _warmup_layer == null:
 		return
 	if _warmup_frames_left > 0:

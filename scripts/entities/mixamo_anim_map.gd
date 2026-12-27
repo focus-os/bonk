@@ -31,12 +31,14 @@ const STATE_CLIP_CANDIDATES: Dictionary = {
 		"Run",
 	],
 	"jump_start": [
+		"Jump_2",
 		"Jump_Start",
 		"NinjaJump_Start",
-		"Jump_2",
 		"Run_Jump",
 	],
 	"fall": [
+		"Run_Jump",
+		"Jump_2",
 		"Jump_air",
 		"Freefall",
 		"NinjaJump_Idle",

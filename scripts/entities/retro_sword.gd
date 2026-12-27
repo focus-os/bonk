@@ -9,6 +9,9 @@ const TEX_SIZE: int = 64
 
 # Grip centered inside the clenched palm channel (verified from Gladius finger bones).
 const GRIP_OFFSET_LOCAL := Vector3(-0.018, 0.056, -0.006)
+# Slight yaw rotation in hand-local space angles the blade outward/forward during Sprint
+# so it never clips across Gladius's chest or disappears behind his torso.
+const GRIP_ROT_DEG := Vector3(0.0, 45.0, 0.0)
 
 # UV atlas rows (3 horizontal bands inside the 64x64 pixel-grain texture):
 #   [0.00..0.50] weathered silver-grey steel blade
@@ -31,6 +34,7 @@ static func build_sword_instance(rim_shader: Shader = null) -> MeshInstance3D:
 	mi.mesh = get_mesh()
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.position = GRIP_OFFSET_LOCAL
+	mi.rotation_degrees = GRIP_ROT_DEG
 
 	var tex: ImageTexture = get_texture()
 	if rim_shader != null:
@@ -38,8 +42,8 @@ static func build_sword_instance(rim_shader: Shader = null) -> MeshInstance3D:
 		smat.shader = rim_shader
 		smat.set_shader_parameter("albedo_tex", tex)
 		smat.set_shader_parameter("rim_color", Color(0.25, 0.92, 1.0))
-		smat.set_shader_parameter("rim_power", 3.6)
-		smat.set_shader_parameter("rim_strength", 0.36)
+		smat.set_shader_parameter("rim_power", 3.4)
+		smat.set_shader_parameter("rim_strength", 0.55)
 		smat.set_shader_parameter("use_normal_map", 0.0)
 		smat.set_shader_parameter("hit_flash", 0.0)
 		mi.material_override = smat
@@ -112,12 +116,13 @@ static func get_mesh() -> ArrayMesh:
 	# Small central collar lip wrapping into blade base.
 	_add_box(st, Vector3(0.0, 0.0, 0.055), Vector3(0.014, 0.036, 0.008), UV_GOLD_DARK, UV_GOLD)
 
-	# 4) Thin, flat diamond-beveled weathered silver-grey steel blade (+0.052 .. +0.485)
+	# 4) Flat diamond-beveled weathered silver-grey steel blade (+0.052 .. +0.492)
+	# Widened slightly (~0.090m world base width at 1.91 scale) for crisp camera readability.
 	# Profile stations: [z, half_width_y, half_thick_x, v_coord]
 	var stations: Array[Vector4] = [
-		Vector4(0.052, 0.0165, 0.0052, 0.02),
-		Vector4(0.200, 0.0148, 0.0046, 0.20),
-		Vector4(0.395, 0.0118, 0.0036, 0.40),
+		Vector4(0.052, 0.0235, 0.0068, 0.02),
+		Vector4(0.200, 0.0210, 0.0060, 0.20),
+		Vector4(0.395, 0.0168, 0.0048, 0.40),
 	]
 	var blade_tip := Vector3(0.0, 0.0, 0.492)
 
@@ -230,9 +235,9 @@ static func get_texture() -> ImageTexture:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 401850
 
-	var steel_dark := Color.html("#6F7782")
-	var steel_mid := Color.html("#98A1AD")
-	var steel_edge := Color.html("#C7CFD8")
+	var steel_dark := Color.html("#56606D")
+	var steel_mid := Color.html("#9CA8B6")
+	var steel_edge := Color.html("#E6EEF7")
 	var gold_base := Color.html("#B5913A")
 	var gold_dark := Color.html("#7D6122")
 	var leather_base := Color.html("#4A3020")
@@ -246,10 +251,10 @@ static func get_texture() -> ImageTexture:
 			var col: Color
 			if v < 0.50:
 				# Weathered silver-grey steel: darker ridge (low u), crisp bright bevel edge (high u).
-				if u < 0.24:
-					col = steel_dark.lerp(steel_mid, u / 0.24)
-				elif u > 0.72:
-					col = steel_mid.lerp(steel_edge, (u - 0.72) / 0.28)
+				if u < 0.28:
+					col = steel_dark.lerp(steel_mid, u / 0.28)
+				elif u > 0.62:
+					col = steel_mid.lerp(steel_edge, (u - 0.62) / 0.38)
 				else:
 					col = steel_mid
 				# Subtle pixel-wear nicks & forged grain matching Gladius's armor.

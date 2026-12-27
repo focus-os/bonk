@@ -8,8 +8,11 @@ const SPAWN_CLEARING_RADIUS: float = 13.5
 const RING_SEGMENTS: int = 96
 const GRASS_TUFT_COUNT: int = 240
 
+const TREE_DITHER_SHADER_PATH: String = "res://scripts/shaders/tree_dither.gdshader"
+
 var _grass_mat: StandardMaterial3D
 var _cliff_mat: StandardMaterial3D
+var _tree_mat: ShaderMaterial
 var _terrain_mesh: ArrayMesh
 
 
@@ -33,6 +36,15 @@ func get_grass_material() -> StandardMaterial3D:
 
 func get_cliff_material() -> StandardMaterial3D:
 	return _cliff_mat
+
+
+func get_tree_material() -> ShaderMaterial:
+	return _tree_mat
+
+
+func set_player_chest_position(pos: Vector3) -> void:
+	if _tree_mat != null:
+		_tree_mat.set_shader_parameter("player_pos", pos)
 
 
 func get_terrain_mesh() -> ArrayMesh:
@@ -559,6 +571,19 @@ func _build_props() -> void:
 	prop_mat.metallic = 0.0
 	prop_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
+	var tree_shader: Shader = load(TREE_DITHER_SHADER_PATH)
+	var tree_mat_override: Material = prop_mat
+	if tree_shader != null:
+		_tree_mat = ShaderMaterial.new()
+		_tree_mat.shader = tree_shader
+		_tree_mat.set_shader_parameter("player_pos", Vector3(0.0, 1.18, 0.0))
+		_tree_mat.set_shader_parameter("cutout_radius", 1.65)
+		_tree_mat.set_shader_parameter("fade_width", 0.65)
+		_tree_mat.set_shader_parameter("player_pad", 0.35)
+		tree_mat_override = _tree_mat
+	else:
+		push_error("Failed to load tree dither shader: " + TREE_DITHER_SHADER_PATH)
+
 	var tree_mm := MultiMesh.new()
 	tree_mm.transform_format = MultiMesh.TRANSFORM_3D
 	tree_mm.use_colors = true
@@ -571,7 +596,7 @@ func _build_props() -> void:
 	var trees_node := MultiMeshInstance3D.new()
 	trees_node.name = "PineTrees"
 	trees_node.multimesh = tree_mm
-	trees_node.material_override = prop_mat
+	trees_node.material_override = tree_mat_override
 	trees_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(trees_node)
 
