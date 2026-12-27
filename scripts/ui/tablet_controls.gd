@@ -8,6 +8,7 @@ signal look_delta(delta_yaw: float, delta_pitch: float)
 signal spawn_burst_requested()
 signal restart_requested()
 signal upgrade_selected(upgrade_id: String)
+signal shrine_buff_selected(buff_id: String)
 signal mute_toggled(muted: bool)
 
 const STICK_ZONE_RATIO: float = 0.45
@@ -31,6 +32,7 @@ const KEY_LOOK_SPEED: float = 2.15
 
 const HUD_UPDATE_INTERVAL: float = 0.2
 const DAMAGE_FLASH_DURATION: float = 0.28
+const TOAST_DURATION: float = 2.6
 const XP_BAR_HEIGHT: float = 24.0
 const FOOT_HP_WIDTH: float = 56.0
 const FOOT_HP_HEIGHT: float = 7.0
@@ -61,6 +63,8 @@ var _hud_timer: float = 0.0
 
 var _enemy_count: int = 0
 var _kills: int = 0
+var _run_time_sec: float = 0.0
+var _gold: int = 0
 var _hp: float = 100.0
 var _max_hp: float = 100.0
 var _level: int = 1
@@ -69,6 +73,8 @@ var _xp_to_next: int = 35
 var _muted: bool = false
 var _game_over_active: bool = false
 var _level_up_active: bool = false
+var _modal_is_shrine: bool = false
+var _toast_timer: float = 0.0
 
 var _overlay: _ControlsOverlay
 var _xp_bar_root: Control
@@ -86,7 +92,16 @@ var _hp_bar_inner: Control
 var _hp_bar_bg: ColorRect
 var _hp_bar_fill: ColorRect
 var _hp_label: Label
+var _meta_row: HBoxContainer
+var _timer_label: Label
+var _gold_label: Label
 var _kills_label: Label
+
+var _shrine_bar_panel: PanelContainer
+var _shrine_bar_fill: ColorRect
+var _shrine_bar_label: Label
+var _toast_panel: PanelContainer
+var _toast_label: Label
 
 var _top_right_row: HBoxContainer
 var _mute_button: Button
@@ -94,6 +109,8 @@ var _burst_button: Button
 
 var _level_up_root: Control
 var _level_up_margin: MarginContainer
+var _level_up_header: Label
+var _level_up_sub: Label
 var _level_up_cards_box: HBoxContainer
 
 var _game_over_root: Control
@@ -122,6 +139,7 @@ func _ready() -> void:
 	_build_xp_bar()
 	_build_stats_badge()
 	_build_top_center_hud()
+	_build_shrine_and_toast_hud()
 	_build_top_right_buttons()
 	_build_level_up_overlay()
 	_build_game_over_overlay()
@@ -130,6 +148,8 @@ func _ready() -> void:
 	_update_stats_text()
 	_update_health_visual()
 	_update_kills_text()
+	_update_timer_text()
+	_update_gold_text()
 	_update_xp_visual()
 
 	var vp: Viewport = get_viewport()
@@ -155,6 +175,53 @@ func set_hud_stats(enemy_count: int, kills: int) -> void:
 	if kills != _kills:
 		_kills = kills
 		_update_kills_text()
+
+
+func set_run_timer(elapsed_seconds: float) -> void:
+	var clamped: float = maxf(elapsed_seconds, 0.0)
+	if int(floor(clamped)) != int(floor(_run_time_sec)) or clamped == 0.0:
+		_run_time_sec = clamped
+		_update_timer_text()
+	else:
+		_run_time_sec = clamped
+
+
+func set_gold(amount: int) -> void:
+	var clamped: int = maxi(amount, 0)
+	if clamped != _gold:
+		_gold = clamped
+		_update_gold_text()
+
+
+func set_shrine_progress(active: bool, progress: float) -> void:
+	if _shrine_bar_panel == null:
+		return
+	_shrine_bar_panel.visible = active and not _game_over_active and not _level_up_active
+	if active:
+		var clamped: float = clampf(progress, 0.0, 1.0)
+		if _shrine_bar_fill != null:
+			_shrine_bar_fill.anchor_right = clamped
+		if _shrine_bar_label != null:
+			_shrine_bar_label.text = "CHARGING SHRINE  %d%%" % int(round(clamped * 100.0))
+
+
+func show_toast(message: String, accent_color: Color = Color(1.0, 0.86, 0.28), duration: float = TOAST_DURATION) -> void:
+	if _toast_panel == null or _toast_label == null:
+		return
+	_toast_label.text = message
+	_toast_label.add_theme_color_override("font_color", accent_color.lightened(0.28))
+	var sb := _toast_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if sb != null:
+		sb.border_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.90)
+	_toast_panel.visible = true
+	_toast_timer = maxf(duration, 0.2)
+	_layout_hud()
+
+
+func hide_toast() -> void:
+	_toast_timer = 0.0
+	if _toast_panel != null:
+		_toast_panel.visible = false
 
 
 func set_health(current_hp: float, max_hp_value: float) -> void:
@@ -197,15 +264,32 @@ func reset_touch_state() -> void:
 
 
 func show_level_up(choices: Array[Dictionary]) -> void:
+	_open_card_modal(choices, false, "LEVEL UP!", "Choose an upgrade", Color(1.0, 0.88, 0.28, 1.0))
+
+
+func show_shrine_buff_modal(choices: Array[Dictionary]) -> void:
+	_open_card_modal(choices, true, "SHRINE BLESSING!", "Choose a permanent run buff", Color(0.36, 0.94, 1.0, 1.0))
+
+
+func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: String, sub_text: String, header_color: Color) -> void:
 	_level_up_active = true
+	_modal_is_shrine = is_shrine
 	reset_touch_state()
+	if _shrine_bar_panel != null:
+		_shrine_bar_panel.visible = false
 	if _burst_button != null:
 		_burst_button.disabled = true
+	if _level_up_header != null:
+		_level_up_header.text = title_text
+		_level_up_header.add_theme_color_override("font_color", header_color)
+	if _level_up_sub != null:
+		_level_up_sub.text = sub_text
 	if _level_up_cards_box != null:
 		for child: Node in _level_up_cards_box.get_children():
+			_level_up_cards_box.remove_child(child)
 			child.queue_free()
 		for choice: Dictionary in choices:
-			var card: Control = _create_upgrade_card(choice)
+			var card: Control = _create_upgrade_card(choice, is_shrine)
 			_level_up_cards_box.add_child(card)
 	if _level_up_root != null:
 		_level_up_root.visible = true
@@ -215,6 +299,7 @@ func show_level_up(choices: Array[Dictionary]) -> void:
 
 func hide_level_up() -> void:
 	_level_up_active = false
+	_modal_is_shrine = false
 	if _level_up_root != null:
 		_level_up_root.visible = false
 	if _burst_button != null and not _game_over_active:
@@ -223,14 +308,26 @@ func hide_level_up() -> void:
 		_overlay.queue_redraw()
 
 
+func hide_shrine_buff_modal() -> void:
+	hide_level_up()
+
+
 func show_game_over(final_kills: int) -> void:
 	_game_over_active = true
 	_kills = final_kills
 	hide_level_up()
+	hide_toast()
+	if _shrine_bar_panel != null:
+		_shrine_bar_panel.visible = false
 	reset_touch_state()
 
 	if _game_over_kills_label != null:
-		_game_over_kills_label.text = "Level %d  •  Kills: %d" % [_level, final_kills]
+		_game_over_kills_label.text = "Level %d  •  %s  •  Kills: %d  •  %dG" % [
+			_level,
+			_format_time(_run_time_sec),
+			final_kills,
+			_gold,
+		]
 	if _game_over_root != null:
 		_game_over_root.visible = true
 	if _burst_button != null:
@@ -242,6 +339,9 @@ func show_game_over(final_kills: int) -> void:
 func hide_game_over() -> void:
 	_game_over_active = false
 	_damage_flash_timer = 0.0
+	hide_toast()
+	if _shrine_bar_panel != null:
+		_shrine_bar_panel.visible = false
 	if _game_over_root != null:
 		_game_over_root.visible = false
 	if _burst_button != null and not _level_up_active:
@@ -404,18 +504,126 @@ func _build_top_center_hud() -> void:
 	bar_holder.add_child(bar_inner)
 	_top_center_box.add_child(bar_holder)
 
+	_meta_row = HBoxContainer.new()
+	_meta_row.name = "TopMetaRow"
+	_meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_meta_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_meta_row.add_theme_constant_override("separation", 14)
+
+	_timer_label = Label.new()
+	_timer_label.name = "RunTimerLabel"
+	_timer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_timer_label.add_theme_font_size_override("font_size", 18)
+	_timer_label.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.98))
+	_timer_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.85))
+	_timer_label.add_theme_constant_override("shadow_offset_x", 1)
+	_timer_label.add_theme_constant_override("shadow_offset_y", 1)
+	_meta_row.add_child(_timer_label)
+
+	_gold_label = Label.new()
+	_gold_label.name = "GoldLabel"
+	_gold_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_gold_label.add_theme_font_size_override("font_size", 18)
+	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.28, 0.98))
+	_gold_label.add_theme_color_override("font_shadow_color", Color(0.06, 0.04, 0.02, 0.88))
+	_gold_label.add_theme_constant_override("shadow_offset_x", 1)
+	_gold_label.add_theme_constant_override("shadow_offset_y", 1)
+	_meta_row.add_child(_gold_label)
+
 	_kills_label = Label.new()
 	_kills_label.name = "KillsLabel"
 	_kills_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_kills_label.add_theme_font_size_override("font_size", 17)
 	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86, 0.96))
 	_kills_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.82))
 	_kills_label.add_theme_constant_override("shadow_offset_x", 1)
 	_kills_label.add_theme_constant_override("shadow_offset_y", 1)
-	_top_center_box.add_child(_kills_label)
+	_meta_row.add_child(_kills_label)
+
+	_top_center_box.add_child(_meta_row)
 
 	add_child(_top_center_box)
+
+
+func _build_shrine_and_toast_hud() -> void:
+	_shrine_bar_panel = PanelContainer.new()
+	_shrine_bar_panel.name = "ShrineChargeBar"
+	_shrine_bar_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shrine_bar_panel.visible = false
+
+	var s_style := StyleBoxFlat.new()
+	s_style.bg_color = Color(0.05, 0.10, 0.16, 0.84)
+	s_style.border_color = Color(0.32, 0.94, 1.0, 0.86)
+	s_style.set_border_width_all(2)
+	s_style.set_corner_radius_all(10)
+	s_style.content_margin_left = 4.0
+	s_style.content_margin_right = 4.0
+	s_style.content_margin_top = 4.0
+	s_style.content_margin_bottom = 4.0
+	_shrine_bar_panel.add_theme_stylebox_override("panel", s_style)
+
+	var inner := Control.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.custom_minimum_size = Vector2(280.0, 22.0)
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.04, 0.08, 0.12, 0.90)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	inner.add_child(bg)
+
+	_shrine_bar_fill = ColorRect.new()
+	_shrine_bar_fill.color = Color(0.28, 0.92, 1.0, 0.95)
+	_shrine_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shrine_bar_fill.anchor_left = 0.0
+	_shrine_bar_fill.anchor_top = 0.0
+	_shrine_bar_fill.anchor_right = 0.0
+	_shrine_bar_fill.anchor_bottom = 1.0
+	inner.add_child(_shrine_bar_fill)
+
+	_shrine_bar_label = Label.new()
+	_shrine_bar_label.text = "CHARGING SHRINE  0%"
+	_shrine_bar_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shrine_bar_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_shrine_bar_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_shrine_bar_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_shrine_bar_label.add_theme_font_size_override("font_size", 13)
+	_shrine_bar_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.98))
+	_shrine_bar_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_shrine_bar_label.add_theme_constant_override("shadow_offset_x", 1)
+	_shrine_bar_label.add_theme_constant_override("shadow_offset_y", 1)
+	inner.add_child(_shrine_bar_label)
+
+	_shrine_bar_panel.add_child(inner)
+	add_child(_shrine_bar_panel)
+
+	_toast_panel = PanelContainer.new()
+	_toast_panel.name = "RewardBanner"
+	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_panel.visible = false
+
+	var t_style := StyleBoxFlat.new()
+	t_style.bg_color = Color(0.08, 0.11, 0.16, 0.90)
+	t_style.border_color = Color(1.0, 0.86, 0.28, 0.90)
+	t_style.set_border_width_all(2)
+	t_style.set_corner_radius_all(12)
+	t_style.content_margin_left = 18.0
+	t_style.content_margin_right = 18.0
+	t_style.content_margin_top = 8.0
+	t_style.content_margin_bottom = 8.0
+	_toast_panel.add_theme_stylebox_override("panel", t_style)
+
+	_toast_label = Label.new()
+	_toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_toast_label.add_theme_font_size_override("font_size", 18)
+	_toast_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.65, 1.0))
+	_toast_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_toast_label.add_theme_constant_override("shadow_offset_x", 1)
+	_toast_label.add_theme_constant_override("shadow_offset_y", 1)
+	_toast_panel.add_child(_toast_label)
+
+	add_child(_toast_panel)
 
 
 func _build_top_right_buttons() -> void:
@@ -513,22 +721,22 @@ func _build_level_up_overlay() -> void:
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_theme_constant_override("separation", 24)
 
-	var header := Label.new()
-	header.text = "LEVEL UP!"
-	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	header.add_theme_font_size_override("font_size", 42)
-	header.add_theme_color_override("font_color", Color(1.0, 0.88, 0.28, 1.0))
-	header.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
-	header.add_theme_constant_override("shadow_offset_x", 2)
-	header.add_theme_constant_override("shadow_offset_y", 2)
-	vbox.add_child(header)
+	_level_up_header = Label.new()
+	_level_up_header.text = "LEVEL UP!"
+	_level_up_header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_level_up_header.add_theme_font_size_override("font_size", 42)
+	_level_up_header.add_theme_color_override("font_color", Color(1.0, 0.88, 0.28, 1.0))
+	_level_up_header.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_level_up_header.add_theme_constant_override("shadow_offset_x", 2)
+	_level_up_header.add_theme_constant_override("shadow_offset_y", 2)
+	vbox.add_child(_level_up_header)
 
-	var sub := Label.new()
-	sub.text = "Choose an upgrade"
-	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	sub.add_theme_font_size_override("font_size", 20)
-	sub.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0, 0.90))
-	vbox.add_child(sub)
+	_level_up_sub = Label.new()
+	_level_up_sub.text = "Choose an upgrade"
+	_level_up_sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_level_up_sub.add_theme_font_size_override("font_size", 20)
+	_level_up_sub.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0, 0.90))
+	vbox.add_child(_level_up_sub)
 
 	_level_up_cards_box = HBoxContainer.new()
 	_level_up_cards_box.name = "UpgradeCardsRow"
@@ -540,7 +748,7 @@ func _build_level_up_overlay() -> void:
 	add_child(_level_up_root)
 
 
-func _create_upgrade_card(choice: Dictionary) -> Button:
+func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false) -> Button:
 	var uid: String = str(choice.get("id", ""))
 	var title_text: String = str(choice.get("title", ""))
 	var category: String = str(choice.get("category", "passive"))
@@ -549,14 +757,15 @@ func _create_upgrade_card(choice: Dictionary) -> Button:
 	var next_lv: int = int(choice.get("next_level", 1))
 	var desc_text: String = str(choice.get("description", ""))
 
-	var badge_text: String = ""
-	if category == "weapon":
-		if cur_lv == 0:
-			badge_text = "NEW WEAPON"
+	var badge_text: String = str(choice.get("badge_text", ""))
+	if badge_text == "":
+		if category == "weapon":
+			if cur_lv == 0:
+				badge_text = "NEW WEAPON"
+			else:
+				badge_text = "WEAPON LV %d → %d" % [cur_lv, next_lv]
 		else:
-			badge_text = "WEAPON LV %d → %d" % [cur_lv, next_lv]
-	else:
-		badge_text = "PASSIVE LV %d → %d" % [cur_lv, next_lv]
+			badge_text = "PASSIVE LV %d → %d" % [cur_lv, next_lv]
 
 	var vp_size: Vector2 = _get_viewport_size()
 	var insets: Vector4 = _get_safe_insets()
@@ -665,7 +874,10 @@ func _create_upgrade_card(choice: Dictionary) -> Button:
 
 	btn.pressed.connect(func() -> void:
 		hide_level_up()
-		upgrade_selected.emit(uid)
+		if is_shrine:
+			shrine_buff_selected.emit(uid)
+		else:
+			upgrade_selected.emit(uid)
 	)
 	return btn
 
@@ -945,6 +1157,11 @@ func _process(delta: float) -> void:
 		if absf(key_yaw) > 0.0001:
 			look_delta.emit(key_yaw, 0.0)
 
+	if _toast_timer > 0.0:
+		_toast_timer = maxf(_toast_timer - delta, 0.0)
+		if _toast_timer <= 0.0 and _toast_panel != null:
+			_toast_panel.visible = false
+
 	_hud_timer += delta
 	if _hud_timer >= HUD_UPDATE_INTERVAL:
 		_hud_timer = 0.0
@@ -1021,6 +1238,23 @@ func _update_xp_visual() -> void:
 func _update_kills_text() -> void:
 	if _kills_label != null:
 		_kills_label.text = "Kills: %d" % _kills
+
+
+func _update_timer_text() -> void:
+	if _timer_label != null:
+		_timer_label.text = _format_time(_run_time_sec)
+
+
+func _update_gold_text() -> void:
+	if _gold_label != null:
+		_gold_label.text = "%dG" % _gold
+
+
+func _format_time(elapsed_seconds: float) -> String:
+	var total_sec: int = maxi(int(floor(elapsed_seconds)), 0)
+	var mins: int = total_sec / 60
+	var secs: int = total_sec % 60
+	return "%02d:%02d" % [mins, secs]
 
 
 func _get_viewport_size() -> Vector2:

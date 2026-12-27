@@ -1,0 +1,150 @@
+class_name ObjectiveConfig
+extends RefCounted
+
+const CHARGE_SHRINE_COUNT: int = 4
+const GOLD_CHEST_COUNT: int = 5
+const BOSS_PORTAL_COUNT: int = 1
+
+const SHRINE_RADIUS: float = 3.2
+const SHRINE_CHARGE_TIME: float = 3.0
+const SHRINE_DECAY_RATE: float = 0.16
+
+const CHEST_BASE_COST: int = 25
+const CHEST_COST_STEP: int = 20
+const CHEST_INTERACT_RADIUS: float = 2.4
+const CHEST_LOCK_IN_TIME: float = 0.30
+const CHEST_LABEL_RANGE: float = 15.0
+
+const GOLD_DROP_MIN: int = 4
+const GOLD_DROP_MAX: int = 7
+
+# Procedural placement constraints (zero hardcoded map coordinates).
+const MIN_DIST_FROM_SPAWN: float = 18.0
+const MIN_DIST_BETWEEN_OBJECTIVES: float = 18.0
+const MAX_SLOPE_DEG: float = 16.0
+const FOOTPRINT_MAX_DY: float = 0.35
+const SHRINE_FOOTPRINT_RADIUS: float = 2.2
+const CHEST_FOOTPRINT_RADIUS: float = 1.4
+const PORTAL_FOOTPRINT_RADIUS: float = 3.2
+const SHRINE_CLEARANCE_RADIUS: float = 2.8
+const CHEST_CLEARANCE_RADIUS: float = 1.9
+const PORTAL_CLEARANCE_RADIUS: float = 3.8
+const PORTAL_MIN_DIST_FROM_SPAWN: float = 28.0
+
+const GROUND_COLLISION_LAYER_BIT: int = 1 << 7
+const OBSTACLE_COLLISION_LAYER_BIT: int = 1 << 8
+
+const SHRINE_BUFF_IDS: Array[String] = [
+	"shrine_move_speed",
+	"shrine_max_hp",
+	"shrine_attack_speed",
+	"shrine_damage",
+	"shrine_pickup_range",
+	"shrine_jump_power",
+]
+
+const SHRINE_BUFFS: Dictionary = {
+	"shrine_move_speed": {
+		"id": "shrine_move_speed",
+		"title": "Wind Stride",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+12% Move Speed",
+		"description": "Permanent +12% Move Speed for this run.",
+		"accent_color": Color(0.36, 0.94, 0.58),
+		"amount": 0.12,
+	},
+	"shrine_max_hp": {
+		"id": "shrine_max_hp",
+		"title": "Vital Surge",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+20 Max HP & Heal",
+		"description": "Permanent +20 Max HP and immediately heals 20 HP.",
+		"accent_color": Color(1.0, 0.44, 0.68),
+		"amount": 20.0,
+	},
+	"shrine_attack_speed": {
+		"id": "shrine_attack_speed",
+		"title": "Rapid Steel",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+15% Attack Speed",
+		"description": "Permanent +15% Attack Speed for slashes, clubs & slams.",
+		"accent_color": Color(0.36, 0.94, 1.0),
+		"amount": 0.15,
+	},
+	"shrine_damage": {
+		"id": "shrine_damage",
+		"title": "Power Crest",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+15% Damage",
+		"description": "Permanent +15% Damage across all weapons.",
+		"accent_color": Color(1.0, 0.40, 0.30),
+		"amount": 0.15,
+	},
+	"shrine_pickup_range": {
+		"id": "shrine_pickup_range",
+		"title": "Wide Vacuum",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+25% Pickup Range",
+		"description": "Permanent +25% XP & Gold pickup magnet radius.",
+		"accent_color": Color(0.38, 0.72, 1.0),
+		"amount": 0.25,
+	},
+	"shrine_jump_power": {
+		"id": "shrine_jump_power",
+		"title": "Sky Leap",
+		"category": "shrine",
+		"badge_text": "SHRINE BUFF",
+		"short_label": "+10% Jump Power",
+		"description": "Permanent +10% Jump & Double-Jump height.",
+		"accent_color": Color(1.0, 0.84, 0.30),
+		"amount": 0.10,
+	},
+}
+
+
+static func get_chest_cost(chests_opened: int) -> int:
+	return CHEST_BASE_COST + maxi(chests_opened, 0) * CHEST_COST_STEP
+
+
+static func gold_per_kill(elapsed_time: float, rng: RandomNumberGenerator = null) -> int:
+	var bonus: int = 0
+	if elapsed_time >= 240.0:
+		bonus = 3
+	elif elapsed_time >= 120.0:
+		bonus = 2
+	elif elapsed_time >= 60.0:
+		bonus = 1
+	var lo: int = GOLD_DROP_MIN + bonus
+	var hi: int = GOLD_DROP_MAX + bonus
+	if rng != null:
+		return rng.randi_range(lo, hi)
+	return randi_range(lo, hi)
+
+
+static func get_shrine_buff(buff_id: String) -> Dictionary:
+	if SHRINE_BUFFS.has(buff_id):
+		return SHRINE_BUFFS[buff_id]
+	return {}
+
+
+static func roll_shrine_choices(count: int = 3, rng: RandomNumberGenerator = null) -> Array[Dictionary]:
+	var pool: Array[String] = SHRINE_BUFF_IDS.duplicate()
+	var results: Array[Dictionary] = []
+	var target: int = mini(maxi(count, 0), pool.size())
+	for _i: int in range(target):
+		var idx: int = rng.randi_range(0, pool.size() - 1) if rng != null else randi_range(0, pool.size() - 1)
+		var bid: String = pool[idx]
+		pool.remove_at(idx)
+		results.append(SHRINE_BUFFS[bid].duplicate())
+	return results
+
+
+static func roll_chest_buff(rng: RandomNumberGenerator = null) -> Dictionary:
+	var idx: int = rng.randi_range(0, SHRINE_BUFF_IDS.size() - 1) if rng != null else randi_range(0, SHRINE_BUFF_IDS.size() - 1)
+	var bid: String = SHRINE_BUFF_IDS[idx]
+	return SHRINE_BUFFS[bid].duplicate()

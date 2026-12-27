@@ -1,6 +1,7 @@
 extends Node3D
 
 var arena: ArenaBuilder
+var map_objectives: MapObjectives
 var player: PlayerController
 var enemy_pool: EnemyPool
 var projectile_pool: ProjectilePool
@@ -12,14 +13,23 @@ var damage_numbers: DamageNumbers
 var controls: TabletControls
 
 var _kills: int = 0
+var _run_time: float = 0.0
+var run_gold: int = 0
 var _level: int = 1
 var _xp: int = 0
 var _xp_to_next: int = UpgradeConfig.xp_for_level(1)
 var _upgrade_levels: Dictionary = UpgradeConfig.default_levels()
+var _shrine_move_mult: float = 1.0
+var _shrine_attack_speed_mult: float = 1.0
+var _shrine_damage_mult: float = 1.0
+var _shrine_pickup_mult: float = 1.0
+var _shrine_jump_mult: float = 1.0
 var _game_over: bool = false
 var _level_up_paused: bool = false
+var _shrine_modal_paused: bool = false
 var _hitstop_timer: float = 0.0
 var _hitstop_cooldown: float = 0.0
+var _objectives_spawn_pending: bool = false
 
 var _warmup_layer: CanvasLayer
 var _warmup_curtain: ColorRect
@@ -33,6 +43,10 @@ func _ready() -> void:
 	arena = ArenaBuilder.new()
 	arena.name = "ArenaBuilder"
 	add_child(arena)
+
+	map_objectives = MapObjectives.new()
+	map_objectives.name = "MapObjectives"
+	add_child(map_objectives)
 
 	player = PlayerController.new()
 	player.name = "Player"
@@ -83,6 +97,7 @@ func _ready() -> void:
 	controls.spawn_burst_requested.connect(_on_spawn_burst_requested)
 	controls.restart_requested.connect(restart_game)
 	controls.upgrade_selected.connect(_on_upgrade_selected)
+	controls.shrine_buff_selected.connect(_on_shrine_buff_selected)
 	controls.mute_toggled.connect(sfx.set_muted)
 
 	player.hp_changed.connect(controls.set_health)
@@ -100,10 +115,20 @@ func _ready() -> void:
 	projectile_pool.attack_fired.connect(player.trigger_attack)
 
 	pickup_pool.xp_collected.connect(_on_xp_collected)
+	pickup_pool.gold_collected.connect(_on_gold_collected)
+
+	map_objectives.shrine_completed.connect(_on_shrine_completed)
+	map_objectives.shrine_progress_changed.connect(controls.set_shrine_progress)
+	map_objectives.chest_opened.connect(_on_chest_opened)
 
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
+	controls.set_run_timer(_run_time)
+	controls.set_gold(run_gold)
+
+	# Defer objective spawn to first physics tick so static ground/tree colliders are live for raycasts.
+	_objectives_spawn_pending = true
 
 	_begin_shader_warmup()
 
@@ -169,9 +194,14 @@ func _process(delta: float) -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if _game_over or _level_up_paused:
+	if _objectives_spawn_pending:
+		_objectives_spawn_pending = false
+		map_objectives.spawn_all(arena, Vector3(0.0, TerrainMath.get_height(0.0, 0.0), 0.0))
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var dt: float = minf(delta, 0.05)
+	_run_time += dt
+	controls.set_run_timer(_run_time)
 	if _hitstop_cooldown > 0.0:
 		_hitstop_cooldown = maxf(_hitstop_cooldown - dt, 0.0)
 	vfx_pool.step_vfx(dt)
@@ -179,15 +209,16 @@ func _physics_process(delta: float) -> void:
 		_hitstop_timer = maxf(_hitstop_timer - dt, 0.0)
 		return
 	enemy_pool.step_enemies(dt, player)
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	projectile_pool.step_combat(dt, player.global_position, enemy_pool, player.get_facing_direction())
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
+	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
 func _on_spawn_burst_requested() -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	enemy_pool.spawn_burst(50, player.global_position)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
@@ -199,7 +230,7 @@ func _on_player_damaged(_amount: float) -> void:
 
 
 func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	if is_double_jump:
 		vfx_pool.spawn_ring(world_pos, 9, 0.56, 4.2, 1.08)
@@ -208,25 +239,25 @@ func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
 
 
 func _on_player_mantled(world_pos: Vector3) -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	vfx_pool.spawn_ring(world_pos, 6, 0.36, 2.4, 0.76)
 
 
 func _on_player_slide_puff(world_pos: Vector3, move_dir: Vector3) -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	vfx_pool.spawn_slide_puff(world_pos, move_dir)
 
 
 func _on_player_run_puff(world_pos: Vector3, move_dir: Vector3) -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	vfx_pool.spawn_run_puff(world_pos, move_dir)
 
 
 func _on_player_landed(impact_speed: float) -> void:
-	if _game_over or _level_up_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var puff_scale: float = clampf(impact_speed / 13.5, 0.82, 1.28)
 	vfx_pool.spawn_ring(player.global_position, 9, 0.50, 3.7, puff_scale)
@@ -236,6 +267,7 @@ func _on_player_landed(impact_speed: float) -> void:
 func _on_player_died() -> void:
 	_game_over = true
 	_level_up_paused = false
+	_shrine_modal_paused = false
 	_hitstop_timer = 0.0
 	player.set_physics_process(false)
 	damage_numbers.paused = true
@@ -253,6 +285,8 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	_kills += 1
 	var xp_val: int = UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)
 	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
+	var gold_val: int = ObjectiveConfig.gold_per_kill(enemy_pool.elapsed_time)
+	pickup_pool.spawn_gold(world_pos.x, world_pos.z, gold_val)
 	sfx.play_enemy_kill()
 	player.add_screen_shake(0.20, 0.11)
 	if _hitstop_cooldown <= 0.0:
@@ -273,8 +307,93 @@ func _on_xp_collected(amount: int) -> void:
 	_xp += amount
 	sfx.play_xp_pickup()
 	controls.set_xp(_level, _xp, _xp_to_next)
-	if not _level_up_paused and _xp >= _xp_to_next:
+	if not _level_up_paused and not _shrine_modal_paused and _xp >= _xp_to_next:
 		_try_trigger_level_up()
+
+
+func _on_gold_collected(amount: int) -> void:
+	if _game_over or amount <= 0:
+		return
+	run_gold += amount
+	sfx.play_gold_pickup()
+	controls.set_gold(run_gold)
+
+
+func _apply_combined_stats() -> void:
+	player.move_speed_mult = UpgradeConfig.get_move_speed_mult(_upgrade_levels) * _shrine_move_mult
+	player.pickup_radius = UpgradeConfig.get_pickup_radius(_upgrade_levels) * _shrine_pickup_mult
+	player.jump_power_mult = _shrine_jump_mult
+	projectile_pool.shrine_attack_speed_mult = maxf(_shrine_attack_speed_mult, 0.25)
+	projectile_pool.shrine_damage_mult = maxf(_shrine_damage_mult, 0.1)
+	projectile_pool.apply_upgrades(_upgrade_levels)
+
+
+func _apply_shrine_buff(buff_id: String) -> Dictionary:
+	var def: Dictionary = ObjectiveConfig.get_shrine_buff(buff_id)
+	if def.is_empty():
+		return {}
+	var amount: float = float(def.get("amount", 0.0))
+	match buff_id:
+		"shrine_move_speed":
+			_shrine_move_mult *= (1.0 + amount)
+		"shrine_max_hp":
+			player.apply_max_hp_bonus(amount)
+		"shrine_attack_speed":
+			_shrine_attack_speed_mult *= (1.0 + amount)
+		"shrine_damage":
+			_shrine_damage_mult *= (1.0 + amount)
+		"shrine_pickup_range":
+			_shrine_pickup_mult *= (1.0 + amount)
+		"shrine_jump_power":
+			_shrine_jump_mult *= (1.0 + amount)
+	_apply_combined_stats()
+	return def
+
+
+func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
+	if _game_over:
+		return
+	sfx.play_shrine_complete()
+	vfx_pool.spawn_ring(world_pos, 10, 0.9, 5.2, 1.32)
+	player.add_screen_shake(0.26, 0.16)
+	var choices: Array[Dictionary] = ObjectiveConfig.roll_shrine_choices(3)
+	if choices.is_empty():
+		return
+	_shrine_modal_paused = true
+	_hitstop_timer = 0.0
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.reset_touch_state()
+	controls.show_shrine_buff_modal(choices)
+
+
+func _on_shrine_buff_selected(buff_id: String) -> void:
+	if _game_over:
+		return
+	_apply_shrine_buff(buff_id)
+	_shrine_modal_paused = false
+	if _xp >= _xp_to_next and not _level_up_paused:
+		_try_trigger_level_up()
+		if _level_up_paused:
+			return
+	player.set_physics_process(true)
+	damage_numbers.paused = false
+	controls.hide_shrine_buff_modal()
+
+
+func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> void:
+	if _game_over:
+		return
+	run_gold = maxi(run_gold - cost_paid, 0)
+	controls.set_gold(run_gold)
+	sfx.play_chest_open()
+	vfx_pool.spawn_ring(world_pos, 9, 0.65, 4.4, 1.15)
+	player.add_screen_shake(0.20, 0.12)
+	var reward: Dictionary = ObjectiveConfig.roll_chest_buff()
+	if not reward.is_empty():
+		_apply_shrine_buff(str(reward["id"]))
+		var msg: String = "CHEST OPENED!  %s" % str(reward.get("short_label", reward.get("title", "")))
+		controls.show_toast(msg, reward.get("accent_color", Color(1.0, 0.86, 0.28)))
 
 
 func _try_trigger_level_up() -> void:
@@ -315,9 +434,7 @@ func _on_upgrade_selected(upgrade_id: String) -> void:
 			if upgrade_id == "vitality_heart":
 				player.apply_max_hp_bonus(UpgradeConfig.VITALITY_HEART_HP_BONUS)
 
-	player.move_speed_mult = UpgradeConfig.get_move_speed_mult(_upgrade_levels)
-	player.pickup_radius = UpgradeConfig.get_pickup_radius(_upgrade_levels)
-	projectile_pool.apply_upgrades(_upgrade_levels)
+	_apply_combined_stats()
 
 	if _xp >= _xp_to_next:
 		_try_trigger_level_up()
@@ -333,12 +450,20 @@ func _on_upgrade_selected(upgrade_id: String) -> void:
 
 func restart_game() -> void:
 	_kills = 0
+	_run_time = 0.0
+	run_gold = 0
 	_level = 1
 	_xp = 0
 	_xp_to_next = UpgradeConfig.xp_for_level(1)
 	_upgrade_levels = UpgradeConfig.default_levels()
+	_shrine_move_mult = 1.0
+	_shrine_attack_speed_mult = 1.0
+	_shrine_damage_mult = 1.0
+	_shrine_pickup_mult = 1.0
+	_shrine_jump_mult = 1.0
 	_game_over = false
 	_level_up_paused = false
+	_shrine_modal_paused = false
 	_hitstop_timer = 0.0
 	_hitstop_cooldown = 0.0
 
@@ -350,9 +475,12 @@ func restart_game() -> void:
 	vfx_pool.reset_pool()
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
+	_objectives_spawn_pending = true
 
 	controls.hide_level_up()
 	controls.hide_game_over()
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(0, 0)
+	controls.set_run_timer(0.0)
+	controls.set_gold(0)

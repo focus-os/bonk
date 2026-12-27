@@ -61,6 +61,9 @@ var bonk_bolt_level: int = 1
 var orbit_clubs_level: int = 0
 var jump_slam_level: int = 0
 var global_damage_mult: float = 1.0
+var shrine_attack_speed_mult: float = 1.0
+var shrine_damage_mult: float = 1.0
+var _cached_upgrade_levels: Dictionary = UpgradeConfig.default_levels()
 
 # Bonk Slash live stats.
 var _bolt_count: int = 1
@@ -149,16 +152,23 @@ func _allocate() -> void:
 	spark_active_count = 0
 
 
+func apply_shrine_bonuses(attack_speed_mult: float, damage_mult: float) -> void:
+	shrine_attack_speed_mult = maxf(attack_speed_mult, 0.25)
+	shrine_damage_mult = maxf(damage_mult, 0.1)
+	apply_upgrades(_cached_upgrade_levels)
+
+
 func apply_upgrades(levels: Dictionary) -> void:
+	_cached_upgrade_levels = levels.duplicate()
 	var prev_slam_lv: int = jump_slam_level
 	bonk_bolt_level = maxi(int(levels.get("bonk_bolt", 1)), 1)
 	orbit_clubs_level = maxi(int(levels.get("orbit_clubs", 0)), 0)
 	jump_slam_level = maxi(int(levels.get("jump_slam", 0)), 0)
-	global_damage_mult = UpgradeConfig.get_global_damage_mult(levels)
+	global_damage_mult = UpgradeConfig.get_global_damage_mult(levels) * shrine_damage_mult
 
 	var bolt_stats: Dictionary = UpgradeConfig.get_bonk_bolt_stats(bonk_bolt_level)
 	_bolt_count = int(bolt_stats["count"])
-	_fire_interval = float(bolt_stats["interval"])
+	_fire_interval = float(bolt_stats["interval"]) / maxf(shrine_attack_speed_mult, 0.25)
 	_bolt_damage = float(bolt_stats["damage"]) * global_damage_mult
 	_bolt_knockback = float(bolt_stats["knockback"])
 	_bolt_spread_rad = deg_to_rad(float(bolt_stats["spread_deg"]))
@@ -169,7 +179,7 @@ func apply_upgrades(levels: Dictionary) -> void:
 		var club_stats: Dictionary = UpgradeConfig.get_orbit_club_stats(orbit_clubs_level)
 		_club_count = mini(int(club_stats["count"]), MAX_ORBIT_CLUBS)
 		_club_radius = float(club_stats["radius"])
-		_club_rot_speed = float(club_stats["rot_speed"])
+		_club_rot_speed = float(club_stats["rot_speed"]) * shrine_attack_speed_mult
 		_club_damage = float(club_stats["damage"]) * global_damage_mult
 		_club_knockback = float(club_stats["knockback"])
 	else:
@@ -178,7 +188,7 @@ func apply_upgrades(levels: Dictionary) -> void:
 	if jump_slam_level > 0:
 		var slam_stats: Dictionary = UpgradeConfig.get_jump_slam_stats(jump_slam_level)
 		_slam_radius = float(slam_stats["radius"])
-		_slam_interval = float(slam_stats["cooldown"])
+		_slam_interval = float(slam_stats["cooldown"]) / maxf(shrine_attack_speed_mult, 0.25)
 		_slam_damage = float(slam_stats["damage"]) * global_damage_mult
 		_slam_knockback = float(slam_stats["knockback"])
 		if prev_slam_lv == 0:
@@ -559,6 +569,8 @@ func reset_pool() -> void:
 	_slam_land_cooldown = 0.0
 	_slam_ring_timer = 0.0
 	_slam_ring_pending = false
+	shrine_attack_speed_mult = 1.0
+	shrine_damage_mult = 1.0
 	if _slam_ring_mesh != null:
 		_slam_ring_mesh.visible = false
 	apply_upgrades(UpgradeConfig.default_levels())

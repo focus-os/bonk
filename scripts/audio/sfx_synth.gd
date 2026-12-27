@@ -16,6 +16,9 @@ const CLIP_NAMES: Array[String] = [
 	"jump_slam",
 	"level_up",
 	"player_hurt",
+	"gold_pickup",
+	"shrine_complete",
+	"chest_open",
 ]
 
 var _clips: Dictionary = {}
@@ -28,6 +31,7 @@ var _now: float = 0.0
 var _last_bonk_time: float = -10.0
 var _last_kill_time: float = -10.0
 var _last_xp_time: float = -10.0
+var _last_gold_time: float = -10.0
 var _xp_combo: int = 0
 var _baked: bool = false
 
@@ -60,6 +64,9 @@ func _ensure_baked() -> void:
 	_clips["jump_slam"] = _bake_jump_slam()
 	_clips["level_up"] = _bake_level_up()
 	_clips["player_hurt"] = _bake_player_hurt()
+	_clips["gold_pickup"] = _bake_gold_pickup()
+	_clips["shrine_complete"] = _bake_shrine_complete()
+	_clips["chest_open"] = _bake_chest_open()
 
 
 func _build_player_pool() -> void:
@@ -150,6 +157,21 @@ func play_level_up() -> void:
 
 func play_player_hurt() -> void:
 	_play_clip("player_hurt", _rng.randf_range(0.95, 1.05), 0.5)
+
+
+func play_gold_pickup() -> void:
+	if (_now - _last_gold_time) < 0.04:
+		return
+	_last_gold_time = _now
+	_play_clip("gold_pickup", _rng.randf_range(0.96, 1.12), -2.5)
+
+
+func play_shrine_complete() -> void:
+	_play_clip("shrine_complete", 1.0, 2.0)
+
+
+func play_chest_open() -> void:
+	_play_clip("chest_open", 1.0, 2.0)
 
 
 func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
@@ -282,3 +304,65 @@ func _bake_player_hurt() -> AudioStreamWAV:
 		var env: float = pow(1.0 - t, 1.8)
 		samples[i] = clampf((saw * 0.55 + crunch) * env * 0.85, -1.0, 1.0)
 	return _make_wav(samples)
+
+
+func _bake_gold_pickup() -> AudioStreamWAV:
+	var count: int = int(MIX_RATE * 0.12)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var p1: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(count)
+		var f: float = 1046.5 if t < 0.35 else 1567.98 # C6 -> G6 crisp coin chime
+		p1 += TAU * f / float(MIX_RATE)
+		var atk: float = minf(t * 36.0, 1.0)
+		var dec: float = pow(1.0 - t, 2.2)
+		samples[i] = (sin(p1) * 0.70 + sin(p1 * 2.0) * 0.22) * atk * dec
+	return _make_wav(samples)
+
+
+func _bake_shrine_complete() -> AudioStreamWAV:
+	var count: int = int(MIX_RATE * 0.52)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var notes: Array[float] = [392.0, 523.25, 659.25, 783.99] # G4 C5 E5 G5
+	var starts: Array[float] = [0.0, 0.08, 0.16, 0.24]
+	var note_len: float = 0.28
+	var phases: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	for i: int in range(count):
+		var sec: float = float(i) / float(MIX_RATE)
+		var mix: float = 0.0
+		for ni: int in range(notes.size()):
+			var lt: float = sec - starts[ni]
+			if lt >= 0.0 and lt <= note_len:
+				var nt: float = lt / note_len
+				phases[ni] += TAU * notes[ni] / float(MIX_RATE)
+				var atk: float = minf(nt * 22.0, 1.0)
+				var dec: float = pow(1.0 - nt, 1.55)
+				mix += (sin(phases[ni]) * 0.45 + sin(phases[ni] * 2.0) * 0.14) * atk * dec
+		samples[i] = clampf(mix * 0.85, -1.0, 1.0)
+	return _make_wav(samples)
+
+
+func _bake_chest_open() -> AudioStreamWAV:
+	var count: int = int(MIX_RATE * 0.36)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var notes: Array[float] = [587.33, 739.99, 880.0, 1174.66] # D5 F#5 A5 D6
+	var starts: Array[float] = [0.0, 0.06, 0.12, 0.18]
+	var note_len: float = 0.18
+	var phases: Array[float] = [0.0, 0.0, 0.0, 0.0]
+	for i: int in range(count):
+		var sec: float = float(i) / float(MIX_RATE)
+		var mix: float = 0.0
+		for ni: int in range(notes.size()):
+			var lt: float = sec - starts[ni]
+			if lt >= 0.0 and lt <= note_len:
+				var nt: float = lt / note_len
+				phases[ni] += TAU * notes[ni] / float(MIX_RATE)
+				var atk: float = minf(nt * 26.0, 1.0)
+				var dec: float = pow(1.0 - nt, 1.9)
+				mix += (sin(phases[ni]) * 0.50 + sin(phases[ni] * 2.0) * 0.18) * atk * dec
+		samples[i] = clampf(mix * 0.88, -1.0, 1.0)
+	return _make_wav(samples)
+

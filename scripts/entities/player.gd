@@ -93,6 +93,7 @@ var hp: float = BASE_MAX_HP
 var max_jumps: int = MAX_JUMPS
 var invuln_timer: float = 0.0
 var move_speed_mult: float = 1.0
+var jump_power_mult: float = 1.0
 var pickup_radius: float = UpgradeConfig.BASE_PICKUP_RADIUS
 
 var cam_yaw: float = CAM_DEFAULT_YAW
@@ -354,6 +355,7 @@ func reset_player() -> void:
 	_squash_scale = Vector3.ONE
 	_visual_offset_y = 0.0
 	move_speed_mult = 1.0
+	jump_power_mult = 1.0
 	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS
 	max_hp = BASE_MAX_HP
 	hp = BASE_MAX_HP
@@ -682,7 +684,7 @@ func _physics_process(delta: float) -> void:
 	if _jump_buffer_timer > 0.0:
 		if _coyote_timer > 0.0:
 			var was_sliding: bool = _is_sliding
-			_velocity.y = JUMP_IMPULSE * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
+			_velocity.y = JUMP_IMPULSE * jump_power_mult * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
 			if was_sliding and horiz_vel.length() > effective_base_speed * 0.9:
 				var bonus_spd: float = minf(horiz_vel.length() * 1.08, SLIDE_MAX_SPEED * move_speed_mult)
 				var dir_xz: Vector3 = horiz_vel.normalized()
@@ -699,7 +701,7 @@ func _physics_process(delta: float) -> void:
 			jumped.emit(global_position, false)
 		elif _jumps_remaining > 0:
 			_jumps_remaining -= 1
-			_velocity.y = DOUBLE_JUMP_IMPULSE
+			_velocity.y = DOUBLE_JUMP_IMPULSE * jump_power_mult
 			# Brief forward speed kick toward input (or current facing/velocity heading).
 			var kick_dir: Vector3 = move_dir
 			if kick_dir.length_squared() < 0.001:

@@ -1,0 +1,876 @@
+class_name MapObjectives
+extends Node3D
+
+signal shrine_completed(shrine_index: int, world_pos: Vector3)
+signal shrine_progress_changed(active: bool, progress: float)
+signal chest_opened(chest_index: int, world_pos: Vector3, cost_paid: int)
+signal objectives_spawned(summary: Dictionary)
+
+const SHRINE_RING_SHADER_PATH: String = "res://scripts/shaders/shrine_ring.gdshader"
+
+const SHRINE_COLOR_BEACON := Color(0.28, 0.94, 1.0, 0.22)
+const SHRINE_COLOR_CRYSTAL_ON := Color(0.35, 0.96, 1.0, 1.0)
+const SHRINE_COLOR_CRYSTAL_OFF := Color(0.34, 0.40, 0.44, 1.0)
+const CHEST_COLOR_AFFORD := Color(1.0, 0.88, 0.28, 1.0)
+const CHEST_COLOR_LOCKED := Color(1.0, 0.48, 0.42, 1.0)
+const PORTAL_DORMANT_LABEL: String = "Boss Portal — Dormant"
+const PORTAL_ACTIVE_LABEL: String = "Boss Portal — Active"
+
+var spawner := ObjectiveSpawner.new()
+var _rng := RandomNumberGenerator.new()
+
+var _shrines: Array[Dictionary] = []
+var _chests: Array[Dictionary] = []
+var _boss_portal: Dictionary = {}
+var _chests_opened: int = 0
+var _active_shrine_idx: int = -1
+var _elapsed: float = 0.0
+var _last_reported_progress: float = -1.0
+var _last_reported_active: bool = false
+
+# Shared low-draw-call materials (zero dynamic OmniLight3Ds).
+var _stone_mat: StandardMaterial3D
+var _beacon_mat: StandardMaterial3D
+var _burst_ring_mat: StandardMaterial3D
+var _chest_wood_mat: StandardMaterial3D
+var _chest_gleam_mat: StandardMaterial3D
+var _portal_veil_mat: StandardMaterial3D
+var _shrine_ring_shader: Shader
+
+var _shrine_stone_mesh: ArrayMesh
+var _beacon_mesh: ArrayMesh
+var _ring_quad_mesh: PlaneMesh
+var _chest_base_mesh: ArrayMesh
+var _chest_lid_mesh: ArrayMesh
+var _portal_arch_mesh: ArrayMesh
+var _portal_veil_mesh: PlaneMesh
+var _burst_mesh: ArrayMesh
+
+var _spawned_root: Node3D
+var _burst_effects: Array[Dictionary] = []
+
+
+func _ready() -> void:
+	_build_shared_assets()
+
+
+func _build_shared_assets() -> void:
+	if _stone_mat != null:
+		return
+
+	_stone_mat = StandardMaterial3D.new()
+	_stone_mat.vertex_color_use_as_albedo = true
+	_stone_mat.roughness = 1.0
+	_stone_mat.metallic = 0.0
+	_stone_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+
+	_chest_wood_mat = _stone_mat
+
+	_beacon_mat = StandardMaterial3D.new()
+	_beacon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_beacon_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_beacon_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_beacon_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_beacon_mat.albedo_color = SHRINE_COLOR_BEACON
+
+	_chest_gleam_mat = StandardMaterial3D.new()
+	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_chest_gleam_mat.albedo_color = Color(1.0, 0.85, 0.25)
+
+	_portal_veil_mat = StandardMaterial3D.new()
+	_portal_veil_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_portal_veil_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_portal_veil_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_portal_veil_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_portal_veil_mat.albedo_color = Color(0.46, 0.34, 0.78, 0.28)
+
+	_shrine_ring_shader = load(SHRINE_RING_SHADER_PATH) as Shader
+
+	_shrine_stone_mesh = _build_shrine_pillar_mesh()
+	_beacon_mesh = _build_beacon_mesh()
+	_ring_quad_mesh = PlaneMesh.new()
+	_ring_quad_mesh.size = Vector2(ObjectiveConfig.SHRINE_RADIUS * 2.0, ObjectiveConfig.SHRINE_RADIUS * 2.0)
+
+	_chest_base_mesh = _build_chest_base_mesh()
+	_chest_lid_mesh = _build_chest_lid_mesh()
+
+	_portal_arch_mesh = _build_portal_arch_mesh()
+	_portal_veil_mesh = PlaneMesh.new()
+	_portal_veil_mesh.size = Vector2(3.4, 4.7)
+	_portal_veil_mesh.orientation = PlaneMesh.FACE_Z
+
+	_burst_mesh = _build_burst_ring_mesh()
+	_burst_ring_mat = StandardMaterial3D.new()
+	_burst_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_burst_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_burst_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_burst_ring_mat.albedo_color = Color(0.35, 0.96, 1.0, 0.85)
+
+
+func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dictionary:
+	_build_shared_assets()
+	_clear_spawned()
+
+	if seed_val != 0:
+		_rng.seed = seed_val
+	else:
+		_rng.randomize()
+
+	_chests_opened = 0
+	_active_shrine_idx = -1
+	_last_reported_progress = -1.0
+	_last_reported_active = false
+	spawner.reset_diagnostics()
+
+	_spawned_root = Node3D.new()
+	_spawned_root.name = "SpawnedObjectives"
+	add_child(_spawned_root)
+
+	var space_state: PhysicsDirectSpaceState3D = null
+	var world: World3D = get_world_3d()
+	if world != null:
+		space_state = world.direct_space_state
+
+	var all_placed_2d: Array[Vector2] = []
+
+	# 1) Spawn Boss Portal FIRST on higher ground so it claims the best elevated vista spot.
+	var portal_hits: Array[Dictionary] = spawner.sample_positions(
+		space_state,
+		arena,
+		player_spawn,
+		ObjectiveConfig.BOSS_PORTAL_COUNT,
+		all_placed_2d,
+		_rng,
+		{
+			"min_dist_from_spawn": ObjectiveConfig.PORTAL_MIN_DIST_FROM_SPAWN,
+			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES,
+			"clearance_radius": ObjectiveConfig.PORTAL_CLEARANCE_RADIUS,
+			"footprint_radius": ObjectiveConfig.PORTAL_FOOTPRINT_RADIUS,
+			"prefer_highest": true,
+			"highest_pool_size": 24,
+			"max_attempts": 1400,
+		}
+	)
+	if not portal_hits.is_empty():
+		var ph: Dictionary = portal_hits[0]
+		var ppos: Vector3 = ph["position"]
+		all_placed_2d.append(Vector2(ppos.x, ppos.z))
+		_spawn_boss_portal(ppos, player_spawn)
+
+	# 2) Spawn 4 Charge Shrines spaced cleanly across the arena.
+	var shrine_hits: Array[Dictionary] = spawner.sample_positions(
+		space_state,
+		arena,
+		player_spawn,
+		ObjectiveConfig.CHARGE_SHRINE_COUNT,
+		all_placed_2d,
+		_rng,
+		{
+			"min_dist_from_spawn": ObjectiveConfig.MIN_DIST_FROM_SPAWN,
+			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES + 4.0,
+			"clearance_radius": ObjectiveConfig.SHRINE_CLEARANCE_RADIUS,
+			"footprint_radius": ObjectiveConfig.SHRINE_FOOTPRINT_RADIUS,
+			"max_attempts": 1200,
+		}
+	)
+	for si: int in range(shrine_hits.size()):
+		var sh: Dictionary = shrine_hits[si]
+		var spos: Vector3 = sh["position"]
+		all_placed_2d.append(Vector2(spos.x, spos.z))
+		_spawn_shrine(si, spos)
+
+	# 3) Spawn 5 Gold Chests spaced cleanly across the arena.
+	var chest_hits: Array[Dictionary] = spawner.sample_positions(
+		space_state,
+		arena,
+		player_spawn,
+		ObjectiveConfig.GOLD_CHEST_COUNT,
+		all_placed_2d,
+		_rng,
+		{
+			"min_dist_from_spawn": 14.0,
+			"min_dist_between": 14.0,
+			"clearance_radius": ObjectiveConfig.CHEST_CLEARANCE_RADIUS,
+			"footprint_radius": ObjectiveConfig.CHEST_FOOTPRINT_RADIUS,
+			"max_attempts": 1200,
+		}
+	)
+	for ci: int in range(chest_hits.size()):
+		var ch: Dictionary = chest_hits[ci]
+		var cpos: Vector3 = ch["position"]
+		all_placed_2d.append(Vector2(cpos.x, cpos.z))
+		_spawn_chest(ci, cpos, player_spawn)
+
+	var summary: Dictionary = {
+		"shrine_count": _shrines.size(),
+		"shrine_positions": get_shrine_positions(),
+		"chest_count": _chests.size(),
+		"chest_positions": get_chest_positions(),
+		"portal_count": 1 if not _boss_portal.is_empty() else 0,
+		"portal_position": get_boss_portal_position(),
+		"ray_hits": spawner.last_ray_hit_count,
+		"slope_rejects": spawner.last_slope_rejects,
+		"obstacle_rejects": spawner.last_obstacle_rejects,
+		"footprint_rejects": spawner.last_footprint_rejects,
+		"used_fallback": spawner.last_fallback_used,
+	}
+	objectives_spawned.emit(summary)
+	return summary
+
+
+func _clear_spawned() -> void:
+	_shrines.clear()
+	_chests.clear()
+	_boss_portal.clear()
+	_burst_effects.clear()
+	if _spawned_root != null:
+		_spawned_root.queue_free()
+		_spawned_root = null
+
+
+func get_shrine_positions() -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	for s: Dictionary in _shrines:
+		out.append(s["position"] as Vector3)
+	return out
+
+
+func get_chest_positions() -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	for c: Dictionary in _chests:
+		out.append(c["position"] as Vector3)
+	return out
+
+
+func get_boss_portal_position() -> Vector3:
+	if _boss_portal.is_empty():
+		return Vector3.ZERO
+	return _boss_portal["position"] as Vector3
+
+
+func get_current_chest_cost() -> int:
+	return ObjectiveConfig.get_chest_cost(_chests_opened)
+
+
+func get_chests_opened() -> int:
+	return _chests_opened
+
+
+func get_shrine_state(index: int) -> Dictionary:
+	if index < 0 or index >= _shrines.size():
+		return {}
+	return {
+		"position": _shrines[index]["position"],
+		"progress": float(_shrines[index]["progress"]),
+		"completed": bool(_shrines[index]["completed"]),
+		"beacon_visible": (_shrines[index]["beacon"] as Node3D).visible,
+	}
+
+
+func get_chest_state(index: int) -> Dictionary:
+	if index < 0 or index >= _chests.size():
+		return {}
+	return {
+		"position": _chests[index]["position"],
+		"opened": bool(_chests[index]["opened"]),
+		"lock_timer": float(_chests[index]["lock_timer"]),
+		"cost": get_current_chest_cost(),
+	}
+
+
+func set_boss_portal_active(active: bool) -> void:
+	if _boss_portal.is_empty():
+		return
+	_boss_portal["active"] = active
+	var lbl: Label3D = _boss_portal["label"] as Label3D
+	if lbl != null:
+		lbl.text = PORTAL_ACTIVE_LABEL if active else PORTAL_DORMANT_LABEL
+		lbl.modulate = Color(1.0, 0.56, 0.28) if active else Color(0.76, 0.78, 0.96)
+	var veil: MeshInstance3D = _boss_portal["veil"] as MeshInstance3D
+	if veil != null and veil.material_override is StandardMaterial3D:
+		(veil.material_override as StandardMaterial3D).albedo_color = (
+			Color(0.98, 0.36, 0.16, 0.52) if active else Color(0.46, 0.34, 0.78, 0.28)
+		)
+
+
+func _spawn_shrine(idx: int, pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "ChargeShrine_%d" % idx
+	root.position = pos
+	_spawned_root.add_child(root)
+
+	var pillar := MeshInstance3D.new()
+	pillar.name = "Pillar"
+	pillar.mesh = _shrine_stone_mesh
+	pillar.material_override = _stone_mat
+	pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pillar.rotation.y = _rng.randf_range(0.0, TAU)
+	root.add_child(pillar)
+
+	var crystal_mat := StandardMaterial3D.new()
+	crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	crystal_mat.albedo_color = SHRINE_COLOR_CRYSTAL_ON
+
+	var crystal := MeshInstance3D.new()
+	crystal.name = "Crystal"
+	crystal.mesh = _build_diamond_mesh(0.32, 0.58)
+	crystal.material_override = crystal_mat
+	crystal.position = Vector3(0.0, 3.85, 0.0)
+	crystal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(crystal)
+
+	var beacon := MeshInstance3D.new()
+	beacon.name = "LightBeacon"
+	beacon.mesh = _beacon_mesh
+	beacon.material_override = _beacon_mat
+	beacon.position = Vector3(0.0, 1.8, 0.0)
+	beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(beacon)
+
+	var ring := MeshInstance3D.new()
+	ring.name = "ChargeRing"
+	ring.mesh = _ring_quad_mesh
+	ring.position = Vector3(0.0, 0.08, 0.0)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+	var ring_mat: ShaderMaterial = null
+	if _shrine_ring_shader != null:
+		ring_mat = ShaderMaterial.new()
+		ring_mat.shader = _shrine_ring_shader
+		ring_mat.set_shader_parameter("progress", 0.0)
+		ring_mat.set_shader_parameter("pulse_time", float(idx) * 1.3)
+		ring.material_override = ring_mat
+	else:
+		ring.material_override = _beacon_mat
+	root.add_child(ring)
+
+	_shrines.append({
+		"index": idx,
+		"node": root,
+		"position": pos,
+		"beacon": beacon,
+		"crystal": crystal,
+		"crystal_mat": crystal_mat,
+		"ring": ring,
+		"ring_mat": ring_mat,
+		"progress": 0.0,
+		"completed": false,
+		"phase": float(idx) * 1.4,
+	})
+
+
+func _spawn_chest(idx: int, pos: Vector3, player_spawn: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "GoldChest_%d" % idx
+	root.position = pos
+	var face_yaw: float = atan2(player_spawn.x - pos.x, player_spawn.z - pos.z)
+	root.rotation.y = face_yaw
+	_spawned_root.add_child(root)
+
+	var base_mi := MeshInstance3D.new()
+	base_mi.name = "Base"
+	base_mi.mesh = _chest_base_mesh
+	base_mi.material_override = _chest_wood_mat
+	base_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(base_mi)
+
+	var gleam := MeshInstance3D.new()
+	gleam.name = "LockGleam"
+	var gleam_box := BoxMesh.new()
+	gleam_box.size = Vector3(0.24, 0.24, 0.08)
+	gleam.mesh = gleam_box
+	gleam.material_override = _chest_gleam_mat
+	gleam.position = Vector3(0.0, 0.44, 0.45)
+	gleam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(gleam)
+
+	var lid_pivot := Node3D.new()
+	lid_pivot.name = "LidPivot"
+	lid_pivot.position = Vector3(0.0, 0.54, -0.40)
+	root.add_child(lid_pivot)
+
+	var lid_mi := MeshInstance3D.new()
+	lid_mi.name = "Lid"
+	lid_mi.mesh = _chest_lid_mesh
+	lid_mi.material_override = _chest_wood_mat
+	lid_mi.position = Vector3(0.0, 0.0, 0.40)
+	lid_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lid_pivot.add_child(lid_mi)
+
+	var lbl := Label3D.new()
+	lbl.name = "PriceLabel"
+	lbl.text = "%dG" % get_current_chest_cost()
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.no_depth_test = true
+	lbl.font_size = 44
+	lbl.outline_size = 10
+	lbl.pixel_size = 0.011
+	lbl.modulate = CHEST_COLOR_AFFORD
+	lbl.outline_modulate = Color(0.06, 0.04, 0.02, 0.94)
+	lbl.position = Vector3(0.0, 1.55, 0.0)
+	lbl.visible = false
+	root.add_child(lbl)
+
+	_chests.append({
+		"index": idx,
+		"node": root,
+		"position": pos,
+		"lid_pivot": lid_pivot,
+		"gleam": gleam,
+		"label": lbl,
+		"opened": false,
+		"lock_timer": 0.0,
+		"lid_angle": 0.0,
+	})
+
+
+func _spawn_boss_portal(pos: Vector3, player_spawn: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "BossPortal"
+	root.position = pos
+	# Face toward the arena center / spawn so the silhouette reads dramatically from afar.
+	root.rotation.y = atan2(player_spawn.x - pos.x, player_spawn.z - pos.z)
+	_spawned_root.add_child(root)
+
+	var arch := MeshInstance3D.new()
+	arch.name = "PortalArch"
+	arch.mesh = _portal_arch_mesh
+	arch.material_override = _stone_mat
+	arch.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(arch)
+
+	var veil := MeshInstance3D.new()
+	veil.name = "PortalVeil"
+	veil.mesh = _portal_veil_mesh
+	veil.material_override = _portal_veil_mat
+	veil.position = Vector3(0.0, 2.75, 0.0)
+	veil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(veil)
+
+	var lbl := Label3D.new()
+	lbl.name = "PortalLabel"
+	lbl.text = PORTAL_DORMANT_LABEL
+	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	lbl.no_depth_test = true
+	lbl.font_size = 38
+	lbl.outline_size = 9
+	lbl.pixel_size = 0.012
+	lbl.modulate = Color(0.76, 0.78, 0.96, 0.92)
+	lbl.outline_modulate = Color(0.04, 0.03, 0.08, 0.92)
+	lbl.position = Vector3(0.0, 6.45, 0.0)
+	root.add_child(lbl)
+
+	_boss_portal = {
+		"node": root,
+		"position": pos,
+		"veil": veil,
+		"label": lbl,
+		"active": false,
+	}
+
+
+func step_objectives(dt: float, player_pos: Vector3, run_gold: int, player_alive: bool = true) -> void:
+	_elapsed += dt
+	_step_shrines(dt, player_pos, player_alive)
+	_step_chests(dt, player_pos, run_gold, player_alive)
+	_step_portal(dt, player_pos)
+	_step_bursts(dt)
+
+
+func _step_shrines(dt: float, player_pos: Vector3, player_alive: bool) -> void:
+	var shrine_r_sq: float = ObjectiveConfig.SHRINE_RADIUS * ObjectiveConfig.SHRINE_RADIUS
+	var charge_rate: float = 1.0 / ObjectiveConfig.SHRINE_CHARGE_TIME
+	var ui_active: bool = false
+	var ui_progress: float = 0.0
+	var completed_idx: int = -1
+	var completed_pos := Vector3.ZERO
+
+	for i: int in range(_shrines.size()):
+		var s: Dictionary = _shrines[i]
+		var crystal: MeshInstance3D = s["crystal"] as MeshInstance3D
+		var phase: float = float(s["phase"]) + dt
+		s["phase"] = phase
+		if crystal != null:
+			var done: bool = bool(s["completed"])
+			crystal.rotation.y += dt * (0.35 if done else 1.65)
+			crystal.position.y = 3.85 + sin(phase * 2.2) * (0.04 if done else 0.14)
+
+		if bool(s["completed"]):
+			continue
+
+		var ring_mat: ShaderMaterial = s["ring_mat"] as ShaderMaterial
+		if ring_mat != null:
+			ring_mat.set_shader_parameter("pulse_time", phase)
+
+		var spos: Vector3 = s["position"]
+		var dx: float = player_pos.x - spos.x
+		var dz: float = player_pos.z - spos.z
+		var dy: float = absf(player_pos.y - spos.y)
+		var inside: bool = player_alive and (dx * dx + dz * dz) <= shrine_r_sq and dy <= 3.2
+		var prog: float = float(s["progress"])
+
+		if inside:
+			prog = minf(prog + charge_rate * dt, 1.0)
+			ui_active = true
+			ui_progress = maxf(ui_progress, prog)
+			_active_shrine_idx = i
+		elif prog > 0.0:
+			prog = maxf(prog - ObjectiveConfig.SHRINE_DECAY_RATE * dt, 0.0)
+			if i == _active_shrine_idx and prog > 0.01:
+				ui_active = true
+				ui_progress = maxf(ui_progress, prog)
+
+		s["progress"] = prog
+		if ring_mat != null:
+			ring_mat.set_shader_parameter("progress", prog)
+
+		if prog >= 1.0:
+			s["completed"] = true
+			(s["beacon"] as Node3D).visible = false
+			(s["ring"] as Node3D).visible = false
+			var cmat: StandardMaterial3D = s["crystal_mat"] as StandardMaterial3D
+			if cmat != null:
+				cmat.albedo_color = SHRINE_COLOR_CRYSTAL_OFF
+			_spawn_burst_ring(spos, Color(0.32, 0.96, 1.0, 0.90), 5.6)
+			completed_idx = i
+			completed_pos = spos
+
+	if not ui_active:
+		_active_shrine_idx = -1
+
+	if ui_active != _last_reported_active or absf(ui_progress - _last_reported_progress) > 0.01:
+		_last_reported_active = ui_active
+		_last_reported_progress = ui_progress
+		shrine_progress_changed.emit(ui_active, ui_progress)
+
+	if completed_idx >= 0:
+		shrine_completed.emit(completed_idx, completed_pos)
+
+
+func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: bool) -> void:
+	var cost: int = get_current_chest_cost()
+	var interact_r_sq: float = ObjectiveConfig.CHEST_INTERACT_RADIUS * ObjectiveConfig.CHEST_INTERACT_RADIUS
+	var label_r_sq: float = ObjectiveConfig.CHEST_LABEL_RANGE * ObjectiveConfig.CHEST_LABEL_RANGE
+
+	for i: int in range(_chests.size()):
+		var c: Dictionary = _chests[i]
+		if bool(c["opened"]):
+			var lid_a: float = float(c["lid_angle"])
+			if lid_a < 1.85:
+				lid_a = minf(lid_a + dt * 7.5, 1.85)
+				c["lid_angle"] = lid_a
+				(c["lid_pivot"] as Node3D).rotation.x = -lid_a
+			continue
+
+		var cpos: Vector3 = c["position"]
+		var dx: float = player_pos.x - cpos.x
+		var dz: float = player_pos.z - cpos.z
+		var dist_sq: float = dx * dx + dz * dz
+		var lbl: Label3D = c["label"] as Label3D
+		var can_afford: bool = run_gold >= cost
+
+		if lbl != null:
+			var show_lbl: bool = dist_sq <= label_r_sq
+			lbl.visible = show_lbl
+			if show_lbl:
+				lbl.text = "%dG" % cost
+				lbl.modulate = CHEST_COLOR_AFFORD if can_afford else CHEST_COLOR_LOCKED
+
+		var lock_t: float = float(c["lock_timer"])
+		if player_alive and can_afford and dist_sq <= interact_r_sq and absf(player_pos.y - cpos.y) <= 2.4:
+			lock_t += dt
+			var chest_node: Node3D = c["node"] as Node3D
+			var pulse: float = 1.0 + sin(lock_t * 36.0) * 0.06
+			chest_node.scale = Vector3(pulse, 1.0 + (lock_t / ObjectiveConfig.CHEST_LOCK_IN_TIME) * 0.12, pulse)
+			if lock_t >= ObjectiveConfig.CHEST_LOCK_IN_TIME:
+				c["opened"] = true
+				c["lock_timer"] = 0.0
+				chest_node.scale = Vector3.ONE
+				if lbl != null:
+					lbl.visible = false
+				(c["gleam"] as Node3D).visible = false
+				_chests_opened += 1
+				_spawn_burst_ring(cpos, Color(1.0, 0.86, 0.28, 0.92), 4.0)
+				chest_opened.emit(i, cpos, cost)
+				# Refresh cost immediately for any remaining chests.
+				cost = get_current_chest_cost()
+				continue
+		else:
+			if lock_t > 0.0:
+				lock_t = 0.0
+				(c["node"] as Node3D).scale = Vector3.ONE
+
+		c["lock_timer"] = lock_t
+
+
+func _step_portal(_dt: float, player_pos: Vector3) -> void:
+	if _boss_portal.is_empty():
+		return
+	var veil: MeshInstance3D = _boss_portal["veil"] as MeshInstance3D
+	var active: bool = bool(_boss_portal["active"])
+	if veil != null and veil.material_override is StandardMaterial3D:
+		var pulse: float = 0.82 + 0.18 * sin(_elapsed * (4.2 if active else 1.7))
+		var base_a: float = 0.52 if active else 0.25
+		var base_col: Color = Color(0.98, 0.36, 0.16) if active else Color(0.46, 0.34, 0.78)
+		(veil.material_override as StandardMaterial3D).albedo_color = Color(base_col.r, base_col.g, base_col.b, base_a * pulse)
+
+	var lbl: Label3D = _boss_portal["label"] as Label3D
+	if lbl != null:
+		var ppos: Vector3 = _boss_portal["position"]
+		var d_sq: float = Vector2(player_pos.x - ppos.x, player_pos.z - ppos.z).length_squared()
+		lbl.visible = active or d_sq <= (48.0 * 48.0)
+
+
+func _spawn_burst_ring(world_pos: Vector3, color: Color, max_radius: float) -> void:
+	if _spawned_root == null:
+		return
+	var mat := _burst_ring_mat.duplicate() as StandardMaterial3D
+	mat.albedo_color = color
+	var mi := MeshInstance3D.new()
+	mi.mesh = _burst_mesh
+	mi.material_override = mat
+	mi.position = world_pos + Vector3(0.0, 0.18, 0.0)
+	mi.scale = Vector3(0.6, 1.0, 0.6)
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_spawned_root.add_child(mi)
+	_burst_effects.append({
+		"node": mi,
+		"mat": mat,
+		"color": color,
+		"age": 0.0,
+		"duration": 0.45,
+		"max_radius": max_radius,
+	})
+
+
+func _step_bursts(dt: float) -> void:
+	var i: int = _burst_effects.size() - 1
+	while i >= 0:
+		var fx: Dictionary = _burst_effects[i]
+		var age: float = float(fx["age"]) + dt
+		var dur: float = float(fx["duration"])
+		if age >= dur:
+			(fx["node"] as Node3D).queue_free()
+			_burst_effects.remove_at(i)
+			i -= 1
+			continue
+		fx["age"] = age
+		var t: float = age / dur
+		var eased: float = 1.0 - pow(1.0 - t, 2.2)
+		var r: float = lerpf(0.7, float(fx["max_radius"]), eased)
+		var mi: MeshInstance3D = fx["node"] as MeshInstance3D
+		mi.scale = Vector3(r, 1.0, r)
+		var c: Color = fx["color"]
+		(fx["mat"] as StandardMaterial3D).albedo_color = Color(c.r, c.g, c.b, c.a * (1.0 - t))
+		i -= 1
+
+
+# --- Low-poly PS1 procedural meshes ---
+
+func _build_shrine_pillar_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var stone_dark := Color.html("#3E434B")
+	var stone_mid := Color.html("#59606B")
+	var stone_light := Color.html("#737C88")
+	var moss := Color.html("#396838")
+	var rune := Color.html("#3DE8FF")
+
+	# Stepped plinth + obelisk shaft + subtle glowing rune inlays.
+	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.12, 0.28, 1.12), stone_dark)
+	_add_box(st, Vector3(0.0, 0.28, 0.0), Vector3(0.84, 0.26, 0.84), stone_mid)
+	_add_box(st, Vector3(-0.78, 0.28, 0.62), Vector3(0.28, 0.14, 0.24), moss)
+	_add_box(st, Vector3(0.68, 0.28, -0.58), Vector3(0.26, 0.12, 0.28), moss)
+
+	_add_box(st, Vector3(0.0, 0.54, 0.0), Vector3(0.50, 2.38, 0.50), stone_mid)
+	_add_box(st, Vector3(0.0, 1.38, 0.51), Vector3(0.14, 0.72, 0.04), rune)
+	_add_box(st, Vector3(0.0, 1.38, -0.51), Vector3(0.14, 0.72, 0.04), rune)
+	_add_box(st, Vector3(0.51, 1.38, 0.0), Vector3(0.04, 0.72, 0.14), rune)
+	_add_box(st, Vector3(-0.51, 1.38, 0.0), Vector3(0.04, 0.72, 0.14), rune)
+
+	_add_box(st, Vector3(0.0, 2.92, 0.0), Vector3(0.66, 0.28, 0.66), stone_light)
+	_add_box(st, Vector3(0.0, 3.20, 0.0), Vector3(0.42, 0.16, 0.42), stone_dark)
+
+	return st.commit()
+
+
+func _build_diamond_mesh(radius: float, half_h: float) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var top := Vector3(0.0, half_h, 0.0)
+	var bot := Vector3(0.0, -half_h, 0.0)
+	var p0 := Vector3(radius, 0.0, 0.0)
+	var p1 := Vector3(0.0, 0.0, radius)
+	var p2 := Vector3(-radius, 0.0, 0.0)
+	var p3 := Vector3(0.0, 0.0, -radius)
+	var c_hi := Color(1.0, 1.0, 1.0)
+	var c_lo := Color(0.75, 0.75, 0.75)
+	_add_tri(st, top, p1, p0, c_hi)
+	_add_tri(st, top, p2, p1, c_lo)
+	_add_tri(st, top, p3, p2, c_hi)
+	_add_tri(st, top, p0, p3, c_lo)
+	_add_tri(st, bot, p0, p1, c_lo)
+	_add_tri(st, bot, p1, p2, c_hi)
+	_add_tri(st, bot, p2, p3, c_lo)
+	_add_tri(st, bot, p3, p0, c_hi)
+	return st.commit()
+
+
+func _build_beacon_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 8
+	var r_bot: float = 0.42
+	var r_top: float = 0.16
+	var h: float = 24.0
+	var c_bot := Color(1.0, 1.0, 1.0, 1.0)
+	var c_top := Color(1.0, 1.0, 1.0, 0.0)
+	for i: int in range(segs):
+		var a0: float = TAU * float(i) / float(segs)
+		var a1: float = TAU * float(i + 1) / float(segs)
+		var b0 := Vector3(cos(a0) * r_bot, 0.0, sin(a0) * r_bot)
+		var b1 := Vector3(cos(a1) * r_bot, 0.0, sin(a1) * r_bot)
+		var t0 := Vector3(cos(a0) * r_top, h, sin(a0) * r_top)
+		var t1 := Vector3(cos(a1) * r_top, h, sin(a1) * r_top)
+		_add_tri_cols(st, t0, b0, b1, c_top, c_bot, c_bot)
+		_add_tri_cols(st, t0, b1, t1, c_top, c_bot, c_top)
+	return st.commit()
+
+
+func _build_chest_base_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var wood_main := Color.html("#7A4B26")
+	var wood_dark := Color.html("#593418")
+	var iron := Color.html("#3A404A")
+	var gold_trim := Color.html("#E6B838")
+
+	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.62, 0.54, 0.42), wood_main)
+	_add_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.11, 0.56, 0.44), iron)
+	_add_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.11, 0.56, 0.44), iron)
+	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.65, 0.12, 0.44), wood_dark)
+	_add_box(st, Vector3(0.0, 0.46, 0.0), Vector3(0.64, 0.08, 0.43), gold_trim)
+	return st.commit()
+
+
+func _build_chest_lid_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var wood_lid := Color.html("#8B582C")
+	var iron := Color.html("#3A404A")
+	var gold_trim := Color.html("#E6B838")
+
+	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.64, 0.24, 0.42), wood_lid)
+	_add_box(st, Vector3(0.0, 0.24, 0.0), Vector3(0.56, 0.14, 0.30), wood_lid.lightened(0.08))
+	_add_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.12, 0.28, 0.44), iron)
+	_add_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.12, 0.28, 0.44), iron)
+	_add_box(st, Vector3(0.0, 0.0, 0.42), Vector3(0.16, 0.14, 0.05), gold_trim)
+	return st.commit()
+
+
+func _build_portal_arch_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var stone_dark := Color.html("#30333B")
+	var stone_mid := Color.html("#484C56")
+	var stone_light := Color.html("#626875")
+	var moss := Color.html("#315B31")
+	var rune := Color.html("#8A6EFF")
+
+	# Broad stepped stone dais.
+	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(3.45, 0.34, 1.85), stone_dark)
+	_add_box(st, Vector3(0.0, 0.34, 0.0), Vector3(2.95, 0.24, 1.40), stone_mid)
+
+	# Left & right monolith pillars.
+	_add_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(0.58, 4.45, 0.68), stone_mid)
+	_add_box(st, Vector3(2.15, 0.58, 0.0), Vector3(0.58, 4.45, 0.68), stone_mid)
+	_add_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(0.72, 0.72, 0.80), stone_dark)
+	_add_box(st, Vector3(2.15, 0.58, 0.0), Vector3(0.72, 0.72, 0.80), stone_dark)
+
+	# Subtle dormant purple rune strips on pillars.
+	_add_box(st, Vector3(-1.56, 2.25, 0.0), Vector3(0.06, 1.65, 0.16), rune)
+	_add_box(st, Vector3(1.56, 2.25, 0.0), Vector3(0.06, 1.65, 0.16), rune)
+
+	# Heavy lintel & carved keystone crown.
+	_add_box(st, Vector3(0.0, 5.03, 0.0), Vector3(2.98, 0.64, 0.80), stone_light)
+	_add_box(st, Vector3(0.0, 5.67, 0.0), Vector3(0.86, 0.44, 0.88), stone_dark)
+	_add_box(st, Vector3(-2.25, 5.67, 0.25), Vector3(0.44, 0.22, 0.42), moss)
+	_add_box(st, Vector3(2.05, 5.67, -0.22), Vector3(0.52, 0.20, 0.44), moss)
+
+	return st.commit()
+
+
+func _build_burst_ring_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 24
+	var inner_r: float = 0.72
+	var outer_r: float = 1.0
+	for i: int in range(segs):
+		var a0: float = TAU * float(i) / float(segs)
+		var a1: float = TAU * float(i + 1) / float(segs)
+		var i0 := Vector3(cos(a0) * inner_r, 0.0, sin(a0) * inner_r)
+		var o0 := Vector3(cos(a0) * outer_r, 0.0, sin(a0) * outer_r)
+		var o1 := Vector3(cos(a1) * outer_r, 0.0, sin(a1) * outer_r)
+		var i1 := Vector3(cos(a1) * inner_r, 0.0, sin(a1) * inner_r)
+		_add_quad(st, i0, o0, o1, i1, Color.WHITE)
+	return st.commit()
+
+
+func _add_box(st: SurfaceTool, base_center: Vector3, half_ext_h: Vector3, color: Color) -> void:
+	var hx: float = half_ext_h.x
+	var h: float = half_ext_h.y
+	var hz: float = half_ext_h.z
+	var b00: Vector3 = base_center + Vector3(-hx, 0.0, -hz)
+	var b10: Vector3 = base_center + Vector3(hx, 0.0, -hz)
+	var b11: Vector3 = base_center + Vector3(hx, 0.0, hz)
+	var b01: Vector3 = base_center + Vector3(-hx, 0.0, hz)
+	var t00: Vector3 = base_center + Vector3(-hx, h, -hz)
+	var t10: Vector3 = base_center + Vector3(hx, h, -hz)
+	var t11: Vector3 = base_center + Vector3(hx, h, hz)
+	var t01: Vector3 = base_center + Vector3(-hx, h, hz)
+	_add_quad(st, t01, t11, b11, b01, color)
+	_add_quad(st, t10, t00, b00, b10, color)
+	_add_quad(st, t11, t10, b10, b11, color.darkened(0.08))
+	_add_quad(st, t00, t01, b01, b00, color.darkened(0.08))
+	_add_quad(st, t00, t10, t11, t01, color.lightened(0.10))
+
+
+func _add_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
+	_add_tri(st, a, b, c, color)
+	_add_tri(st, a, c, d, color)
+
+
+func _add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
+	var n: Vector3 = (c - a).cross(b - a).normalized()
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(a)
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(b)
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(c)
+
+
+func _add_tri_cols(
+	st: SurfaceTool,
+	a: Vector3,
+	b: Vector3,
+	c: Vector3,
+	ca: Color,
+	cb: Color,
+	cc: Color
+) -> void:
+	var n: Vector3 = (c - a).cross(b - a).normalized()
+	st.set_normal(n)
+	st.set_color(ca)
+	st.add_vertex(a)
+	st.set_normal(n)
+	st.set_color(cb)
+	st.add_vertex(b)
+	st.set_normal(n)
+	st.set_color(cc)
+	st.add_vertex(c)

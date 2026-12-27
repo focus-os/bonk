@@ -14,6 +14,10 @@ var _grass_mat: StandardMaterial3D
 var _cliff_mat: StandardMaterial3D
 var _tree_mat: ShaderMaterial
 var _terrain_mesh: ArrayMesh
+var _ground_collider: StaticBody3D
+var _obstacle_collider: StaticBody3D
+var _tree_positions: Array[Vector2] = []
+var _obstacle_records: Array[Dictionary] = []
 
 
 func _ready() -> void:
@@ -24,6 +28,7 @@ func _ready() -> void:
 	_build_props()
 	_build_landmarks()
 	_build_grass_tufts()
+	_build_objective_colliders()
 
 
 func get_terrain_material() -> StandardMaterial3D:
@@ -49,6 +54,27 @@ func set_player_chest_position(pos: Vector3) -> void:
 
 func get_terrain_mesh() -> ArrayMesh:
 	return _terrain_mesh
+
+
+func get_ground_collider() -> StaticBody3D:
+	return _ground_collider
+
+
+func get_obstacle_collider() -> StaticBody3D:
+	return _obstacle_collider
+
+
+func get_tree_positions() -> Array[Vector2]:
+	return _tree_positions
+
+
+func get_playable_radius() -> float:
+	return TerrainMath.ARENA_RADIUS - 8.5
+
+
+func get_playable_bounds() -> Rect2:
+	var r: float = get_playable_radius()
+	return Rect2(Vector2(-r, -r), Vector2(r * 2.0, r * 2.0))
 
 
 func _build_environment() -> void:
@@ -647,6 +673,7 @@ func _build_landmarks() -> void:
 		var s: float = rng.randf_range(0.95, 1.18)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.95, 1.16), s))
 		transforms.append(Transform3D(basis, Vector3(p.x, h - 0.65, p.y)))
+		_obstacle_records.append({"pos": p, "y": h, "radius": 3.8 * s, "height": 6.5 * s})
 		var shade: float = rng.randf_range(0.92, 1.06)
 		colors.append(Color(shade, shade, shade))
 
@@ -666,6 +693,7 @@ func _build_landmarks() -> void:
 		var s: float = rng.randf_range(0.84, 1.24)
 		var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3(s, s * rng.randf_range(0.85, 1.20), s))
 		transforms.append(Transform3D(basis, Vector3(pos2.x, h - 0.65, pos2.y)))
+		_obstacle_records.append({"pos": pos2, "y": h, "radius": 3.8 * s, "height": 6.5 * s})
 		var shade: float = rng.randf_range(0.86, 1.08)
 		colors.append(Color(shade, shade * rng.randf_range(0.98, 1.02), shade * rng.randf_range(0.96, 1.02)))
 
@@ -978,3 +1006,38 @@ func _add_flat_tri(
 	st.set_normal(normal)
 	st.set_color(color)
 	st.add_vertex(c)
+
+
+func _build_objective_colliders() -> void:
+	# Dedicated non-interfering collision layers used strictly for one-time spawn raycasts
+	# and overlap checks so gameplay physics remain pure analytical math at 60 FPS.
+	if _terrain_mesh != null:
+		_ground_collider = StaticBody3D.new()
+		_ground_collider.name = "TerrainCollider"
+		_ground_collider.collision_layer = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
+		_ground_collider.collision_mask = 0
+		var ground_shape := CollisionShape3D.new()
+		ground_shape.name = "TerrainTrimeshShape"
+		ground_shape.shape = _terrain_mesh.create_trimesh_shape()
+		_ground_collider.add_child(ground_shape)
+		add_child(_ground_collider)
+
+	_obstacle_collider = StaticBody3D.new()
+	_obstacle_collider.name = "ObstacleColliders"
+	_obstacle_collider.collision_layer = ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT
+	_obstacle_collider.collision_mask = 0
+	for i: int in range(_obstacle_records.size()):
+		var rec: Dictionary = _obstacle_records[i]
+		var pos2: Vector2 = rec["pos"]
+		var base_y: float = float(rec["y"])
+		var r: float = float(rec["radius"])
+		var h: float = float(rec["height"])
+		var cyl := CylinderShape3D.new()
+		cyl.radius = r
+		cyl.height = h
+		var cs := CollisionShape3D.new()
+		cs.shape = cyl
+		cs.position = Vector3(pos2.x, base_y + h * 0.5, pos2.y)
+		_obstacle_collider.add_child(cs)
+	add_child(_obstacle_collider)
+
