@@ -12,35 +12,37 @@ signal run_puff_requested(world_pos: Vector3, move_dir: Vector3)
 signal speed_streak_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
 signal bhop_dust_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
 
-const BASE_MOVE_SPEED: float = 11.5
-const DOWNHILL_MAX_BOOST: float = 3.6
+const BASE_MOVE_SPEED: float = 8.8
+const DOWNHILL_MAX_BOOST: float = 2.2
 const UPHILL_MAX_PENALTY: float = 1.4
-const ACCEL_GROUND: float = 64.0
-const DECEL_GROUND: float = 52.0
-const ACCEL_AIR: float = 36.0
+const ACCEL_GROUND: float = 36.0
+const DECEL_GROUND: float = 38.0
+const OVER_SPEED_GROUND_DECEL: float = 26.0
+const ACCEL_AIR: float = 28.0
 const AIR_STRAFE_TURN_RATE: float = 3.8
-const MOMENTUM_SOFT_CAP_MULT: float = 3.0
-const MOMENTUM_HARD_CAP_MULT: float = 3.15
-const OVER_CAP_AIR_DRAG: float = 6.5
+const MOMENTUM_SOFT_CAP_MULT: float = 2.65
+const MOMENTUM_HARD_CAP_MULT: float = 2.80
+const OVER_CAP_AIR_DRAG: float = 6.0
 const TURN_SPEED: float = 16.0
 const MAX_SPRINT_LEAN_DEG: float = 10.0
 const MAX_BANK_DEG: float = 12.0
 const BANK_STRENGTH: float = 0.26
 
-const SLIDE_BURST_MULT: float = 1.35
-const SLIDE_BURST_COOLDOWN: float = 0.22
-const SLIDE_TAP_DURATION: float = 0.42
+const SLIDE_BURST_MULT: float = 1.10
+const SLIDE_BURST_COOLDOWN: float = 0.45
+const SLIDE_TAP_DURATION: float = 0.45
 const SLIDE_MIN_SPEED: float = 3.2
-const SLIDE_GRAVITY_SCALE: float = 2.25
-const SLIDE_FLAT_DECEL: float = 3.6
-const SLIDE_DOWNHILL_DECEL: float = 0.9
+const SLIDE_GRAVITY_SCALE: float = 1.02
+const SLIDE_FLAT_DECEL: float = 1.15
+const SLIDE_FLAT_OVER_DRAG: float = 0.25
+const SLIDE_DOWNHILL_DECEL: float = 0.85
 const SLIDE_STEER_RATE: float = 2.8
 const SLIDE_PUFF_INTERVAL: float = 0.068
 const RUN_PUFF_INTERVAL: float = 0.165
 const SPEED_VFX_THRESHOLD_MULT: float = 1.35
 const SPEED_STREAK_INTERVAL_BASE: float = 0.062
 const SPEED_STREAK_INTERVAL_MIN: float = 0.024
-const SLIDE_OFFSET_Y: float = 0.30
+const SLIDE_OFFSET_Y: float = 0.35
 # Raw Mixamo Slide leans back ~43 deg; tilt forward -24 deg so upper torso stays ~16 deg upright above grass.
 const SLIDE_BACK_LEAN_DEG: float = -24.0
 
@@ -48,15 +50,15 @@ const GRAVITY: float = -28.0
 const MAX_FALL_SPEED: float = 30.0
 const JUMP_IMPULSE: float = 11.5
 const DOUBLE_JUMP_IMPULSE: float = 10.8
-const DOUBLE_JUMP_SPEED_KICK: float = 2.4
+const DOUBLE_JUMP_SPEED_KICK: float = 0.5
 const MAX_JUMPS: int = 2
 const SLIDE_JUMP_BOOST: float = 1.06
-const BHOP_BOOST_MULT: float = 1.12
+const BHOP_BOOST_MULT: float = 1.04
 const BHOP_GRACE_TIME: float = 0.20
 const COYOTE_TIME: float = 0.14
 const JUMP_BUFFER_TIME: float = 0.16
 const GROUND_SNAP_TOLERANCE: float = 0.35
-const PLAYER_RADIUS: float = 1.15
+const PLAYER_RADIUS: float = 1.35
 const LEDGE_MANTLE_HEIGHT: float = 1.35
 const LEDGE_MANTLE_COOLDOWN: float = 0.16
 const CEILING_GUARD_RAY_TOP: float = 20.0
@@ -77,27 +79,28 @@ const CAM_MIN_PITCH_DEG: float = -8.0
 const CAM_MAX_PITCH_DEG: float = 42.0
 const CAM_PITCH_BIAS_MAX_DEG: float = 5.0
 const CAM_PITCH_BIAS_LERP_SPEED: float = 5.5
-const CAM_DISTANCE: float = 7.2
+const CAM_DISTANCE: float = 6.1
+const CAM_BOOST_DISTANCE: float = 7.6
 const CAM_MIN_DISTANCE: float = 2.4
-const CAM_PIVOT_HEIGHT: float = 1.80
-const CAM_SHOULDER_OFFSET_X: float = 0.45
+const CAM_PIVOT_HEIGHT: float = 2.05
+const CAM_SHOULDER_OFFSET_X: float = 0.48
 const CAM_TERRAIN_CLEARANCE: float = 1.35
-const CAM_PLAYER_MIN_Y_OFFSET: float = 1.10
+const CAM_PLAYER_MIN_Y_OFFSET: float = 1.25
 const CAM_WALL_PADDING: float = 0.55
 const CAM_DIST_PULL_IN_SPEED: float = 18.0
 const CAM_DIST_RECOVER_SPEED: float = 7.0
 const CAM_Y_LIFT_SPEED: float = 14.0
 const CAM_Y_LIFT_RECOVER_SPEED: float = 7.0
 const CAM_MAX_WALL_LIFT: float = 7.5
-const CAM_ROLL_NORMAL_DEG: float = 3.5
-const CAM_ROLL_MAX_DEG: float = 6.0
+const CAM_ROLL_NORMAL_DEG: float = 2.5
+const CAM_ROLL_MAX_DEG: float = 5.5
 const CAM_ROLL_LERP_SPEED: float = 10.5
 const CAM_LAG_XZ_SPEED: float = 11.5
 const CAM_LAG_Y_SPEED: float = 16.0
 const CAM_MAX_LAG_XZ: float = 0.85
 const CAM_MAX_LAG_Y: float = 0.65
-const CAM_FOV: float = 78.0
-const CAM_BOOST_FOV: float = 94.0
+const CAM_FOV: float = 74.0
+const CAM_BOOST_FOV: float = 90.0
 const CAM_FOV_LERP_SPEED: float = 8.5
 const CAM_FAR: float = 320.0
 const AUTO_TURN_COOLDOWN: float = 0.45
@@ -108,14 +111,20 @@ const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
 const HERO_MODEL_PATH: String = "res://assets/models/gladius.glb"
 const HERO_RIM_SHADER_PATH: String = "res://scripts/shaders/hero_rim.gdshader"
-# Gladius raw height is ~0.968m -> scale Y = 1.91 gives ~1.85m tall knight.
+# Gladius raw height is ~0.967944m -> scale Y = 2.25 gives ~2.18m tall knight (+17.8% vs 1.85m).
 # Trim horizontal X/Z width by ~10% relative to Y for a lean, athletic Megabonk silhouette.
-const HERO_TARGET_HEIGHT: float = 1.85
-const HERO_HEIGHT_SCALE: float = 1.91
+const HERO_TARGET_HEIGHT: float = 2.18
+const HERO_HEIGHT_SCALE: float = 2.25
 const HERO_WIDTH_RATIO: float = 0.90
-const HERO_FLOOR_OFFSET_Y: float = 0.03
-const HERO_RIM_POWER: float = 3.2
-const HERO_RIM_STRENGTH: float = 0.72
+const HERO_FLOOR_OFFSET_Y: float = 0.015
+const HERO_RIM_POWER: float = 2.65
+const HERO_RIM_STRENGTH: float = 0.96
+const HERO_ALBEDO_PIVOT: float = 0.24
+const HERO_ALBEDO_CONTRAST: float = 1.28
+const HERO_ALBEDO_LIFT: float = 0.10
+const HERO_SILHOUETTE_DARKEN: float = 0.18
+const SHADOW_RADIUS: float = 0.94
+const SHADOW_HOVER_Y: float = 0.04
 
 var max_hp: float = BASE_MAX_HP
 var hp: float = BASE_MAX_HP
@@ -309,7 +318,7 @@ func get_sword_attachment() -> BoneAttachment3D:
 
 
 func get_chest_position() -> Vector3:
-	return global_position + Vector3(0.0, 0.72 if _is_sliding else 1.18, 0.0)
+	return global_position + Vector3(0.0, 0.85 if _is_sliding else 1.39, 0.0)
 
 
 func get_horizontal_speed() -> float:
@@ -470,7 +479,7 @@ func _build_visuals() -> void:
 			_hero_instance.name = "GladiusHero"
 			# Gladius faces +Z in local rig space; rotate 180 deg so front aligns with -Z facing yaw.
 			_hero_instance.rotation.y = PI
-			# Scale ~1.85m tall with slightly slender (~10% narrower) X/Z silhouette.
+			# Scale ~2.18m tall with slightly slender (~10% narrower) X/Z silhouette.
 			var xz_scale: float = HERO_HEIGHT_SCALE * HERO_WIDTH_RATIO
 			_hero_instance.scale = Vector3(xz_scale, HERO_HEIGHT_SCALE, xz_scale)
 			_hero_instance.position = Vector3(0.0, HERO_FLOOR_OFFSET_Y, 0.0)
@@ -479,7 +488,7 @@ func _build_visuals() -> void:
 			var rim_shader: Shader = load(HERO_RIM_SHADER_PATH)
 
 			# Preserve Gladius's embedded weathered pixel-painted steel texture (+ optional normal map)
-			# with nearest-neighbor mipmapped filtering, matte PS1 roughness, and subtle cyan Fresnel rim.
+			# with nearest-neighbor mipmapped filtering, brighter steel contrast, and crisp cyan Fresnel rim.
 			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
 			for node: Node in meshes:
 				var mi: MeshInstance3D = node
@@ -504,7 +513,11 @@ func _build_visuals() -> void:
 						_hero_mat.set_shader_parameter("normal_depth", 0.55)
 					else:
 						_hero_mat.set_shader_parameter("use_normal_map", 0.0)
-					_hero_mat.set_shader_parameter("rim_color", Color(0.25, 0.92, 1.0))
+					_hero_mat.set_shader_parameter("albedo_pivot", HERO_ALBEDO_PIVOT)
+					_hero_mat.set_shader_parameter("albedo_contrast", HERO_ALBEDO_CONTRAST)
+					_hero_mat.set_shader_parameter("albedo_lift", HERO_ALBEDO_LIFT)
+					_hero_mat.set_shader_parameter("silhouette_darken", HERO_SILHOUETTE_DARKEN)
+					_hero_mat.set_shader_parameter("rim_color", Color(0.28, 0.95, 1.0))
 					_hero_mat.set_shader_parameter("rim_power", HERO_RIM_POWER)
 					_hero_mat.set_shader_parameter("rim_strength", HERO_RIM_STRENGTH)
 					_hero_mat.set_shader_parameter("hit_flash", 0.0)
@@ -599,16 +612,17 @@ func _process(delta: float) -> void:
 
 func _build_shadow() -> void:
 	var disc := CylinderMesh.new()
-	disc.top_radius = 0.80
-	disc.bottom_radius = 0.80
-	disc.height = 0.02
-	disc.radial_segments = 16
+	disc.top_radius = SHADOW_RADIUS
+	disc.bottom_radius = SHADOW_RADIUS
+	disc.height = 0.015
+	disc.radial_segments = 20
 	disc.rings = 1
 
 	_shadow_mat = StandardMaterial3D.new()
 	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shadow_mat.albedo_color = Color(0.04, 0.08, 0.12, 0.36)
+	_shadow_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_shadow_mat.albedo_color = Color(0.02, 0.04, 0.07, 0.48)
 	_shadow_mat.roughness = 1.0
 	_shadow_mat.metallic = 0.0
 
@@ -721,21 +735,21 @@ func _physics_process(delta: float) -> void:
 			_horiz_vel = move_dir_2d * (effective_base_speed * 0.45)
 			horiz_speed = _horiz_vel.length()
 
-		# Project gravity along the terrain normal so downhill slides accelerate rapidly (~2.7x-3.0x)
-		# and uphill slides naturally bleed speed.
+		# Project gravity along the terrain normal so downhill slides build progressively over 1.2s-2.2s
+		# (~1.0x -> 1.6x -> 2.5x-2.8x BASE_MOVE_SPEED) and uphill slides naturally bleed speed.
 		var g_vec := Vector3(0.0, GRAVITY * SLIDE_GRAVITY_SCALE, 0.0)
 		var slope_grav: Vector3 = g_vec - normal * g_vec.dot(normal)
 		var slope_grav_2d := Vector2(slope_grav.x, slope_grav.z)
 		_horiz_vel += slope_grav_2d * dt
 
-		# Very low sliding friction (even lower while accelerating downhill).
+		# Gentle flat-ground decay (1.10x -> ~1.0x over ~0.8s); very low friction while surfing downhill.
 		var slide_spd_after: float = _horiz_vel.length()
 		if slide_spd_after > 0.001:
 			var slide_unit: Vector2 = _horiz_vel / slide_spd_after
-			var is_downhill: bool = slope_grav_2d.dot(slide_unit) > 1.5
-			var decel: float = SLIDE_DOWNHILL_DECEL if is_downhill else SLIDE_FLAT_DECEL
+			var is_downhill: bool = slope_grav_2d.dot(slide_unit) > 1.2
+			var decel: float = SLIDE_DOWNHILL_DECEL if is_downhill else (SLIDE_FLAT_DECEL + maxf(slide_spd_after - effective_base_speed, 0.0) * SLIDE_FLAT_OVER_DRAG)
 			_horiz_vel = _horiz_vel.move_toward(Vector2.ZERO, decel * dt)
-			# Gentle soft-cap drag above ~3.0x BASE_SPEED.
+			# Smooth soft-cap drag around ~2.65x-2.80x BASE_MOVE_SPEED.
 			var post_spd: float = _horiz_vel.length()
 			if post_spd > soft_cap:
 				var over: float = post_spd - soft_cap
@@ -756,22 +770,36 @@ func _physics_process(delta: float) -> void:
 		if input_len > 0.05:
 			var slope_align: float = down_slope.dot(move_dir)
 			if slope_align > 0.0:
-				target_speed += minf(slope_align * 12.0, DOWNHILL_MAX_BOOST) * input_len
+				target_speed += minf(slope_align * 7.5, DOWNHILL_MAX_BOOST) * input_len
 			else:
-				target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 4.0 * input_len)
+				target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 3.6 * input_len)
 
 		var target_horiz_2d: Vector2 = move_dir_2d * target_speed
 		if _grounded:
-			# Apply normal ground friction ONLY while running normally outside the bhop grace window.
-			if _bhop_grace_timer <= 0.0:
-				var accel_g: float = ACCEL_GROUND if input_len > 0.05 else DECEL_GROUND
+			# Apply normal ground friction outside bhop grace window (and skip on same-tick slide-jump handoff).
+			var slide_jump_handoff: bool = was_sliding_prev and _jump_buffer_timer > 0.0
+			if _bhop_grace_timer <= 0.0 and not slide_jump_handoff:
+				var accel_g: float
+				if input_len <= 0.05:
+					accel_g = DECEL_GROUND
+				elif horiz_speed > target_speed + 0.5:
+					accel_g = OVER_SPEED_GROUND_DECEL
+				else:
+					accel_g = ACCEL_GROUND
 				_horiz_vel = _horiz_vel.move_toward(target_horiz_2d, accel_g * dt)
 			elif input_len > 0.05 and horiz_speed > 0.4:
-				# Inside bhop grace window: bypass friction completely, allow crisp direction carve.
+				# Inside bhop grace window: preserve momentum on flat/downhill, bleed if cutting sharply uphill.
 				var cur_dir: Vector2 = _horiz_vel / horiz_speed
 				var ang_diff: float = cur_dir.angle_to(move_dir_2d)
 				var max_turn: float = AIR_STRAFE_TURN_RATE * dt
-				_horiz_vel = cur_dir.rotated(clampf(ang_diff, -max_turn, max_turn)) * maxf(horiz_speed, target_speed)
+				var steered_dir: Vector2 = cur_dir.rotated(clampf(ang_diff, -max_turn, max_turn))
+				var g_vec_g := Vector3(0.0, GRAVITY * SLIDE_GRAVITY_SCALE, 0.0)
+				var slope_g: Vector3 = g_vec_g - normal * g_vec_g.dot(normal)
+				var up_align: float = Vector2(slope_g.x, slope_g.z).dot(steered_dir)
+				var preserved_spd: float = maxf(horiz_speed, target_speed)
+				if up_align < -1.5:
+					preserved_spd = maxf(target_speed, preserved_spd + up_align * 0.85 * dt)
+				_horiz_vel = steered_dir * preserved_spd
 		else:
 			# Airborne: zero ground friction! Smoothly curve momentum with air-strafing without killing speed.
 			if input_len > 0.05:
@@ -799,7 +827,7 @@ func _physics_process(delta: float) -> void:
 	var was_grounded: bool = _grounded
 	if _jump_buffer_timer > 0.0:
 		if _coyote_timer > 0.0:
-			var was_sliding: bool = _is_sliding
+			var was_sliding: bool = _is_sliding or was_sliding_prev
 			var is_bhop: bool = was_sliding or _bhop_grace_timer > 0.0
 			_velocity.y = JUMP_IMPULSE * jump_power_mult * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
 			if is_bhop:
@@ -1122,13 +1150,13 @@ func _apply_terrain_ceiling_guard(pos: Vector3) -> Vector3:
 func _update_shadow() -> void:
 	if _shadow_mesh == null:
 		return
-	var ground_y: float = TerrainMath.get_height(global_position.x, global_position.z)
+	var ground_y: float = TerrainMath.get_height_at(global_position.x, global_position.z)
 	var normal: Vector3 = TerrainMath.get_normal(global_position.x, global_position.z)
 	var air_height: float = maxf(global_position.y - ground_y, 0.0)
 
-	var scale_factor: float = clampf(1.0 - air_height * 0.085, 0.45, 1.0)
-	var alpha: float = clampf(0.38 - air_height * 0.032, 0.10, 0.38)
-	_shadow_mat.albedo_color = Color(0.04, 0.08, 0.12, alpha)
+	var scale_factor: float = clampf(1.0 - air_height * 0.09, 0.42, 1.0)
+	var alpha: float = clampf(0.48 - air_height * 0.045, 0.10, 0.48)
+	_shadow_mat.albedo_color = Color(0.02, 0.04, 0.07, alpha)
 
 	var ref_right := Vector3.RIGHT
 	var z_axis: Vector3 = ref_right.cross(normal).normalized()
@@ -1136,7 +1164,7 @@ func _update_shadow() -> void:
 		z_axis = Vector3.BACK
 	var x_axis: Vector3 = normal.cross(z_axis).normalized()
 	var basis := Basis(x_axis, normal, z_axis).scaled(Vector3(scale_factor, 1.0, scale_factor))
-	_shadow_mesh.global_transform = Transform3D(basis, Vector3(global_position.x, ground_y + 0.05, global_position.z))
+	_shadow_mesh.global_transform = Transform3D(basis, Vector3(global_position.x, ground_y + SHADOW_HOVER_Y, global_position.z))
 
 
 func _apply_camera_transform(dt: float) -> void:
@@ -1149,8 +1177,11 @@ func _apply_camera_transform(dt: float) -> void:
 	var horiz_spd: float = _horiz_vel.length()
 	var base_spd: float = maxf(BASE_MOVE_SPEED * move_speed_mult, 0.01)
 	var speed_ratio: float = horiz_spd / base_spd
+	# Normalized momentum ratio: 0.0 at/below calm jog (1.0x BASE_MOVE_SPEED), 1.0 at peak surf (2.65x).
+	var momentum_t: float = clampf((speed_ratio - 1.0) / maxf(MOMENTUM_SOFT_CAP_MULT - 1.0, 0.01), 0.0, 1.0)
+	cam_distance = lerpf(CAM_DISTANCE, CAM_BOOST_DISTANCE, momentum_t)
 
-	# Subtle over-shoulder pivot offset (y + 1.80m), trimmed if shoulder point sits inside a cliff wall.
+	# Subtle over-shoulder pivot offset (y + 2.05m), trimmed if shoulder point sits inside a cliff wall.
 	var base_pivot: Vector3 = global_position + Vector3(0.0, CAM_PIVOT_HEIGHT, 0.0)
 	var shoulder_pos: Vector3 = base_pivot + cam_right * CAM_SHOULDER_OFFSET_X
 	if TerrainMath.get_height_at(shoulder_pos.x, shoulder_pos.z) > shoulder_pos.y - 0.35:
@@ -1272,27 +1303,18 @@ func _apply_camera_transform(dt: float) -> void:
 	else:
 		_cam_current_y_lift = target_lift
 
-	# Dynamic perspective FOV expansion (78 deg -> 94 deg) for crisp Megabonk speed slant.
-	var speed_boost_t: float = clampf((speed_ratio - 1.0) / 1.45, 0.0, 1.0)
-	if _is_sliding:
-		speed_boost_t = maxf(speed_boost_t, clampf((speed_ratio - 0.85) / 1.35, 0.25, 1.0))
-	var target_fov: float = lerpf(CAM_FOV, CAM_BOOST_FOV, speed_boost_t)
+	# Dynamic perspective FOV expansion (74 deg -> 90 deg) scaled strictly to normalized momentum.
+	var target_fov: float = lerpf(CAM_FOV, CAM_BOOST_FOV, momentum_t)
 	if dt > 0.0:
 		_cam_current_fov = lerpf(_cam_current_fov, target_fov, 1.0 - exp(-CAM_FOV_LERP_SPEED * dt))
 	_camera.fov = _cam_current_fov
 
-	# Dynamic Dutch-angle Z-roll: +/-3.5 deg during normal strafing/turning, escalating to +/-6.0 deg
-	# during high-speed slides, air-strafes, and bhop carves.
+	# Dynamic Dutch-angle Z-roll (+/-2.5 deg jogging -> +/-5.5 deg peak surfing) scaled strictly to momentum.
 	var lat_speed: float = horiz_vel_3d.dot(cam_right)
 	var lat_ratio: float = clampf(lat_speed / base_spd, -1.8, 1.8)
 	var turn_ratio: float = clampf(-_cam_yaw_rate / 2.2, -1.0, 1.0)
 	var bank_signal: float = clampf(lat_ratio * 0.72 + _move_input.x * 0.38 + turn_ratio * 0.45, -1.0, 1.0)
-	var high_speed_t: float = clampf((speed_ratio - 1.05) / 0.85, 0.0, 1.0)
-	if _is_sliding:
-		high_speed_t = maxf(high_speed_t, 0.65)
-	elif not _grounded and speed_ratio > 0.85:
-		high_speed_t = maxf(high_speed_t, 0.45)
-	var max_roll_deg: float = lerpf(CAM_ROLL_NORMAL_DEG, CAM_ROLL_MAX_DEG, high_speed_t)
+	var max_roll_deg: float = lerpf(CAM_ROLL_NORMAL_DEG, CAM_ROLL_MAX_DEG, momentum_t)
 	var max_roll_rad: float = deg_to_rad(CAM_ROLL_MAX_DEG)
 	var target_roll: float = clampf(-bank_signal * deg_to_rad(max_roll_deg), -max_roll_rad, max_roll_rad)
 	if dt > 0.0:
