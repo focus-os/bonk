@@ -9,7 +9,7 @@ signal attack_fired()
 const BOLT_HEIGHT_OFFSET: float = 0.92
 const MAX_PIERCE_TRACK: int = 8
 
-const KILL_AURA_HEIGHT_OFFSET: float = 0.18
+const KILL_AURA_HEIGHT_OFFSET: float = 0.30
 const KILL_AURA_VERTICAL_TOLERANCE: float = 2.8
 const KILL_AURA_ROT_SPEED: float = 0.65
 const KILL_AURA_SHARD_ROT_SPEED: float = 1.15
@@ -860,18 +860,9 @@ func _step_kill_aura(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> v
 	if _aura_pulse_flash > 0.0:
 		_aura_pulse_flash = maxf(_aura_pulse_flash - dt, 0.0)
 
-	# Smoothly align pitch/roll to terrain normal so the circle hugs rolling hills with zero clipping.
-	var target_normal: Vector3 = TerrainMath.get_normal_at(player_pos.x, player_pos.z)
-	if dt > 0.0:
-		var blend: float = 1.0 - exp(-12.0 * dt)
-		_aura_smoothed_normal = _aura_smoothed_normal.lerp(target_normal, blend).normalized()
-	else:
-		_aura_smoothed_normal = target_normal.normalized()
-	if _aura_smoothed_normal.length_squared() < 0.001:
-		_aura_smoothed_normal = Vector3.UP
-
-	var ground_y: float = TerrainMath.get_height_at(player_pos.x, player_pos.z)
-	var center_pos := Vector3(player_pos.x, ground_y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
+	# Follow Gladius's legs/lower body cleanly (stays horizontal through jumps, double-jumps, slides, and cliff launches).
+	_aura_smoothed_normal = Vector3.UP
+	var center_pos := Vector3(player_pos.x, player_pos.y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
 
 	# Pulse damage tick.
 	_aura_pulse_timer -= dt
@@ -886,10 +877,9 @@ func _step_kill_aura(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> v
 	var pulse_scale: float = 1.0 + 0.11 * sin(pulse_t * PI)
 	var cur_radius: float = _aura_radius * pulse_scale
 
-	var align_basis: Basis = _build_normal_basis(_aura_smoothed_normal)
-	# Negative angle around normal rotates clockwise when viewed from above.
-	# Use scaled_local() so radius scaling stays in the slope-aligned plane without skewing the normal.
-	var circle_basis: Basis = (Basis(_aura_smoothed_normal, -_aura_angle) * align_basis).scaled_local(
+	var align_basis: Basis = Basis.IDENTITY
+	# Negative angle around +Y rotates clockwise when viewed from above.
+	var circle_basis: Basis = Basis(Vector3.UP, -_aura_angle).scaled_local(
 		Vector3(cur_radius, 1.0, cur_radius)
 	)
 

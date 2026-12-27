@@ -17,12 +17,12 @@ const DOWNHILL_MAX_BOOST: float = 2.9
 const UPHILL_MAX_PENALTY: float = 1.4
 const ACCEL_GROUND: float = 58.0
 const DECEL_GROUND: float = 46.0
-const OVER_SPEED_GROUND_DECEL: float = 24.0
+const OVER_SPEED_GROUND_DECEL: float = 12.0
 const ACCEL_AIR: float = 32.0
 const AIR_STRAFE_TURN_RATE: float = 3.8
 const MOMENTUM_SOFT_CAP_MULT: float = 2.60
 const MOMENTUM_HARD_CAP_MULT: float = 2.72
-const OVER_CAP_AIR_DRAG: float = 6.2
+const OVER_CAP_AIR_DRAG: float = 3.2
 const TURN_SPEED: float = 16.0
 const MAX_SPRINT_LEAN_DEG: float = 10.0
 const MAX_BANK_DEG: float = 12.0
@@ -33,8 +33,8 @@ const SLIDE_BURST_COOLDOWN: float = 0.30
 const SLIDE_TAP_DURATION: float = 0.44
 const SLIDE_MIN_SPEED: float = 3.2
 const SLIDE_GRAVITY_SCALE: float = 1.65
-const SLIDE_FLAT_DECEL: float = 1.85
-const SLIDE_FLAT_OVER_DRAG: float = 0.20
+const SLIDE_FLAT_DECEL: float = 0.90
+const SLIDE_FLAT_OVER_DRAG: float = 0.10
 const SLIDE_DOWNHILL_DECEL: float = 0.85
 const SLIDE_STEER_RATE: float = 2.8
 const SLIDE_PUFF_INTERVAL: float = 0.068
@@ -54,7 +54,7 @@ const DOUBLE_JUMP_SPEED_KICK: float = 1.5
 const MAX_JUMPS: int = 2
 const SLIDE_JUMP_BOOST: float = 1.06
 const BHOP_BOOST_MULT: float = 1.078
-const BHOP_GRACE_TIME: float = 0.20
+const BHOP_GRACE_TIME: float = 0.24
 const COYOTE_TIME: float = 0.14
 const JUMP_BUFFER_TIME: float = 0.16
 const GROUND_SNAP_TOLERANCE: float = 0.35
@@ -111,6 +111,7 @@ const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
 const HERO_MODEL_PATH: String = "res://assets/models/gladius.glb"
 const HERO_RIM_SHADER_PATH: String = "res://scripts/shaders/hero_rim.gdshader"
+const HERO_OUTLINE_SHADER_PATH: String = "res://scripts/shaders/hero_outline.gdshader"
 # Gladius raw height is ~0.967944m -> scale Y = 2.195 gives ~2.125m tall knight (-2.5% vs 2.18m).
 # Trim horizontal X/Z width by ~10% relative to Y for a lean, athletic Megabonk silhouette.
 const HERO_TARGET_HEIGHT: float = 2.125
@@ -119,6 +120,8 @@ const HERO_WIDTH_RATIO: float = 0.90
 const HERO_FLOOR_OFFSET_Y: float = 0.015
 const HERO_RIM_POWER: float = 2.65
 const HERO_RIM_STRENGTH: float = 0.96
+const HERO_OUTLINE_COLOR := Color(0.02, 0.02, 0.02)
+const HERO_OUTLINE_THICKNESS: float = 0.016
 const HERO_ALBEDO_PIVOT: float = 0.24
 const HERO_ALBEDO_CONTRAST: float = 1.28
 const HERO_ALBEDO_LIFT: float = 0.10
@@ -486,9 +489,11 @@ func _build_visuals() -> void:
 			_visual_root.add_child(_hero_instance)
 
 			var rim_shader: Shader = load(HERO_RIM_SHADER_PATH)
+			var outline_shader: Shader = load(HERO_OUTLINE_SHADER_PATH)
 
 			# Preserve Gladius's embedded weathered pixel-painted steel texture (+ optional normal map)
-			# with nearest-neighbor mipmapped filtering, brighter steel contrast, and crisp cyan Fresnel rim.
+			# with nearest-neighbor mipmapped filtering, crisp steel contrast, dark ink-black Fresnel rim,
+			# and a lightweight inverted-hull backface black outline next_pass.
 			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
 			for node: Node in meshes:
 				var mi: MeshInstance3D = node
@@ -517,10 +522,16 @@ func _build_visuals() -> void:
 					_hero_mat.set_shader_parameter("albedo_contrast", HERO_ALBEDO_CONTRAST)
 					_hero_mat.set_shader_parameter("albedo_lift", HERO_ALBEDO_LIFT)
 					_hero_mat.set_shader_parameter("silhouette_darken", HERO_SILHOUETTE_DARKEN)
-					_hero_mat.set_shader_parameter("rim_color", Color(0.28, 0.95, 1.0))
+					_hero_mat.set_shader_parameter("rim_color", HERO_OUTLINE_COLOR)
 					_hero_mat.set_shader_parameter("rim_power", HERO_RIM_POWER)
 					_hero_mat.set_shader_parameter("rim_strength", HERO_RIM_STRENGTH)
 					_hero_mat.set_shader_parameter("hit_flash", 0.0)
+					if outline_shader != null:
+						var outline_mat := ShaderMaterial.new()
+						outline_mat.shader = outline_shader
+						outline_mat.set_shader_parameter("outline_color", HERO_OUTLINE_COLOR)
+						outline_mat.set_shader_parameter("outline_thickness", HERO_OUTLINE_THICKNESS)
+						_hero_mat.next_pass = outline_mat
 				if _hero_mat != null:
 					mi.material_override = _hero_mat
 
