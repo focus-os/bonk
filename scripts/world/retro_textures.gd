@@ -6,6 +6,7 @@ const TEX_SIZE: int = 64
 static var _grass_tex: ImageTexture
 static var _cliff_tex: ImageTexture
 static var _grass_lip_tex: ImageTexture
+static var _terrain_shader: Shader
 
 
 static func get_grass_texture() -> ImageTexture:
@@ -24,6 +25,68 @@ static func get_grass_lip_texture() -> ImageTexture:
 	if _grass_lip_tex == null:
 		_grass_lip_tex = _bake_grass_lip()
 	return _grass_lip_tex
+
+
+static func get_terrain_shader() -> Shader:
+	if _terrain_shader == null:
+		_terrain_shader = Shader.new()
+		_terrain_shader.code = """shader_type spatial;
+render_mode cull_back, diffuse_lambert;
+
+uniform sampler2D grass_tex : source_color, filter_nearest_mipmap, repeat_enable;
+uniform sampler2D cliff_tex : source_color, filter_nearest_mipmap, repeat_enable;
+uniform float grass_uv_meters = 6.5;
+uniform float cliff_uv_u_meters = 6.2;
+uniform float cliff_uv_v_meters = 4.6;
+uniform float low_y = 0.0;
+uniform float span_y = 24.5;
+uniform float rim_start_radius = 135.0;
+
+// cos(28 deg) = 0.8829476, cos(30 deg) = 0.8660254
+uniform float cliff_ny_low = 0.864;
+uniform float cliff_ny_high = 0.885;
+
+varying vec3 v_world_pos;
+varying vec3 v_world_normal;
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+}
+
+void fragment() {
+	vec3 n = normalize(v_world_normal);
+	float slope_ny = clamp(n.y, 0.0, 1.0);
+	float cliff_mask = 1.0 - smoothstep(cliff_ny_low, cliff_ny_high, slope_ny);
+
+	// Walkable olive-sage mossy grass with subtle valley-to-ridge elevation tint.
+	vec2 grass_uv = v_world_pos.xz / grass_uv_meters;
+	vec3 grass_sample = texture(grass_tex, grass_uv).rgb;
+	float elev_t = clamp((v_world_pos.y - low_y) / max(span_y, 1.0), 0.0, 1.0);
+	vec3 valley_tint = vec3(0.84, 0.91, 0.80);
+	vec3 ridge_tint = vec3(1.13, 1.12, 0.96);
+	vec3 grass_col = grass_sample * mix(valley_tint, ridge_tint, elev_t);
+
+	// Steep outcrops & canyon rim faces: chunky natural earthy dirt & mossy rock cliff strata.
+	// Dominant horizontal axis projection keeps vertical faces crisp with zero UV stretching.
+	vec2 cliff_uv = (abs(n.x) > abs(n.z))
+		? vec2(v_world_pos.z / cliff_uv_u_meters, -v_world_pos.y / cliff_uv_v_meters)
+		: vec2(v_world_pos.x / cliff_uv_u_meters, -v_world_pos.y / cliff_uv_v_meters);
+	vec3 cliff_sample = texture(cliff_tex, cliff_uv).rgb;
+
+	// Gentle directional facet shading + subtle darkening near outer mountain rim crests.
+	float rim_t = smoothstep(rim_start_radius, rim_start_radius + 32.0, length(v_world_pos.xz));
+	float rim_shade = mix(1.0, 0.84, rim_t * 0.75);
+	vec3 cliff_col = cliff_sample * mix(0.92, 1.06, clamp(n.z * 0.35 - n.x * 0.25 + 0.5, 0.0, 1.0));
+
+	ALBEDO = mix(grass_col, cliff_col, cliff_mask) * rim_shade;
+	ROUGHNESS = 1.0;
+	METALLIC = 0.0;
+	SPECULAR = 0.0;
+}
+"""
+	return _terrain_shader
+
 
 
 static func _hash2(x: int, y: int, seed_val: int) -> int:
