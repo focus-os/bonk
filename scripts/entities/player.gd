@@ -4,6 +4,7 @@ extends Node3D
 signal hp_changed(current_hp: float, max_hp: float)
 signal damaged(amount: float)
 signal died()
+signal landed(impact_speed: float)
 
 const BASE_MOVE_SPEED: float = 11.5
 const DOWNHILL_MAX_BOOST: float = 3.2
@@ -26,14 +27,17 @@ const CAM_LOOK_HEIGHT: float = 1.35
 const CAM_Y_FOLLOW_SPEED: float = 8.0
 const CAM_MIN_HEIGHT_ABOVE_GROUND: float = 2.2
 
+const BASE_MAX_HP: float = 100.0
 const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
 const BODY_BASE_COLOR := Color(0.98, 0.46, 0.20)
 const BODY_FLASH_COLOR := Color(1.0, 0.08, 0.08)
 
-var max_hp: float = 100.0
-var hp: float = 100.0
+var max_hp: float = BASE_MAX_HP
+var hp: float = BASE_MAX_HP
 var invuln_timer: float = 0.0
+var move_speed_mult: float = 1.0
+var pickup_radius: float = UpgradeConfig.BASE_PICKUP_RADIUS
 
 var _move_input: Vector2 = Vector2.ZERO
 var _velocity: Vector3 = Vector3.ZERO
@@ -85,6 +89,14 @@ func get_camera() -> Camera3D:
 	return _camera
 
 
+func apply_max_hp_bonus(bonus: float) -> void:
+	if bonus <= 0.0:
+		return
+	max_hp += bonus
+	hp = minf(hp + bonus, max_hp)
+	hp_changed.emit(hp, max_hp)
+
+
 func add_screen_shake(intensity: float, duration: float = 0.14) -> void:
 	if duration <= 0.0 or intensity <= 0.0:
 		return
@@ -121,7 +133,10 @@ func reset_player() -> void:
 	_facing_yaw = 0.0
 	_squash_scale = Vector3.ONE
 	_run_phase = 0.0
-	hp = max_hp
+	move_speed_mult = 1.0
+	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS
+	max_hp = BASE_MAX_HP
+	hp = BASE_MAX_HP
 	invuln_timer = 0.0
 	_hit_flash_timer = 0.0
 	_shake_intensity = 0.0
@@ -270,7 +285,8 @@ func _physics_process(delta: float) -> void:
 
 	# Subtle downhill speed boost / gentle uphill resistance.
 	var normal: Vector3 = TerrainMath.get_normal(global_position.x, global_position.z)
-	var target_speed: float = BASE_MOVE_SPEED * input_len
+	var effective_base_speed: float = BASE_MOVE_SPEED * move_speed_mult
+	var target_speed: float = effective_base_speed * input_len
 	if input_len > 0.05:
 		var slope_horiz := Vector3(normal.x, 0.0, normal.z)
 		var slope_align: float = slope_horiz.dot(move_dir)
@@ -321,15 +337,20 @@ func _physics_process(delta: float) -> void:
 			_velocity.z = vel_2d.y
 
 	var ground_y: float = TerrainMath.get_height(next_pos.x, next_pos.z)
+	var did_land: bool = false
+	var land_impact_speed: float = 0.0
 
 	if next_pos.y <= ground_y:
 		var impact_speed: float = -_velocity.y
 		next_pos.y = ground_y
 		_velocity.y = 0.0
 		_grounded = true
-		if not was_grounded and impact_speed > 2.5:
-			var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
-			_squash_scale = Vector3(1.0 + amount, 1.0 - amount * 0.9, 1.0 + amount)
+		if not was_grounded:
+			did_land = true
+			land_impact_speed = maxf(impact_speed, 0.0)
+			if impact_speed > 2.5:
+				var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
+				_squash_scale = Vector3(1.0 + amount, 1.0 - amount * 0.9, 1.0 + amount)
 	elif _grounded and _velocity.y <= 0.0 and (next_pos.y - ground_y) <= GROUND_SNAP_TOLERANCE:
 		next_pos.y = ground_y
 		_velocity.y = 0.0
@@ -341,6 +362,9 @@ func _physics_process(delta: float) -> void:
 	_update_visuals(dt, horiz_vel)
 	_update_shadow()
 	_update_camera(dt)
+
+	if did_land and land_impact_speed > 1.5:
+		landed.emit(land_impact_speed)
 
 
 func _update_visuals(dt: float, horiz_vel: Vector3) -> void:

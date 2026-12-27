@@ -1,16 +1,27 @@
 class_name ProjectilePool
 extends Node3D
 
-signal enemy_hit(world_pos: Vector3)
+signal enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool)
 signal enemy_killed(world_pos: Vector3)
+signal jump_slam_triggered(world_pos: Vector3, is_landing_bonus: bool)
 
 const BOLT_HEIGHT_OFFSET: float = 0.9
+const CLUB_HEIGHT_OFFSET: float = 0.95
+const CLUB_HIT_RADIUS: float = 0.95
+const CLUB_HIT_COOLDOWN: float = 0.22
+const MAX_ORBIT_CLUBS: int = 6
+
+const SLAM_RING_DURATION: float = 0.32
+const SLAM_RING_HEIGHT_OFFSET: float = 0.16
+
 const SPARK_MAX_LIFE: float = 0.25
 const SPARK_GRAVITY: float = -18.0
 
 const HIT_SPARK_COLOR := Color(0.45, 0.96, 1.0)
 const KILL_SPARK_COLOR := Color(1.0, 0.80, 0.22)
 const KILL_SPARK_ALT_COLOR := Color(1.0, 0.44, 0.18)
+const SLAM_COLOR := Color(0.30, 0.88, 1.0)
+const SLAM_LAND_COLOR := Color(1.0, 0.82, 0.22)
 
 # Pre-allocated packed arrays for Bonk Bolts.
 var proj_x: PackedFloat32Array = PackedFloat32Array()
@@ -33,14 +44,15 @@ var spark_active_count: int = 0
 
 var fire_cooldown: float = 0.0
 
-var _bolt_mmi: MultiMeshInstance3D
-var _bolt_mm: MultiMesh
-var _spark_mmi: MultiMeshInstance3D
-var _spark_mm: MultiMesh
+# Weapon levels & global multiplier.
+var bonk_bolt_level: int = 1
+var orbit_clubs_level: int = 0
+var jump_slam_level: int = 0
+var global_damage_mult: float = 1.0
 
-var _neighbor_buf: Array[int] = []
-var _rng := RandomNumberGenerator.new()
-
+# Bonk Bolt live stats.
+var _bolt_count: int = 1
+var _bolt_spread_rad: float = 0.0
 var _fire_interval: float = float(CombatConfig.BONK_BOLT["fire_interval"])
 var _bolt_range: float = float(CombatConfig.BONK_BOLT["range"])
 var _bolt_speed: float = float(CombatConfig.BONK_BOLT["projectile_speed"])
@@ -49,14 +61,52 @@ var _bolt_knockback: float = float(CombatConfig.BONK_BOLT["knockback"])
 var _bolt_radius: float = float(CombatConfig.BONK_BOLT["projectile_radius"])
 var _enemy_radius: float = float(CombatConfig.ENEMY_DEFAULTS["radius"])
 
+# Orbiting Clubs live state.
+var _club_count: int = 0
+var _club_radius: float = 3.4
+var _club_rot_speed: float = 3.4
+var _club_damage: float = 14.0
+var _club_knockback: float = 14.0
+var _club_angle: float = 0.0
+
+# Jump-Slam live state.
+var _slam_radius: float = 5.2
+var _slam_interval: float = 4.2
+var _slam_damage: float = 24.0
+var _slam_knockback: float = 18.0
+var _slam_timer: float = 0.0
+var _slam_land_cooldown: float = 0.0
+var _slam_ring_timer: float = 0.0
+var _slam_ring_max_radius: float = 5.2
+var _slam_ring_origin: Vector3 = Vector3.ZERO
+var _slam_ring_is_landing: bool = false
+var _slam_ring_pending: bool = false
+var _slam_pending_pos: Vector3 = Vector3.ZERO
+var _slam_pending_is_landing: bool = false
+
+var _bolt_mmi: MultiMeshInstance3D
+var _bolt_mm: MultiMesh
+var _spark_mmi: MultiMeshInstance3D
+var _spark_mm: MultiMesh
+var _club_mmi: MultiMeshInstance3D
+var _club_mm: MultiMesh
+var _slam_ring_mesh: MeshInstance3D
+var _slam_ring_mat: StandardMaterial3D
+
+var _neighbor_buf: Array[int] = []
+var _hit_idx_buf: Array[int] = []
+var _rng := RandomNumberGenerator.new()
+
 
 func _init() -> void:
 	_allocate()
+	apply_upgrades(UpgradeConfig.default_levels())
 
 
 func _ready() -> void:
 	_rng.seed = 445566
 	_build_multimeshes()
+	_build_slam_ring()
 	_sync_multimesh_counts()
 
 
@@ -81,9 +131,63 @@ func _allocate() -> void:
 	spark_active_count = 0
 
 
+func apply_upgrades(levels: Dictionary) -> void:
+	var prev_slam_lv: int = jump_slam_level
+	bonk_bolt_level = maxi(int(levels.get("bonk_bolt", 1)), 1)
+	orbit_clubs_level = maxi(int(levels.get("orbit_clubs", 0)), 0)
+	jump_slam_level = maxi(int(levels.get("jump_slam", 0)), 0)
+	global_damage_mult = UpgradeConfig.get_global_damage_mult(levels)
+
+	var bolt_stats: Dictionary = UpgradeConfig.get_bonk_bolt_stats(bonk_bolt_level)
+	_bolt_count = int(bolt_stats["count"])
+	_fire_interval = float(bolt_stats["interval"])
+	_bolt_damage = float(bolt_stats["damage"]) * global_damage_mult
+	_bolt_knockback = float(bolt_stats["knockback"])
+	_bolt_spread_rad = deg_to_rad(float(bolt_stats["spread_deg"]))
+
+	if orbit_clubs_level > 0:
+		var club_stats: Dictionary = UpgradeConfig.get_orbit_club_stats(orbit_clubs_level)
+		_club_count = mini(int(club_stats["count"]), MAX_ORBIT_CLUBS)
+		_club_radius = float(club_stats["radius"])
+		_club_rot_speed = float(club_stats["rot_speed"])
+		_club_damage = float(club_stats["damage"]) * global_damage_mult
+		_club_knockback = float(club_stats["knockback"])
+	else:
+		_club_count = 0
+
+	if jump_slam_level > 0:
+		var slam_stats: Dictionary = UpgradeConfig.get_jump_slam_stats(jump_slam_level)
+		_slam_radius = float(slam_stats["radius"])
+		_slam_interval = float(slam_stats["cooldown"])
+		_slam_damage = float(slam_stats["damage"]) * global_damage_mult
+		_slam_knockback = float(slam_stats["knockback"])
+		if prev_slam_lv == 0:
+			# Fire quickly once first unlocked so the player immediately feels the new weapon.
+			_slam_timer = minf(_slam_interval, 0.35)
+		else:
+			_slam_timer = minf(_slam_timer, _slam_interval)
+	else:
+		_slam_timer = 0.0
+
+	_sync_multimesh_counts()
+
+
+func trigger_jump_slam(player_pos: Vector3) -> bool:
+	if jump_slam_level <= 0:
+		return false
+	if _slam_land_cooldown > 0.0:
+		return false
+	_slam_land_cooldown = UpgradeConfig.JUMP_SLAM_LAND_COOLDOWN
+	_slam_ring_pending = true
+	_slam_pending_pos = player_pos
+	_slam_pending_is_landing = true
+	return true
+
+
 func _build_multimeshes() -> void:
 	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
 
+	# 1) Bonk Bolts
 	var bolt_mesh := BoxMesh.new()
 	bolt_mesh.size = Vector3(0.42, 0.34, 1.05)
 
@@ -107,6 +211,7 @@ func _build_multimeshes() -> void:
 	_bolt_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_bolt_mmi)
 
+	# 2) Sparks
 	var spark_mesh := BoxMesh.new()
 	spark_mesh.size = Vector3(0.28, 0.28, 0.28)
 
@@ -132,18 +237,162 @@ func _build_multimeshes() -> void:
 	_spark_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_spark_mmi)
 
+	# 3) Orbiting Clubs (up to 6 chunky low-poly clubs in 1 MultiMeshInstance3D)
+	var club_mat := StandardMaterial3D.new()
+	club_mat.albedo_color = Color.WHITE
+	club_mat.vertex_color_use_as_albedo = true
+	club_mat.roughness = 1.0
+	club_mat.metallic = 0.0
+
+	_club_mm = MultiMesh.new()
+	_club_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_club_mm.mesh = _build_club_mesh()
+	_club_mm.instance_count = MAX_ORBIT_CLUBS
+	_club_mm.visible_instance_count = 0
+
+	_club_mmi = MultiMeshInstance3D.new()
+	_club_mmi.name = "OrbitClubsMultiMesh"
+	_club_mmi.multimesh = _club_mm
+	_club_mmi.material_override = club_mat
+	_club_mmi.custom_aabb = arena_aabb
+	_club_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_club_mmi)
+
+
+func _build_club_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var handle_col := Color(0.56, 0.34, 0.18)
+	var band_col := Color(1.0, 0.80, 0.22)
+	var head_col := Color(0.86, 0.56, 0.28)
+	var tip_col := Color(0.98, 0.42, 0.20)
+
+	# Horizontal chunky bat/club centered around origin, extending along +Z.
+	_add_club_box(st, Vector3(0.0, 0.0, -0.52), Vector3(0.18, 0.18, 0.65), handle_col)
+	_add_club_box(st, Vector3(0.0, 0.0, -0.10), Vector3(0.26, 0.26, 0.20), band_col)
+	_add_club_box(st, Vector3(0.0, 0.0, 0.34), Vector3(0.46, 0.44, 0.72), head_col)
+	_add_club_box(st, Vector3(0.0, 0.0, 0.76), Vector3(0.52, 0.50, 0.22), tip_col)
+
+	return st.commit()
+
+
+func _add_club_box(st: SurfaceTool, center: Vector3, size: Vector3, color: Color) -> void:
+	var h: Vector3 = size * 0.5
+	var b0 := center + Vector3(-h.x, -h.y, -h.z)
+	var b1 := center + Vector3(h.x, -h.y, -h.z)
+	var b2 := center + Vector3(h.x, -h.y, h.z)
+	var b3 := center + Vector3(-h.x, -h.y, h.z)
+
+	var t0 := center + Vector3(-h.x, h.y, -h.z)
+	var t1 := center + Vector3(h.x, h.y, -h.z)
+	var t2 := center + Vector3(h.x, h.y, h.z)
+	var t3 := center + Vector3(-h.x, h.y, h.z)
+
+	_add_flat_quad(st, t0, b0, b1, t1, color)
+	_add_flat_quad(st, t1, b1, b2, t2, color)
+	_add_flat_quad(st, t2, b2, b3, t3, color)
+	_add_flat_quad(st, t3, b3, b0, t0, color)
+	_add_flat_quad(st, t3, t0, t1, t2, color)
+	_add_flat_quad(st, b0, b3, b2, b1, color)
+
+
+func _add_flat_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, color: Color) -> void:
+	_add_flat_tri(st, a, b, c, color)
+	_add_flat_tri(st, a, c, d, color)
+
+
+func _add_flat_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
+	var n: Vector3 = (c - a).cross(b - a).normalized()
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(a)
+
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(b)
+
+	st.set_normal(n)
+	st.set_color(color)
+	st.add_vertex(c)
+
+
+func _build_slam_ring() -> void:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	# Unit outer-radius (1.0) flat glowing annulus ring in XZ plane.
+	var segments: int = 32
+	var inner_r: float = 0.72
+	var outer_r: float = 1.0
+	var up := Vector3.UP
+
+	for i: int in range(segments):
+		var a0: float = (float(i) / float(segments)) * TAU
+		var a1: float = (float(i + 1) / float(segments)) * TAU
+		var c0: float = cos(a0)
+		var s0: float = sin(a0)
+		var c1: float = cos(a1)
+		var s1: float = sin(a1)
+
+		var i0 := Vector3(c0 * inner_r, 0.0, s0 * inner_r)
+		var o0 := Vector3(c0 * outer_r, 0.0, s0 * outer_r)
+		var o1 := Vector3(c1 * outer_r, 0.0, s1 * outer_r)
+		var i1 := Vector3(c1 * inner_r, 0.0, s1 * inner_r)
+
+		st.set_normal(up)
+		st.add_vertex(i0)
+		st.set_normal(up)
+		st.add_vertex(o0)
+		st.set_normal(up)
+		st.add_vertex(o1)
+
+		st.set_normal(up)
+		st.add_vertex(i0)
+		st.set_normal(up)
+		st.add_vertex(o1)
+		st.set_normal(up)
+		st.add_vertex(i1)
+
+	_slam_ring_mat = StandardMaterial3D.new()
+	_slam_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_slam_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_slam_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_slam_ring_mat.albedo_color = Color(SLAM_COLOR.r, SLAM_COLOR.g, SLAM_COLOR.b, 0.85)
+	_slam_ring_mat.roughness = 1.0
+	_slam_ring_mat.metallic = 0.0
+
+	_slam_ring_mesh = MeshInstance3D.new()
+	_slam_ring_mesh.name = "JumpSlamRing"
+	_slam_ring_mesh.mesh = st.commit()
+	_slam_ring_mesh.material_override = _slam_ring_mat
+	_slam_ring_mesh.top_level = true
+	_slam_ring_mesh.visible = false
+	_slam_ring_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_slam_ring_mesh)
+
 
 func _sync_multimesh_counts() -> void:
 	if _bolt_mm != null:
 		_bolt_mm.visible_instance_count = proj_active_count
 	if _spark_mm != null:
 		_spark_mm.visible_instance_count = spark_active_count
+	if _club_mm != null:
+		_club_mm.visible_instance_count = _club_count
 
 
 func reset_pool() -> void:
 	proj_active_count = 0
 	spark_active_count = 0
 	fire_cooldown = 0.0
+	_club_angle = 0.0
+	_slam_timer = 0.0
+	_slam_land_cooldown = 0.0
+	_slam_ring_timer = 0.0
+	_slam_ring_pending = false
+	if _slam_ring_mesh != null:
+		_slam_ring_mesh.visible = false
+	apply_upgrades(UpgradeConfig.default_levels())
 	_sync_multimesh_counts()
 
 
@@ -206,26 +455,52 @@ func _swap_pop_spark(idx: int) -> void:
 		spark_is_kill[idx] = spark_is_kill[last]
 
 
+func _sort_indices_desc(arr: Array[int]) -> void:
+	# Insertion sort descending (tiny arrays, zero allocations).
+	for i: int in range(1, arr.size()):
+		var key: int = arr[i]
+		var j: int = i - 1
+		while j >= 0 and arr[j] < key:
+			arr[j + 1] = arr[j]
+			j -= 1
+		arr[j + 1] = key
+
+
 func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
 	if enemy_pool == null:
 		return
 
-	# Auto-fire Bonk Bolt toward the nearest enemy inside weapon range.
+	_step_bonk_bolts(dt, player_pos, enemy_pool)
+	_step_orbit_clubs(dt, player_pos, enemy_pool)
+	_step_jump_slam(dt, player_pos, enemy_pool)
+	_step_sparks(dt)
+	_sync_multimesh_counts()
+
+
+func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
 	fire_cooldown = maxf(fire_cooldown - dt, 0.0)
 	if fire_cooldown <= 0.0 and enemy_pool.active_count > 0:
 		var target_idx: int = enemy_pool.spatial_grid.find_nearest(player_pos.x, player_pos.z, _bolt_range)
 		if target_idx >= 0 and target_idx < enemy_pool.active_count:
 			var dx: float = enemy_pool.pos_x[target_idx] - player_pos.x
 			var dz: float = enemy_pool.pos_z[target_idx] - player_pos.z
-			if spawn_bolt(player_pos.x, player_pos.z, dx, dz) != -1:
+			var base_angle: float = atan2(dz, dx)
+			var spawned_any: bool = false
+			var half_span: float = float(_bolt_count - 1) * 0.5
+			for b: int in range(_bolt_count):
+				var offset_ang: float = (float(b) - half_span) * _bolt_spread_rad
+				var ang: float = base_angle + offset_ang
+				if spawn_bolt(player_pos.x, player_pos.z, cos(ang), sin(ang)) != -1:
+					spawned_any = true
+			if spawned_any:
 				fire_cooldown = _fire_interval
 
 	var hit_radius: float = _bolt_radius + _enemy_radius
 	var hit_radius_sq: float = hit_radius * hit_radius
 	var max_r: float = TerrainMath.ARENA_RADIUS + 4.0
 	var max_r_sq: float = max_r * max_r
+	var dmg_int: int = int(round(_bolt_damage))
 
-	# Advance projectiles backward so swap-and-pop removals never skip an element.
 	var i: int = proj_active_count - 1
 	while i >= 0:
 		var px: float = proj_x[i] + proj_vx[i] * dt
@@ -266,10 +541,9 @@ func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
 			var spark_count: int = _rng.randi_range(8, 10) if killed else _rng.randi_range(4, 6)
 			_spawn_sparks(px, hit_y, pz, spark_count, killed)
 			var hit_pos := Vector3(px, hit_y, pz)
+			enemy_hit.emit(hit_pos, dmg_int, killed or bonk_bolt_level >= 5)
 			if killed:
 				enemy_killed.emit(hit_pos)
-			else:
-				enemy_hit.emit(hit_pos)
 			_swap_pop_bolt(i)
 
 		i -= 1
@@ -283,7 +557,159 @@ func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
 			var basis := Basis.from_euler(Vector3(0.0, yaw, 0.0))
 			_bolt_mm.set_instance_transform(bi, Transform3D(basis, Vector3(bpx, bpy, bpz)))
 
-	# Advance hit/kill spark cubes and shrink smoothly to zero over 0.25s.
+
+func _step_orbit_clubs(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+	# Tick per-enemy club hit cooldowns in place.
+	for ei: int in range(enemy_pool.active_count):
+		var cd: float = enemy_pool.club_hit_cd[ei]
+		if cd > 0.0:
+			enemy_pool.club_hit_cd[ei] = maxf(cd - dt, 0.0)
+
+	if _club_count <= 0:
+		return
+
+	_club_angle = fmod(_club_angle + _club_rot_speed * dt, TAU)
+	var hit_r: float = CLUB_HIT_RADIUS + _enemy_radius
+	var hit_r_sq: float = hit_r * hit_r
+	var dmg_int: int = int(round(_club_damage))
+
+	for ci: int in range(_club_count):
+		var orbit_ang: float = _club_angle + (float(ci) / float(_club_count)) * TAU
+		var cx: float = player_pos.x + cos(orbit_ang) * _club_radius
+		var cz: float = player_pos.z + sin(orbit_ang) * _club_radius
+		var cy: float = TerrainMath.get_height(cx, cz) + CLUB_HEIGHT_OFFSET
+
+		if _club_mm != null:
+			var club_yaw: float = -orbit_ang
+			var spin: float = _club_angle * 2.8 + float(ci) * 1.1
+			var basis := Basis.from_euler(Vector3(0.0, club_yaw, spin))
+			_club_mm.set_instance_transform(ci, Transform3D(basis, Vector3(cx, cy, cz)))
+
+		if enemy_pool.active_count <= 0:
+			continue
+
+		enemy_pool.spatial_grid.query_neighbors(cx, cz, hit_r, _neighbor_buf)
+		_hit_idx_buf.clear()
+		for e_idx: int in _neighbor_buf:
+			if e_idx < 0 or e_idx >= enemy_pool.active_count:
+				continue
+			if enemy_pool.club_hit_cd[e_idx] > 0.0:
+				continue
+			var edx: float = enemy_pool.pos_x[e_idx] - cx
+			var edz: float = enemy_pool.pos_z[e_idx] - cz
+			if (edx * edx + edz * edz) <= hit_r_sq:
+				_hit_idx_buf.append(e_idx)
+
+		if _hit_idx_buf.is_empty():
+			continue
+
+		# Sort descending so swap-and-pop removals never invalidate earlier indices.
+		_sort_indices_desc(_hit_idx_buf)
+		for hit_idx: int in _hit_idx_buf:
+			if hit_idx >= enemy_pool.active_count:
+				continue
+			var ex: float = enemy_pool.pos_x[hit_idx]
+			var ez: float = enemy_pool.pos_z[hit_idx]
+			var ey: float = TerrainMath.get_height(ex, ez) + CLUB_HEIGHT_OFFSET
+			var kb_dx: float = ex - player_pos.x
+			var kb_dz: float = ez - player_pos.z
+			enemy_pool.club_hit_cd[hit_idx] = CLUB_HIT_COOLDOWN
+			var killed: bool = enemy_pool.damage_enemy(hit_idx, _club_damage, kb_dx, kb_dz, _club_knockback)
+			_spawn_sparks(ex, ey, ez, 6 if killed else 3, killed)
+			var hit_pos := Vector3(ex, ey, ez)
+			enemy_hit.emit(hit_pos, dmg_int, killed)
+			if killed:
+				enemy_killed.emit(hit_pos)
+
+
+func _step_jump_slam(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+	if _slam_land_cooldown > 0.0:
+		_slam_land_cooldown = maxf(_slam_land_cooldown - dt, 0.0)
+
+	if _slam_ring_pending:
+		_slam_ring_pending = false
+		_execute_slam(_slam_pending_pos, _slam_pending_is_landing, enemy_pool)
+
+	if jump_slam_level > 0:
+		_slam_timer -= dt
+		if _slam_timer <= 0.0:
+			_slam_timer = _slam_interval
+			_execute_slam(player_pos, false, enemy_pool)
+
+	if _slam_ring_timer > 0.0 and _slam_ring_mesh != null:
+		_slam_ring_timer = maxf(_slam_ring_timer - dt, 0.0)
+		var progress: float = 1.0 - (_slam_ring_timer / SLAM_RING_DURATION)
+		var eased: float = 1.0 - pow(1.0 - progress, 2.2)
+		var cur_r: float = lerpf(0.8, _slam_ring_max_radius, eased)
+		var alpha: float = (1.0 - progress) * 0.85
+		var base_col: Color = SLAM_LAND_COLOR if _slam_ring_is_landing else SLAM_COLOR
+		_slam_ring_mat.albedo_color = Color(base_col.r, base_col.g, base_col.b, alpha)
+
+		var ground_y: float = TerrainMath.get_height(_slam_ring_origin.x, _slam_ring_origin.z)
+		var normal: Vector3 = TerrainMath.get_normal(_slam_ring_origin.x, _slam_ring_origin.z)
+		var z_axis: Vector3 = Vector3.RIGHT.cross(normal).normalized()
+		if z_axis.length_squared() < 0.001:
+			z_axis = Vector3.BACK
+		var x_axis: Vector3 = normal.cross(z_axis).normalized()
+		var basis := Basis(x_axis, normal, z_axis).scaled(Vector3(cur_r, 1.0, cur_r))
+		_slam_ring_mesh.global_transform = Transform3D(basis, Vector3(_slam_ring_origin.x, ground_y + SLAM_RING_HEIGHT_OFFSET, _slam_ring_origin.z))
+		_slam_ring_mesh.visible = _slam_ring_timer > 0.0
+
+
+func _execute_slam(origin: Vector3, is_landing_bonus: bool, enemy_pool: EnemyPool) -> void:
+	var radius: float = _slam_radius * (UpgradeConfig.JUMP_SLAM_LAND_RADIUS_MULT if is_landing_bonus else 1.0)
+	var dmg: float = _slam_damage * (UpgradeConfig.JUMP_SLAM_LAND_DAMAGE_MULT if is_landing_bonus else 1.0)
+	var kb: float = _slam_knockback * (1.2 if is_landing_bonus else 1.0)
+	var dmg_int: int = int(round(dmg))
+
+	_slam_ring_origin = origin
+	_slam_ring_max_radius = radius
+	_slam_ring_is_landing = is_landing_bonus
+	_slam_ring_timer = SLAM_RING_DURATION
+	if _slam_ring_mesh != null:
+		_slam_ring_mesh.visible = true
+
+	var ground_y: float = TerrainMath.get_height(origin.x, origin.z)
+	jump_slam_triggered.emit(Vector3(origin.x, ground_y, origin.z), is_landing_bonus)
+
+	if enemy_pool.active_count <= 0:
+		return
+
+	var query_r: float = radius + _enemy_radius
+	var query_r_sq: float = query_r * query_r
+	enemy_pool.spatial_grid.query_neighbors(origin.x, origin.z, query_r, _neighbor_buf)
+	_hit_idx_buf.clear()
+	for e_idx: int in _neighbor_buf:
+		if e_idx < 0 or e_idx >= enemy_pool.active_count:
+			continue
+		var dx: float = enemy_pool.pos_x[e_idx] - origin.x
+		var dz: float = enemy_pool.pos_z[e_idx] - origin.z
+		if (dx * dx + dz * dz) <= query_r_sq:
+			_hit_idx_buf.append(e_idx)
+
+	if _hit_idx_buf.is_empty():
+		return
+
+	_sort_indices_desc(_hit_idx_buf)
+	for hit_idx: int in _hit_idx_buf:
+		if hit_idx >= enemy_pool.active_count:
+			continue
+		var ex: float = enemy_pool.pos_x[hit_idx]
+		var ez: float = enemy_pool.pos_z[hit_idx]
+		var ey: float = TerrainMath.get_height(ex, ez) + BOLT_HEIGHT_OFFSET
+		var dx: float = ex - origin.x
+		var dz: float = ez - origin.z
+		if dx * dx + dz * dz < 0.0001:
+			dx = 1.0
+		var killed: bool = enemy_pool.damage_enemy(hit_idx, dmg, dx, dz, kb)
+		_spawn_sparks(ex, ey, ez, 7 if killed else 3, killed)
+		var hit_pos := Vector3(ex, ey, ez)
+		enemy_hit.emit(hit_pos, dmg_int, true)
+		if killed:
+			enemy_killed.emit(hit_pos)
+
+
+func _step_sparks(dt: float) -> void:
 	var s: int = spark_active_count - 1
 	while s >= 0:
 		var s_life: float = spark_life[s] - dt
@@ -313,5 +739,3 @@ func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
 				_spark_mm.set_instance_color(si, KILL_SPARK_COLOR if (si & 1) == 0 else KILL_SPARK_ALT_COLOR)
 			else:
 				_spark_mm.set_instance_color(si, HIT_SPARK_COLOR)
-
-	_sync_multimesh_counts()

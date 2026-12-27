@@ -4,10 +4,19 @@ var arena: ArenaBuilder
 var player: PlayerController
 var enemy_pool: EnemyPool
 var projectile_pool: ProjectilePool
+var pickup_pool: PickupPool
+var sfx: SfxSynth
+var damage_layer: CanvasLayer
+var damage_numbers: DamageNumbers
 var controls: TabletControls
 
 var _kills: int = 0
+var _level: int = 1
+var _xp: int = 0
+var _xp_to_next: int = UpgradeConfig.xp_for_level(1)
+var _upgrade_levels: Dictionary = UpgradeConfig.default_levels()
 var _game_over: bool = false
+var _level_up_paused: bool = false
 
 
 func _ready() -> void:
@@ -28,6 +37,25 @@ func _ready() -> void:
 	projectile_pool = ProjectilePool.new()
 	projectile_pool.name = "ProjectilePool"
 	add_child(projectile_pool)
+	projectile_pool.apply_upgrades(_upgrade_levels)
+
+	pickup_pool = PickupPool.new()
+	pickup_pool.name = "PickupPool"
+	add_child(pickup_pool)
+
+	sfx = SfxSynth.new()
+	sfx.name = "SfxSynth"
+	add_child(sfx)
+
+	damage_layer = CanvasLayer.new()
+	damage_layer.name = "DamageNumbersLayer"
+	damage_layer.layer = 5
+	add_child(damage_layer)
+
+	damage_numbers = DamageNumbers.new()
+	damage_numbers.name = "DamageNumbers"
+	damage_numbers.set_camera(player.get_camera())
+	damage_layer.add_child(damage_numbers)
 
 	controls = TabletControls.new()
 	controls.name = "TabletControls"
@@ -37,62 +65,165 @@ func _ready() -> void:
 	controls.jump_pressed.connect(player.trigger_jump)
 	controls.spawn_burst_requested.connect(_on_spawn_burst_requested)
 	controls.restart_requested.connect(restart_game)
+	controls.upgrade_selected.connect(_on_upgrade_selected)
+	controls.mute_toggled.connect(sfx.set_muted)
 
 	player.hp_changed.connect(controls.set_health)
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
+	player.landed.connect(_on_player_landed)
 
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)
+	projectile_pool.jump_slam_triggered.connect(_on_jump_slam_triggered)
+
+	pickup_pool.xp_collected.connect(_on_xp_collected)
 
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
 func _physics_process(delta: float) -> void:
-	if _game_over:
+	if _game_over or _level_up_paused:
 		return
 	var dt: float = minf(delta, 0.05)
 	enemy_pool.step_enemies(dt, player)
+	if _game_over or _level_up_paused:
+		return
 	projectile_pool.step_combat(dt, player.global_position, enemy_pool)
+	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
 func _on_spawn_burst_requested() -> void:
-	if _game_over:
+	if _game_over or _level_up_paused:
 		return
 	enemy_pool.spawn_burst(50, player.global_position)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
 func _on_player_damaged(_amount: float) -> void:
+	sfx.play_player_hurt()
 	controls.trigger_damage_flash()
+
+
+func _on_player_landed(_impact_speed: float) -> void:
+	if _game_over or _level_up_paused:
+		return
+	projectile_pool.trigger_jump_slam(player.global_position)
 
 
 func _on_player_died() -> void:
 	_game_over = true
+	_level_up_paused = false
 	player.set_physics_process(false)
-	player.set_move_input(Vector2.ZERO)
+	damage_numbers.paused = true
+	controls.reset_touch_state()
 	controls.show_game_over(_kills)
 
 
-func _on_enemy_hit(_world_pos: Vector3) -> void:
-	player.add_screen_shake(0.06, 0.05)
+func _on_enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool) -> void:
+	damage_numbers.spawn_number(world_pos, damage, is_heavy)
+	sfx.play_bonk_hit()
+	player.add_screen_shake(0.11 if is_heavy else 0.05, 0.06 if is_heavy else 0.045)
 
 
-func _on_enemy_killed(_world_pos: Vector3) -> void:
+func _on_enemy_killed(world_pos: Vector3) -> void:
 	_kills += 1
+	pickup_pool.spawn_xp(world_pos.x, world_pos.z, UpgradeConfig.BASE_XP_PER_KILL)
+	sfx.play_enemy_kill()
 	player.add_screen_shake(0.18, 0.10)
 	controls.set_kills(_kills)
 
 
+func _on_jump_slam_triggered(_world_pos: Vector3, is_landing_bonus: bool) -> void:
+	sfx.play_jump_slam()
+	player.add_screen_shake(0.36 if is_landing_bonus else 0.24, 0.18 if is_landing_bonus else 0.13)
+
+
+func _on_xp_collected(amount: int) -> void:
+	if _game_over or amount <= 0:
+		return
+	_xp += amount
+	sfx.play_xp_pickup()
+	controls.set_xp(_level, _xp, _xp_to_next)
+	if not _level_up_paused and _xp >= _xp_to_next:
+		_try_trigger_level_up()
+
+
+func _try_trigger_level_up() -> void:
+	while _xp >= _xp_to_next:
+		var choices: Array[Dictionary] = UpgradeConfig.roll_choices(_upgrade_levels, 3)
+		if choices.is_empty():
+			# All upgrades are maxed; keep consuming levels without softlocking.
+			_xp -= _xp_to_next
+			_level += 1
+			_xp_to_next = UpgradeConfig.xp_for_level(_level)
+			sfx.play_level_up()
+			controls.set_xp(_level, _xp, _xp_to_next)
+			continue
+
+		_xp -= _xp_to_next
+		_level += 1
+		_xp_to_next = UpgradeConfig.xp_for_level(_level)
+		_level_up_paused = true
+		player.set_physics_process(false)
+		damage_numbers.paused = true
+		controls.reset_touch_state()
+		controls.set_xp(_level, _xp, _xp_to_next)
+		sfx.play_level_up()
+		controls.show_level_up(choices)
+		return
+
+
+func _on_upgrade_selected(upgrade_id: String) -> void:
+	if _game_over:
+		return
+	var def: Dictionary = UpgradeConfig.get_definition(upgrade_id)
+	if not def.is_empty():
+		var max_lv: int = int(def["max_level"])
+		var cur_lv: int = int(_upgrade_levels.get(upgrade_id, 0))
+		if cur_lv < max_lv:
+			_upgrade_levels[upgrade_id] = cur_lv + 1
+			if upgrade_id == "vitality_heart":
+				player.apply_max_hp_bonus(UpgradeConfig.VITALITY_HEART_HP_BONUS)
+
+	player.move_speed_mult = UpgradeConfig.get_move_speed_mult(_upgrade_levels)
+	player.pickup_radius = UpgradeConfig.get_pickup_radius(_upgrade_levels)
+	projectile_pool.apply_upgrades(_upgrade_levels)
+
+	if _xp >= _xp_to_next:
+		_try_trigger_level_up()
+		if _level_up_paused:
+			return
+
+	_level_up_paused = false
+	player.set_physics_process(true)
+	damage_numbers.paused = false
+	controls.hide_level_up()
+	controls.set_xp(_level, _xp, _xp_to_next)
+
+
 func restart_game() -> void:
 	_kills = 0
+	_level = 1
+	_xp = 0
+	_xp_to_next = UpgradeConfig.xp_for_level(1)
+	_upgrade_levels = UpgradeConfig.default_levels()
 	_game_over = false
+	_level_up_paused = false
+
 	player.reset_player()
 	player.set_physics_process(true)
 	enemy_pool.reset_pool()
 	projectile_pool.reset_pool()
+	pickup_pool.reset_pool()
+	damage_numbers.clear_all()
+	damage_numbers.paused = false
+
+	controls.hide_level_up()
 	controls.hide_game_over()
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(0, 0)

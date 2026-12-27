@@ -5,6 +5,8 @@ signal move_changed(direction: Vector2)
 signal jump_pressed()
 signal spawn_burst_requested()
 signal restart_requested()
+signal upgrade_selected(upgrade_id: String)
+signal mute_toggled(muted: bool)
 
 const STICK_ZONE_RATIO: float = 0.45
 const STICK_RADIUS: float = 68.0
@@ -18,6 +20,7 @@ const JUMP_MARGIN_BOTTOM: float = 46.0
 
 const HUD_UPDATE_INTERVAL: float = 0.2
 const DAMAGE_FLASH_DURATION: float = 0.28
+const XP_BAR_HEIGHT: float = 24.0
 
 var _stick_finger_id: int = -1
 var _stick_origin: Vector2 = Vector2.ZERO
@@ -35,9 +38,20 @@ var _enemy_count: int = 0
 var _kills: int = 0
 var _hp: float = 100.0
 var _max_hp: float = 100.0
+var _level: int = 1
+var _xp: int = 0
+var _xp_to_next: int = 20
+var _muted: bool = false
 var _game_over_active: bool = false
+var _level_up_active: bool = false
 
 var _overlay: _ControlsOverlay
+var _xp_bar_root: Control
+var _xp_bar_fill: ColorRect
+var _xp_level_badge: PanelContainer
+var _xp_level_label: Label
+var _xp_value_label: Label
+
 var _stats_panel: PanelContainer
 var _stats_label: Label
 
@@ -47,7 +61,12 @@ var _hp_bar_fill: ColorRect
 var _hp_label: Label
 var _kills_label: Label
 
+var _top_right_row: HBoxContainer
+var _mute_button: Button
 var _burst_button: Button
+
+var _level_up_root: Control
+var _level_up_cards_box: HBoxContainer
 
 var _game_over_root: Control
 var _game_over_kills_label: Label
@@ -72,15 +91,18 @@ func _ready() -> void:
 	_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(_overlay)
 
+	_build_xp_bar()
 	_build_stats_badge()
 	_build_top_center_hud()
-	_build_burst_button()
+	_build_top_right_buttons()
+	_build_level_up_overlay()
 	_build_game_over_overlay()
 
 	_layout_hud()
 	_update_stats_text()
 	_update_health_visual()
 	_update_kills_text()
+	_update_xp_visual()
 
 	var vp: Viewport = get_viewport()
 	if vp != null:
@@ -111,8 +133,52 @@ func set_kills(kills: int) -> void:
 	_update_kills_text()
 
 
+func set_xp(level: int, current_xp: int, xp_to_next: int) -> void:
+	_level = maxi(level, 1)
+	_xp = maxi(current_xp, 0)
+	_xp_to_next = maxi(xp_to_next, 1)
+	_update_xp_visual()
+
+
 func trigger_damage_flash() -> void:
 	_damage_flash_timer = DAMAGE_FLASH_DURATION
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func reset_touch_state() -> void:
+	_stick_finger_id = -1
+	_jump_finger_id = -1
+	_stick_output = Vector2.ZERO
+	_jump_flash_timer = 0.0
+	_emit_move_if_changed(Vector2.ZERO)
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func show_level_up(choices: Array[Dictionary]) -> void:
+	_level_up_active = true
+	reset_touch_state()
+	if _burst_button != null:
+		_burst_button.disabled = true
+	if _level_up_cards_box != null:
+		for child: Node in _level_up_cards_box.get_children():
+			child.queue_free()
+		for choice: Dictionary in choices:
+			var card: Control = _create_upgrade_card(choice)
+			_level_up_cards_box.add_child(card)
+	if _level_up_root != null:
+		_level_up_root.visible = true
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func hide_level_up() -> void:
+	_level_up_active = false
+	if _level_up_root != null:
+		_level_up_root.visible = false
+	if _burst_button != null and not _game_over_active:
+		_burst_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -120,13 +186,11 @@ func trigger_damage_flash() -> void:
 func show_game_over(final_kills: int) -> void:
 	_game_over_active = true
 	_kills = final_kills
-	_stick_finger_id = -1
-	_jump_finger_id = -1
-	_stick_output = Vector2.ZERO
-	_emit_move_if_changed(Vector2.ZERO)
+	hide_level_up()
+	reset_touch_state()
 
 	if _game_over_kills_label != null:
-		_game_over_kills_label.text = "Kills: %d" % final_kills
+		_game_over_kills_label.text = "Level %d  •  Kills: %d" % [_level, final_kills]
 	if _game_over_root != null:
 		_game_over_root.visible = true
 	if _burst_button != null:
@@ -140,10 +204,79 @@ func hide_game_over() -> void:
 	_damage_flash_timer = 0.0
 	if _game_over_root != null:
 		_game_over_root.visible = false
-	if _burst_button != null:
+	if _burst_button != null and not _level_up_active:
 		_burst_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
+
+
+func _build_xp_bar() -> void:
+	_xp_bar_root = Control.new()
+	_xp_bar_root.name = "XpBarRoot"
+	_xp_bar_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var bg := ColorRect.new()
+	bg.color = Color(0.05, 0.08, 0.13, 0.84)
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_xp_bar_root.add_child(bg)
+
+	_xp_bar_fill = ColorRect.new()
+	_xp_bar_fill.color = Color(0.18, 0.86, 1.0, 0.94)
+	_xp_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_xp_bar_fill.anchor_left = 0.0
+	_xp_bar_fill.anchor_top = 0.0
+	_xp_bar_fill.anchor_right = 0.0
+	_xp_bar_fill.anchor_bottom = 1.0
+	_xp_bar_root.add_child(_xp_bar_fill)
+
+	var bottom_line := ColorRect.new()
+	bottom_line.color = Color(1.0, 1.0, 1.0, 0.22)
+	bottom_line.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom_line.anchor_left = 0.0
+	bottom_line.anchor_top = 1.0
+	bottom_line.anchor_right = 1.0
+	bottom_line.anchor_bottom = 1.0
+	bottom_line.offset_top = -1.0
+	_xp_bar_root.add_child(bottom_line)
+
+	_xp_value_label = Label.new()
+	_xp_value_label.name = "XpValueLabel"
+	_xp_value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_xp_value_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_xp_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_xp_value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_xp_value_label.add_theme_font_size_override("font_size", 13)
+	_xp_value_label.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0, 0.96))
+	_xp_value_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.78))
+	_xp_value_label.add_theme_constant_override("shadow_offset_x", 1)
+	_xp_value_label.add_theme_constant_override("shadow_offset_y", 1)
+	_xp_bar_root.add_child(_xp_value_label)
+
+	_xp_level_badge = PanelContainer.new()
+	_xp_level_badge.name = "LevelBadge"
+	_xp_level_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var badge_style := StyleBoxFlat.new()
+	badge_style.bg_color = Color(0.08, 0.14, 0.22, 0.96)
+	badge_style.border_color = Color(0.32, 0.90, 1.0, 0.90)
+	badge_style.border_width_right = 2
+	badge_style.border_width_bottom = 1
+	badge_style.content_margin_left = 14.0
+	badge_style.content_margin_right = 14.0
+	badge_style.content_margin_top = 1.0
+	badge_style.content_margin_bottom = 1.0
+	_xp_level_badge.add_theme_stylebox_override("panel", badge_style)
+
+	_xp_level_label = Label.new()
+	_xp_level_label.text = "LV 1"
+	_xp_level_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_xp_level_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_xp_level_label.add_theme_font_size_override("font_size", 14)
+	_xp_level_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.34, 1.0))
+	_xp_level_badge.add_child(_xp_level_label)
+
+	_xp_bar_root.add_child(_xp_level_badge)
+	add_child(_xp_bar_root)
 
 
 func _build_stats_badge() -> void:
@@ -177,7 +310,7 @@ func _build_top_center_hud() -> void:
 	_top_center_box.name = "TopCenterHud"
 	_top_center_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	_top_center_box.add_theme_constant_override("separation", 6)
+	_top_center_box.add_theme_constant_override("separation", 5)
 
 	var bar_holder := PanelContainer.new()
 	bar_holder.name = "HpBarContainer"
@@ -233,7 +366,7 @@ func _build_top_center_hud() -> void:
 	_kills_label.name = "KillsLabel"
 	_kills_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_kills_label.add_theme_font_size_override("font_size", 18)
+	_kills_label.add_theme_font_size_override("font_size", 17)
 	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86, 0.96))
 	_kills_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.82))
 	_kills_label.add_theme_constant_override("shadow_offset_x", 1)
@@ -243,7 +376,42 @@ func _build_top_center_hud() -> void:
 	add_child(_top_center_box)
 
 
-func _build_burst_button() -> void:
+func _build_top_right_buttons() -> void:
+	_top_right_row = HBoxContainer.new()
+	_top_right_row.name = "TopRightButtons"
+	_top_right_row.add_theme_constant_override("separation", 10)
+
+	_mute_button = Button.new()
+	_mute_button.name = "MuteButton"
+	_mute_button.text = "SFX ON"
+	_mute_button.focus_mode = Control.FOCUS_NONE
+	_mute_button.custom_minimum_size = Vector2(92.0, 46.0)
+	_mute_button.add_theme_font_size_override("font_size", 15)
+	_mute_button.add_theme_color_override("font_color", Color(0.94, 0.98, 1.0, 0.96))
+
+	var mute_style := StyleBoxFlat.new()
+	mute_style.bg_color = Color(0.08, 0.11, 0.16, 0.72)
+	mute_style.set_corner_radius_all(12)
+	mute_style.border_color = Color(0.38, 0.88, 1.0, 0.60)
+	mute_style.set_border_width_all(2)
+
+	var mute_pressed := StyleBoxFlat.new()
+	mute_pressed.bg_color = Color(0.20, 0.42, 0.56, 0.88)
+	mute_pressed.set_corner_radius_all(12)
+	mute_pressed.border_color = Color(1.0, 1.0, 1.0, 0.90)
+	mute_pressed.set_border_width_all(2)
+
+	_mute_button.add_theme_stylebox_override("normal", mute_style)
+	_mute_button.add_theme_stylebox_override("hover", mute_style)
+	_mute_button.add_theme_stylebox_override("pressed", mute_pressed)
+	_mute_button.pressed.connect(func() -> void:
+		_muted = not _muted
+		_mute_button.text = "MUTE" if _muted else "SFX ON"
+		mute_style.border_color = Color(0.75, 0.36, 0.36, 0.72) if _muted else Color(0.38, 0.88, 1.0, 0.60)
+		mute_toggled.emit(_muted)
+	)
+	_top_right_row.add_child(_mute_button)
+
 	_burst_button = Button.new()
 	_burst_button.name = "SpawnBurstButton"
 	_burst_button.text = "+50"
@@ -268,21 +436,199 @@ func _build_burst_button() -> void:
 	_burst_button.add_theme_stylebox_override("hover", normal_style)
 	_burst_button.add_theme_stylebox_override("pressed", pressed_style)
 	_burst_button.pressed.connect(func() -> void:
-		if not _game_over_active:
+		if not _game_over_active and not _level_up_active:
 			spawn_burst_requested.emit()
 	)
-	add_child(_burst_button)
+	_top_right_row.add_child(_burst_button)
+
+	add_child(_top_right_row)
+
+
+func _build_level_up_overlay() -> void:
+	_level_up_root = Control.new()
+	_level_up_root.name = "LevelUpOverlay"
+	_level_up_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_level_up_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_level_up_root.visible = false
+
+	var scrim := ColorRect.new()
+	scrim.color = Color(0.03, 0.05, 0.09, 0.76)
+	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_level_up_root.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_PASS
+	_level_up_root.add_child(center)
+
+	var vbox := VBoxContainer.new()
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 24)
+
+	var header := Label.new()
+	header.text = "LEVEL UP!"
+	header.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	header.add_theme_font_size_override("font_size", 42)
+	header.add_theme_color_override("font_color", Color(1.0, 0.88, 0.28, 1.0))
+	header.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	header.add_theme_constant_override("shadow_offset_x", 2)
+	header.add_theme_constant_override("shadow_offset_y", 2)
+	vbox.add_child(header)
+
+	var sub := Label.new()
+	sub.text = "Choose an upgrade"
+	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	sub.add_theme_font_size_override("font_size", 20)
+	sub.add_theme_color_override("font_color", Color(0.86, 0.94, 1.0, 0.90))
+	vbox.add_child(sub)
+
+	_level_up_cards_box = HBoxContainer.new()
+	_level_up_cards_box.name = "UpgradeCardsRow"
+	_level_up_cards_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	_level_up_cards_box.add_theme_constant_override("separation", 24)
+	vbox.add_child(_level_up_cards_box)
+
+	center.add_child(vbox)
+	add_child(_level_up_root)
+
+
+func _create_upgrade_card(choice: Dictionary) -> Button:
+	var uid: String = str(choice.get("id", ""))
+	var title_text: String = str(choice.get("title", ""))
+	var category: String = str(choice.get("category", "passive"))
+	var accent: Color = choice.get("accent_color", Color(0.32, 0.86, 1.0))
+	var cur_lv: int = int(choice.get("current_level", 0))
+	var next_lv: int = int(choice.get("next_level", 1))
+	var desc_text: String = str(choice.get("description", ""))
+
+	var badge_text: String = ""
+	if category == "weapon":
+		if cur_lv == 0:
+			badge_text = "NEW WEAPON"
+		else:
+			badge_text = "WEAPON LV %d → %d" % [cur_lv, next_lv]
+	else:
+		badge_text = "PASSIVE LV %d → %d" % [cur_lv, next_lv]
+
+	var btn := Button.new()
+	btn.name = "UpgradeCard_%s" % uid
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.custom_minimum_size = Vector2(308.0, 290.0)
+	btn.clip_contents = true
+
+	var normal_style := StyleBoxFlat.new()
+	normal_style.bg_color = Color(0.09, 0.13, 0.20, 0.96)
+	normal_style.set_corner_radius_all(18)
+	normal_style.border_color = Color(accent.r, accent.g, accent.b, 0.72)
+	normal_style.set_border_width_all(2)
+
+	var hover_style := StyleBoxFlat.new()
+	hover_style.bg_color = Color(0.13, 0.19, 0.29, 0.98)
+	hover_style.set_corner_radius_all(18)
+	hover_style.border_color = Color(accent.r, accent.g, accent.b, 1.0)
+	hover_style.set_border_width_all(3)
+
+	var pressed_style := StyleBoxFlat.new()
+	pressed_style.bg_color = Color(accent.r * 0.28, accent.g * 0.28, accent.b * 0.28, 0.98)
+	pressed_style.set_corner_radius_all(18)
+	pressed_style.border_color = Color(1.0, 1.0, 1.0, 0.96)
+	pressed_style.set_border_width_all(3)
+
+	btn.add_theme_stylebox_override("normal", normal_style)
+	btn.add_theme_stylebox_override("hover", hover_style)
+	btn.add_theme_stylebox_override("pressed", pressed_style)
+
+	# Colored top accent strip.
+	var accent_bar := ColorRect.new()
+	accent_bar.color = accent
+	accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	accent_bar.anchor_left = 0.0
+	accent_bar.anchor_top = 0.0
+	accent_bar.anchor_right = 1.0
+	accent_bar.anchor_bottom = 0.0
+	accent_bar.offset_bottom = 12.0
+	btn.add_child(accent_bar)
+
+	var pad := MarginContainer.new()
+	pad.set_anchors_preset(Control.PRESET_FULL_RECT)
+	pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pad.add_theme_constant_override("margin_left", 22)
+	pad.add_theme_constant_override("margin_right", 22)
+	pad.add_theme_constant_override("margin_top", 28)
+	pad.add_theme_constant_override("margin_bottom", 22)
+	btn.add_child(pad)
+
+	var inner := VBoxContainer.new()
+	inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	inner.add_theme_constant_override("separation", 14)
+	pad.add_child(inner)
+
+	var badge_panel := PanelContainer.new()
+	badge_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	var bp_style := StyleBoxFlat.new()
+	bp_style.bg_color = Color(accent.r, accent.g, accent.b, 0.18)
+	bp_style.border_color = Color(accent.r, accent.g, accent.b, 0.72)
+	bp_style.set_border_width_all(1)
+	bp_style.set_corner_radius_all(8)
+	bp_style.content_margin_left = 10.0
+	bp_style.content_margin_right = 10.0
+	bp_style.content_margin_top = 4.0
+	bp_style.content_margin_bottom = 4.0
+	badge_panel.add_theme_stylebox_override("panel", bp_style)
+
+	var badge_lbl := Label.new()
+	badge_lbl.text = badge_text
+	badge_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	badge_lbl.add_theme_font_size_override("font_size", 13)
+	badge_lbl.add_theme_color_override("font_color", accent.lightened(0.25))
+	badge_panel.add_child(badge_lbl)
+	inner.add_child(badge_panel)
+
+	var title_lbl := Label.new()
+	title_lbl.text = title_text
+	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	title_lbl.add_theme_font_size_override("font_size", 28)
+	title_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.98))
+	inner.add_child(title_lbl)
+
+	var desc_lbl := Label.new()
+	desc_lbl.text = desc_text
+	desc_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	desc_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	desc_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	desc_lbl.add_theme_font_size_override("font_size", 18)
+	desc_lbl.add_theme_color_override("font_color", Color(0.84, 0.90, 0.96, 0.92))
+	inner.add_child(desc_lbl)
+
+	var tap_lbl := Label.new()
+	tap_lbl.text = "TAP TO PICK"
+	tap_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	tap_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	tap_lbl.add_theme_font_size_override("font_size", 13)
+	tap_lbl.add_theme_color_override("font_color", Color(accent.r, accent.g, accent.b, 0.92))
+	inner.add_child(tap_lbl)
+
+	btn.pressed.connect(func() -> void:
+		hide_level_up()
+		upgrade_selected.emit(uid)
+	)
+	return btn
 
 
 func _build_game_over_overlay() -> void:
 	_game_over_root = Control.new()
 	_game_over_root.name = "GameOverOverlay"
 	_game_over_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_game_over_root.mouse_filter = Control.MOUSE_FILTER_STOP
 	_game_over_root.visible = false
 
 	var scrim := ColorRect.new()
 	scrim.color = Color(0.04, 0.05, 0.08, 0.68)
 	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	_game_over_root.add_child(scrim)
 
 	var center := CenterContainer.new()
@@ -314,9 +660,9 @@ func _build_game_over_overlay() -> void:
 	vbox.add_child(title)
 
 	_game_over_kills_label = Label.new()
-	_game_over_kills_label.text = "Kills: 0"
+	_game_over_kills_label.text = "Level 1  •  Kills: 0"
 	_game_over_kills_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_game_over_kills_label.add_theme_font_size_override("font_size", 24)
+	_game_over_kills_label.add_theme_font_size_override("font_size", 22)
 	_game_over_kills_label.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 0.96))
 	vbox.add_child(_game_over_kills_label)
 
@@ -351,36 +697,40 @@ func _build_game_over_overlay() -> void:
 func _layout_hud() -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 	var insets: Vector4 = _get_safe_insets()
+	var top_bar_bottom: float = insets.y + XP_BAR_HEIGHT
+
+	if _xp_bar_root != null:
+		_xp_bar_root.position = Vector2(insets.x, insets.y)
+		_xp_bar_root.size = Vector2(maxf(vp_size.x - insets.x - insets.z, 100.0), XP_BAR_HEIGHT)
+
+	if _xp_level_badge != null:
+		_xp_level_badge.position = Vector2.ZERO
+		_xp_level_badge.size = Vector2(72.0, XP_BAR_HEIGHT)
 
 	if _stats_panel != null:
-		_stats_panel.position = Vector2(insets.x + 18.0, insets.y + 16.0)
+		_stats_panel.position = Vector2(insets.x + 18.0, top_bar_bottom + 12.0)
 
 	if _top_center_box != null:
 		var box_w: float = 260.0
-		_top_center_box.position = Vector2((vp_size.x - box_w) * 0.5, insets.y + 14.0)
-		_top_center_box.size = Vector2(box_w, 60.0)
+		_top_center_box.position = Vector2((vp_size.x - box_w) * 0.5, top_bar_bottom + 10.0)
+		_top_center_box.size = Vector2(box_w, 58.0)
 
-	if _burst_button != null:
-		var btn_size: Vector2 = _burst_button.custom_minimum_size
-		_burst_button.position = Vector2(
-			vp_size.x - insets.z - btn_size.x - 18.0,
-			insets.y + 14.0
+	if _top_right_row != null:
+		var row_size: Vector2 = _top_right_row.get_combined_minimum_size()
+		_top_right_row.position = Vector2(
+			vp_size.x - insets.z - row_size.x - 18.0,
+			top_bar_bottom + 10.0
 		)
-		_burst_button.size = btn_size
+		_top_right_row.size = row_size
 
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
-		_stick_finger_id = -1
-		_jump_finger_id = -1
-		_stick_output = Vector2.ZERO
-		_emit_move_if_changed(Vector2.ZERO)
-		if _overlay != null:
-			_overlay.queue_redraw()
+		reset_touch_state()
 
 
 func _input(event: InputEvent) -> void:
-	if _game_over_active:
+	if _game_over_active or _level_up_active:
 		return
 
 	if event is InputEventScreenTouch:
@@ -400,14 +750,14 @@ func _input(event: InputEvent) -> void:
 				jump_pressed.emit()
 
 
-func _is_over_burst_button(pos: Vector2) -> bool:
-	if _burst_button == null or not _burst_button.visible:
+func _is_over_top_right_buttons(pos: Vector2) -> bool:
+	if _top_right_row == null or not _top_right_row.visible:
 		return false
-	return Rect2(_burst_button.position, _burst_button.size).grow(8.0).has_point(pos)
+	return Rect2(_top_right_row.position, _top_right_row.size).grow(8.0).has_point(pos)
 
 
 func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
-	if _is_over_burst_button(pos):
+	if _is_over_top_right_buttons(pos):
 		return
 
 	var vp_size: Vector2 = _get_viewport_size()
@@ -478,7 +828,7 @@ func _process(delta: float) -> void:
 	if needs_redraw and _overlay != null:
 		_overlay.queue_redraw()
 
-	if not _game_over_active and _stick_finger_id == -1:
+	if not _game_over_active and not _level_up_active and _stick_finger_id == -1:
 		_emit_move_if_changed(_read_keyboard_move())
 
 	_hud_timer += delta
@@ -538,6 +888,16 @@ func _update_health_visual() -> void:
 		_hp_label.text = "%d / %d" % [int(ceil(_hp)), int(round(_max_hp))]
 
 
+func _update_xp_visual() -> void:
+	var ratio: float = clampf(float(_xp) / float(maxi(_xp_to_next, 1)), 0.0, 1.0)
+	if _xp_bar_fill != null:
+		_xp_bar_fill.anchor_right = ratio
+	if _xp_level_label != null:
+		_xp_level_label.text = "LV %d" % _level
+	if _xp_value_label != null:
+		_xp_value_label.text = "%d / %d XP" % [_xp, _xp_to_next]
+
+
 func _update_kills_text() -> void:
 	if _kills_label != null:
 		_kills_label.text = "Kills: %d" % _kills
@@ -589,7 +949,7 @@ func _draw_overlay(canvas: Control) -> void:
 		canvas.draw_rect(Rect2(0.0, edge, edge, maxf(vp_size.y - edge * 2.0, 0.0)), flash_col)
 		canvas.draw_rect(Rect2(vp_size.x - edge, edge, edge, maxf(vp_size.y - edge * 2.0, 0.0)), flash_col)
 
-	if _game_over_active:
+	if _game_over_active or _level_up_active:
 		return
 
 	# Floating virtual thumbstick (shown only while left thumb is active).
