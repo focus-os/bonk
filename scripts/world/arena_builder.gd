@@ -1060,9 +1060,30 @@ func _add_chunked_multimeshes(
 	colors: Array[Color],
 	positions_2d: Array[Vector2],
 	vis_range_end: float = 0.0,
-	register_pots: bool = false
+	register_pots: bool = false,
+	grid_dim: int = CHUNK_GRID
 ) -> void:
-	var n_chunks: int = CHUNK_GRID * CHUNK_GRID
+	if transforms.is_empty():
+		return
+	var eff_dim: int = maxi(grid_dim, 1)
+	if eff_dim == 1:
+		var mmi_all: MultiMeshInstance3D = _add_multimesh(
+			archetype_name,
+			mesh,
+			mat,
+			transforms,
+			colors,
+			vis_range_end
+		)
+		if register_pots:
+			for j: int in range(transforms.size()):
+				var p_world: Vector3 = transforms[j].origin
+				var p2: Vector2 = positions_2d[j]
+				_pot_grid.register_pot(Vector3(p2.x, p_world.y, p2.y), mmi_all, j, 0.54)
+		return
+
+	var n_chunks: int = eff_dim * eff_dim
+	var span: float = TerrainMath.ARENA_RADIUS * 2.0
 	var buckets_xf: Array = []
 	var buckets_col: Array = []
 	var buckets_pos: Array = []
@@ -1073,7 +1094,9 @@ func _add_chunked_multimeshes(
 
 	for i: int in range(transforms.size()):
 		var p2: Vector2 = positions_2d[i]
-		var ci: int = _chunk_index(p2.x, p2.y)
+		var cx: int = clampi(int(floor(((p2.x + TerrainMath.ARENA_RADIUS) / span) * float(eff_dim))), 0, eff_dim - 1)
+		var cz: int = clampi(int(floor(((p2.y + TerrainMath.ARENA_RADIUS) / span) * float(eff_dim))), 0, eff_dim - 1)
+		var ci: int = cz * eff_dim + cx
 		(buckets_xf[ci] as Array).append(transforms[i])
 		(buckets_col[ci] as Array).append(colors[i])
 		(buckets_pos[ci] as Array).append(p2)
@@ -1097,7 +1120,6 @@ func _add_chunked_multimeshes(
 			col_list,
 			vis_range_end
 		)
-		mmi.custom_aabb = _compute_tight_world_aabb(mesh, xf_list)
 
 		if register_pots:
 			var pos_raw: Array = buckets_pos[ci] as Array
@@ -1344,9 +1366,9 @@ func _build_landmarks_pass1() -> void:
 	lantern_mat.vertex_color_use_as_albedo = true
 	lantern_mat.disable_fog = true
 
-	_add_chunked_multimeshes("Watchtowers", Ps1PropMeshes.build_watchtower_mesh(), _opaque_prop_mat, tower_transforms, tower_colors, tower_pos2)
+	_add_chunked_multimeshes("Watchtowers", Ps1PropMeshes.build_watchtower_mesh(), _opaque_prop_mat, tower_transforms, tower_colors, tower_pos2, 0.0, false, 1)
 	_add_multimesh("WatchtowerLanterns", _build_lantern_flame_mesh(), lantern_mat, lantern_transforms, lantern_colors)
-	_add_chunked_multimeshes("RuinArches", Ps1PropMeshes.build_ruin_arch_mesh(), _opaque_prop_mat, gate_transforms, gate_colors, gate_pos2)
+	_add_chunked_multimeshes("RuinArches", Ps1PropMeshes.build_ruin_arch_mesh(), _opaque_prop_mat, gate_transforms, gate_colors, gate_pos2, 0.0, false, 1)
 	_add_multimesh("FortWalls", Ps1PropMeshes.build_fort_wall_mesh(), _opaque_prop_mat, wall_transforms, wall_colors)
 
 	_prop_counts["watchtowers"] = tower_transforms.size()
@@ -1734,10 +1756,10 @@ func _build_clutter_pass3() -> void:
 		bush_xf.append(Transform3D(basis, Vector3(p.x, h - 0.05, p.y)))
 		bush_col.append(_grove_tint(rng, -0.01))
 
-	_add_chunked_multimeshes("Boulders", Ps1PropMeshes.build_boulder_mesh(), _opaque_prop_mat, rock_xf, rock_col, rock_pos, CLUTTER_VIS_RANGE_END)
+	_add_chunked_multimeshes("Boulders", Ps1PropMeshes.build_boulder_mesh(), _opaque_prop_mat, rock_xf, rock_col, rock_pos, 0.0, false, 2)
 	_add_multimesh("Monoliths", Ps1PropMeshes.build_monolith_mesh(), _opaque_prop_mat, mono_xf, mono_col)
-	_add_chunked_multimeshes("Fences", Ps1PropMeshes.build_fence_mesh(), _opaque_prop_mat, fence_xf, fence_col, fence_pos, CLUTTER_VIS_RANGE_END)
-	_add_chunked_multimeshes("BreakablePots", Ps1PropMeshes.build_breakable_pot_mesh(), _opaque_prop_mat, pot_xf, pot_col, pot_pos, CLUTTER_VIS_RANGE_END, true)
+	_add_chunked_multimeshes("Fences", Ps1PropMeshes.build_fence_mesh(), _opaque_prop_mat, fence_xf, fence_col, fence_pos, 0.0, false, 1)
+	_add_chunked_multimeshes("BreakablePots", Ps1PropMeshes.build_breakable_pot_mesh(), _opaque_prop_mat, pot_xf, pot_col, pot_pos, 0.0, true, 1)
 	_add_chunked_multimeshes("Bushes", Ps1PropMeshes.build_bush_mesh(), _opaque_prop_mat, bush_xf, bush_col, bush_pos, CLUTTER_VIS_RANGE_END)
 
 	_prop_counts["rocks"] = rock_xf.size()
@@ -1768,12 +1790,15 @@ func _add_multimesh(
 	for i: int in range(transforms.size()):
 		mm.set_instance_transform(i, transforms[i])
 		mm.set_instance_color(i, colors[i])
+	var tight_aabb: AABB = _compute_tight_world_aabb(mesh, transforms)
+	mm.custom_aabb = tight_aabb
 
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm
 	mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = tight_aabb
 	if vis_range_end > 0.0:
 		mmi.visibility_range_end = vis_range_end
 		mmi.visibility_range_end_margin = CLUTTER_VIS_RANGE_MARGIN

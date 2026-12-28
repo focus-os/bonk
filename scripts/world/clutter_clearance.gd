@@ -116,11 +116,10 @@ static func is_clear(
 	# 4) Cliff ledge lip clearance (except low ledge bushes <= 1.2m).
 	if not allow_ledge_bush:
 		var cliff_r: float = CLIFF_EDGE_CLEAR + prop_radius
-		var cliff_r_sq: float = cliff_r * cliff_r
-		if cliff_edges_xz.is_empty():
-			if TerrainMath.is_near_cliff_edge(pt.x, pt.z, cliff_r):
-				return false
-		else:
+		if TerrainMath.is_near_cliff_edge(pt.x, pt.z, cliff_r):
+			return false
+		if not cliff_edges_xz.is_empty():
+			var cliff_r_sq: float = cliff_r * cliff_r
 			for ce: Vector2 in cliff_edges_xz:
 				if p2.distance_squared_to(ce) < cliff_r_sq:
 					return false

@@ -625,17 +625,16 @@ static func _is_walkable_ramp_step(
 	var step_d: float = sqrt(dx * dx + dz * dz)
 	if step_d <= 0.00001:
 		return false
-	var dir_x: float = dx / step_d
-	var dir_z: float = dz / step_d
 	var from_c: float = get_height(from_x, from_z)
 	var cand_c: float = get_height(cand_x, cand_z)
 	var max_walk_tan: float = 0.72
 	var max_seg_tan: float = 0.75
 	var min_walk_ny: float = 0.80
 	var ref_y: float = maxf(current_y, from_c)
-	if cand_c > ref_y + maxf(max_step_up, step_d * max_walk_tan + 0.08):
+	var limit_y: float = current_y + max_step_up
+	if cand_c > ref_y + maxf(max_step_up, step_d * max_walk_tan + 0.12):
 		return false
-	if cand_h > ref_y + maxf(max_step_up, (step_d + radius) * max_walk_tan + 0.12):
+	if cand_h > ref_y + maxf(max_step_up, (step_d + radius) * max_walk_tan + 0.16):
 		return false
 	if get_normal(cand_x, cand_z).y < min_walk_ny:
 		return false
@@ -645,23 +644,57 @@ static func _is_walkable_ramp_step(
 	var half_step_lim: float = step_d * 0.5 * max_seg_tan + 0.12
 	if mid_c - from_c > half_step_lim or cand_c - mid_c > half_step_lim:
 		return false
-	var half_r: float = radius * 0.5
-	var front_mid_x: float = cand_x + dir_x * half_r
-	var front_mid_z: float = cand_z + dir_z * half_r
-	var front_edge_x: float = cand_x + dir_x * radius
-	var front_edge_z: float = cand_z + dir_z * radius
-	var front_mid_c: float = get_height(front_mid_x, front_mid_z)
-	var front_edge_c: float = get_height(front_edge_x, front_edge_z)
-	if front_edge_c < from_c + 0.05:
+	if get_normal(mid_x, mid_z).y < min_walk_ny:
 		return false
-	if cand_h > maxf(front_edge_c, cand_c) + 0.30:
+
+	# Verify every elevated footprint sample lies on continuous walkable terrain rather than a cliff lip.
+	# Testing all 8 footprint offsets handles lateral/diagonal ramp steps where the uphill edge is not along (dx, dz).
+	var diag: float = radius * 0.70710678
+	var max_foot_h: float = cand_c + radius * max_walk_tan + 0.16
+	var half_r_lim: float = radius * 0.5 * max_seg_tan + 0.14
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, radius, 0.0, limit_y, max_foot_h, half_r_lim, min_walk_ny):
 		return false
-	var half_r_lim: float = half_r * max_seg_tan + 0.12
-	if front_mid_c - cand_c > half_r_lim or front_edge_c - front_mid_c > half_r_lim:
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, -radius, 0.0, limit_y, max_foot_h, half_r_lim, min_walk_ny):
 		return false
-	if get_normal(front_mid_x, front_mid_z).y < min_walk_ny:
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, 0.0, radius, limit_y, max_foot_h, half_r_lim, min_walk_ny):
+		return false
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, 0.0, -radius, limit_y, max_foot_h, half_r_lim, min_walk_ny):
+		return false
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, diag, diag, limit_y, max_foot_h, half_r_lim, min_walk_ny):
+		return false
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, -diag, diag, limit_y, max_foot_h, half_r_lim, min_walk_ny):
+		return false
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, diag, -diag, limit_y, max_foot_h, half_r_lim, min_walk_ny):
+		return false
+	if not _is_footprint_sample_walkable(cand_x, cand_z, cand_c, -diag, -diag, limit_y, max_foot_h, half_r_lim, min_walk_ny):
 		return false
 	return true
+
+
+static func _is_footprint_sample_walkable(
+	cand_x: float,
+	cand_z: float,
+	cand_c: float,
+	off_x: float,
+	off_z: float,
+	limit_y: float,
+	max_foot_h: float,
+	half_r_lim: float,
+	min_walk_ny: float
+) -> bool:
+	var px: float = cand_x + off_x
+	var pz: float = cand_z + off_z
+	var ph: float = get_height(px, pz)
+	if ph <= limit_y:
+		return true
+	if ph > max_foot_h:
+		return false
+	var mpx: float = cand_x + off_x * 0.5
+	var mpz: float = cand_z + off_z * 0.5
+	var mph: float = get_height(mpx, mpz)
+	if mph - cand_c > half_r_lim or ph - mph > half_r_lim:
+		return false
+	return get_normal(mpx, mpz).y >= min_walk_ny and get_normal(px, pz).y >= min_walk_ny
 
 
 # ==============================================================================

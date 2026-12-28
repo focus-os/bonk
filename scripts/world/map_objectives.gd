@@ -48,6 +48,8 @@ var _burst_mesh: ArrayMesh
 
 var _spawned_root: Node3D
 var _burst_effects: Array[Dictionary] = []
+var _shrine_pillar_xforms: Array[Transform3D] = []
+var _chest_base_xforms: Array[Transform3D] = []
 
 
 func _ready() -> void:
@@ -214,6 +216,9 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(cpos.x, cpos.z))
 		_spawn_chest(ci, cpos, player_spawn)
 
+	_build_static_batch("ShrinePillars", _shrine_stone_mesh, _stone_mat, _shrine_pillar_xforms)
+	_build_static_batch("ChestBases", _chest_base_mesh, _chest_wood_mat, _chest_base_xforms)
+
 	var summary: Dictionary = {
 		"shrine_count": _shrines.size(),
 		"shrine_positions": get_shrine_positions(),
@@ -231,11 +236,51 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 	return summary
 
 
+func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xforms: Array[Transform3D]) -> void:
+	if xforms.is_empty() or mesh == null:
+		return
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = xforms.size()
+	var local_aabb: AABB = mesh.get_aabb()
+	var min_p := Vector3(INF, INF, INF)
+	var max_p := Vector3(-INF, -INF, -INF)
+	for i: int in range(xforms.size()):
+		var xf: Transform3D = xforms[i]
+		mm.set_instance_transform(i, xf)
+		mm.set_instance_color(i, Color.WHITE)
+		for ix: int in range(2):
+			for iy: int in range(2):
+				for iz: int in range(2):
+					var corner := Vector3(
+						local_aabb.position.x + local_aabb.size.x * float(ix),
+						local_aabb.position.y + local_aabb.size.y * float(iy),
+						local_aabb.position.z + local_aabb.size.z * float(iz)
+					)
+					var wp: Vector3 = xf * corner
+					min_p = min_p.min(wp)
+					max_p = max_p.max(wp)
+	var tight_aabb := AABB(min_p, max_p - min_p)
+	mm.custom_aabb = tight_aabb
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.custom_aabb = tight_aabb
+	_spawned_root.add_child(mmi)
+
+
 func _clear_spawned() -> void:
 	_shrines.clear()
 	_chests.clear()
 	_boss_portal.clear()
 	_burst_effects.clear()
+	_shrine_pillar_xforms.clear()
+	_chest_base_xforms.clear()
 	if _spawned_root != null:
 		_spawned_root.queue_free()
 		_spawned_root = null
@@ -312,13 +357,8 @@ func _spawn_shrine(idx: int, pos: Vector3) -> void:
 	root.position = pos
 	_spawned_root.add_child(root)
 
-	var pillar := MeshInstance3D.new()
-	pillar.name = "Pillar"
-	pillar.mesh = _shrine_stone_mesh
-	pillar.material_override = _stone_mat
-	pillar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	pillar.rotation.y = _rng.randf_range(0.0, TAU)
-	root.add_child(pillar)
+	var pillar_yaw: float = _rng.randf_range(0.0, TAU)
+	_shrine_pillar_xforms.append(Transform3D(Basis.from_euler(Vector3(0.0, pillar_yaw, 0.0)), pos))
 
 	var crystal_mat := StandardMaterial3D.new()
 	crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -380,12 +420,7 @@ func _spawn_chest(idx: int, pos: Vector3, player_spawn: Vector3) -> void:
 	root.rotation.y = face_yaw
 	_spawned_root.add_child(root)
 
-	var base_mi := MeshInstance3D.new()
-	base_mi.name = "Base"
-	base_mi.mesh = _chest_base_mesh
-	base_mi.material_override = _chest_wood_mat
-	base_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	root.add_child(base_mi)
+	_chest_base_xforms.append(Transform3D(Basis.from_euler(Vector3(0.0, face_yaw, 0.0)), pos))
 
 	var gleam := MeshInstance3D.new()
 	gleam.name = "LockGleam"

@@ -15,9 +15,11 @@ signal bhop_dust_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: f
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
 const UPHILL_MAX_PENALTY: float = 1.4
+const UPHILL_RAMP_ASSIST_MULT: float = 1.08
 const ACCEL_GROUND: float = 58.0
 const DECEL_GROUND: float = 46.0
 const OVER_SPEED_GROUND_DECEL: float = 12.0
+const UPHILL_OVER_SPEED_DECEL: float = 4.2
 const REVERSE_BRAKE_EXP: float = 8.5
 const REVERSE_BRAKE_DECEL: float = 34.0
 const AIR_REVERSE_BRAKE_EXP: float = 2.0
@@ -788,11 +790,15 @@ func _physics_process(delta: float) -> void:
 	else:
 		_slide_puff_timer = 0.0
 		var is_walkable_slope: bool = normal.y >= WALKABLE_SLOPE_COS
+		var slope_align: float = down_slope.dot(move_dir) if input_len > 0.05 else 0.0
+		var is_uphill_walkable: bool = input_len > 0.05 and is_walkable_slope and slope_align < -0.05
 		var target_speed: float = effective_base_speed * input_len
 		if input_len > 0.05:
-			var slope_align: float = down_slope.dot(move_dir)
 			if slope_align > 0.0:
 				target_speed += minf(slope_align * 9.5, DOWNHILL_MAX_BOOST) * input_len
+			elif is_uphill_walkable:
+				var uphill_t: float = clampf((-slope_align - 0.05) / 0.35, 0.0, 1.0)
+				target_speed *= lerpf(1.0, UPHILL_RAMP_ASSIST_MULT, uphill_t)
 			elif not is_walkable_slope:
 				target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 3.8 * input_len)
 
@@ -815,7 +821,7 @@ func _physics_process(delta: float) -> void:
 					if input_len <= 0.05:
 						accel_g = DECEL_GROUND
 					elif horiz_speed > target_speed + 0.5:
-						accel_g = OVER_SPEED_GROUND_DECEL
+						accel_g = UPHILL_OVER_SPEED_DECEL if is_uphill_walkable else OVER_SPEED_GROUND_DECEL
 					else:
 						accel_g = ACCEL_GROUND
 					_horiz_vel = _horiz_vel.move_toward(target_horiz_2d, accel_g * dt)
