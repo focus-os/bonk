@@ -643,7 +643,7 @@ func _build_camera() -> void:
 	_spring_arm.name = "CameraSpringArm"
 	_spring_arm.position = Vector3.ZERO
 	_spring_arm.spring_length = CAM_DISTANCE
-	_spring_arm.collision_mask = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT
+	_spring_arm.collision_mask = (ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT) & ~ChunkColliderBuilder.CLUTTER_COLLISION_LAYER_BIT
 	_spring_arm.margin = 0.22
 	var sphere := SphereShape3D.new()
 	# Strictly smaller than Gladius's PLAYER_RADIUS (1.32m) so wall contact cannot push sphere origin inside geometry.
@@ -1320,7 +1320,8 @@ func _apply_camera_transform(dt: float) -> void:
 			var ray_vec: Vector3 = ray_target - ray_origin
 			var ray_len: float = ray_vec.length()
 			if ray_len > 0.001:
-				var ray_query := PhysicsRayQueryParameters3D.create(ray_origin, ray_target, _spring_arm.collision_mask)
+				var cam_mask: int = _spring_arm.collision_mask & ~ChunkColliderBuilder.CLUTTER_COLLISION_LAYER_BIT
+				var ray_query := PhysicsRayQueryParameters3D.create(ray_origin, ray_target, cam_mask)
 				ray_query.hit_from_inside = true
 				var hit: Dictionary = world_3d.direct_space_state.intersect_ray(ray_query)
 				if not hit.is_empty():

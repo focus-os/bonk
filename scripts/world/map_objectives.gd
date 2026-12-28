@@ -29,10 +29,10 @@ var _last_reported_progress: float = -1.0
 var _last_reported_active: bool = false
 
 # Shared low-draw-call materials (zero dynamic OmniLight3Ds).
-var _stone_mat: StandardMaterial3D
+var _stone_mat: Material
 var _beacon_mat: ShaderMaterial
 var _burst_ring_mat: StandardMaterial3D
-var _chest_wood_mat: StandardMaterial3D
+var _chest_wood_mat: Material
 var _chest_gleam_mat: StandardMaterial3D
 var _portal_veil_mat: StandardMaterial3D
 var _shrine_ring_shader: Shader
@@ -58,12 +58,7 @@ func _build_shared_assets() -> void:
 	if _stone_mat != null:
 		return
 
-	_stone_mat = StandardMaterial3D.new()
-	_stone_mat.vertex_color_use_as_albedo = true
-	_stone_mat.roughness = 1.0
-	_stone_mat.metallic = 0.0
-	_stone_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-
+	_stone_mat = Ps1PropMeshes.get_shared_material()
 	_chest_wood_mat = _stone_mat
 
 	var beacon_shader := Shader.new()
@@ -689,26 +684,30 @@ func _build_shrine_pillar_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
-	var stone_dark := Color.html("#3E434B")
-	var stone_mid := Color.html("#59606B")
-	var stone_light := Color.html("#737C88")
-	var moss := Color.html("#396838")
-	var rune := Color.html("#3DE8FF")
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.SHRINE_CARVED_STONE)
+	var moss_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.BUSH_FOLIAGE)
+	var rune_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.RUNE_ACCENT)
+
+	var stone_dark := Color(0.68, 0.72, 0.78)
+	var stone_mid := Color(0.86, 0.90, 0.95)
+	var stone_light := Color(1.02, 1.04, 1.06)
+	var moss := Color(0.76, 0.94, 0.72)
+	var rune := Color(0.45, 1.0, 1.08)
 
 	# Stepped plinth + obelisk shaft + subtle glowing rune inlays.
-	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.12, 0.28, 1.12), stone_dark)
-	_add_box(st, Vector3(0.0, 0.28, 0.0), Vector3(0.84, 0.26, 0.84), stone_mid)
-	_add_box(st, Vector3(-0.78, 0.28, 0.62), Vector3(0.28, 0.14, 0.24), moss)
-	_add_box(st, Vector3(0.68, 0.28, -0.58), Vector3(0.26, 0.12, 0.28), moss)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(2.24, 0.28, 2.24), stone_uv2, stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.28, 0.0), Vector3(1.68, 0.26, 1.68), stone_uv2, stone_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.78, 0.28, 0.62), Vector3(0.56, 0.14, 0.48), moss_uv2, moss)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.68, 0.28, -0.58), Vector3(0.52, 0.12, 0.56), moss_uv2, moss)
 
-	_add_box(st, Vector3(0.0, 0.54, 0.0), Vector3(0.50, 2.38, 0.50), stone_mid)
-	_add_box(st, Vector3(0.0, 1.38, 0.51), Vector3(0.14, 0.72, 0.04), rune)
-	_add_box(st, Vector3(0.0, 1.38, -0.51), Vector3(0.14, 0.72, 0.04), rune)
-	_add_box(st, Vector3(0.51, 1.38, 0.0), Vector3(0.04, 0.72, 0.14), rune)
-	_add_box(st, Vector3(-0.51, 1.38, 0.0), Vector3(0.04, 0.72, 0.14), rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.54, 0.0), Vector3(1.00, 2.38, 1.00), stone_uv2, stone_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.38, 0.51), Vector3(0.28, 0.72, 0.08), rune_uv2, rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.38, -0.51), Vector3(0.28, 0.72, 0.08), rune_uv2, rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.51, 1.38, 0.0), Vector3(0.08, 0.72, 0.28), rune_uv2, rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.51, 1.38, 0.0), Vector3(0.08, 0.72, 0.28), rune_uv2, rune)
 
-	_add_box(st, Vector3(0.0, 2.92, 0.0), Vector3(0.66, 0.28, 0.66), stone_light)
-	_add_box(st, Vector3(0.0, 3.20, 0.0), Vector3(0.42, 0.16, 0.42), stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 2.92, 0.0), Vector3(1.32, 0.28, 1.32), stone_uv2, stone_light)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 3.20, 0.0), Vector3(0.84, 0.16, 0.84), stone_uv2, stone_dark)
 
 	return st.commit()
 
@@ -759,62 +758,69 @@ func _build_beacon_mesh() -> ArrayMesh:
 func _build_chest_base_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var wood_main := Color.html("#7A4B26")
-	var wood_dark := Color.html("#593418")
-	var iron := Color.html("#3A404A")
-	var gold_trim := Color.html("#E6B838")
+	var wood_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.WATCHTOWER_TIMBER)
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.SHRINE_CARVED_STONE)
+	var wood_main := Color(0.92, 0.80, 0.68)
+	var wood_dark := Color(0.72, 0.60, 0.50)
+	var iron := Color(0.55, 0.58, 0.65)
+	var gold_trim := Color(1.06, 0.94, 0.54)
 
-	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.62, 0.54, 0.42), wood_main)
-	_add_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.11, 0.56, 0.44), iron)
-	_add_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.11, 0.56, 0.44), iron)
-	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.65, 0.12, 0.44), wood_dark)
-	_add_box(st, Vector3(0.0, 0.46, 0.0), Vector3(0.64, 0.08, 0.43), gold_trim)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.24, 0.54, 0.84), wood_uv2, wood_main)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.22, 0.56, 0.88), stone_uv2, iron)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.22, 0.56, 0.88), stone_uv2, iron)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.30, 0.12, 0.88), wood_uv2, wood_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.46, 0.0), Vector3(1.28, 0.08, 0.86), stone_uv2, gold_trim)
 	return st.commit()
 
 
 func _build_chest_lid_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var wood_lid := Color.html("#8B582C")
-	var iron := Color.html("#3A404A")
-	var gold_trim := Color.html("#E6B838")
+	var wood_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.WATCHTOWER_TIMBER)
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.SHRINE_CARVED_STONE)
+	var wood_lid := Color(0.96, 0.84, 0.72)
+	var iron := Color(0.55, 0.58, 0.65)
+	var gold_trim := Color(1.06, 0.94, 0.54)
 
-	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(0.64, 0.24, 0.42), wood_lid)
-	_add_box(st, Vector3(0.0, 0.24, 0.0), Vector3(0.56, 0.14, 0.30), wood_lid.lightened(0.08))
-	_add_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.12, 0.28, 0.44), iron)
-	_add_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.12, 0.28, 0.44), iron)
-	_add_box(st, Vector3(0.0, 0.0, 0.42), Vector3(0.16, 0.14, 0.05), gold_trim)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.28, 0.24, 0.84), wood_uv2, wood_lid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.24, 0.0), Vector3(1.12, 0.14, 0.60), wood_uv2, wood_lid.lightened(0.08))
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.52, 0.0, 0.0), Vector3(0.24, 0.28, 0.88), stone_uv2, iron)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.52, 0.0, 0.0), Vector3(0.24, 0.28, 0.88), stone_uv2, iron)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.42), Vector3(0.32, 0.14, 0.10), stone_uv2, gold_trim)
 	return st.commit()
 
 
 func _build_portal_arch_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var stone_dark := Color.html("#30333B")
-	var stone_mid := Color.html("#484C56")
-	var stone_light := Color.html("#626875")
-	var moss := Color.html("#315B31")
-	var rune := Color.html("#8A6EFF")
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.RUIN_ASHLAR_STONE)
+	var moss_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.BUSH_FOLIAGE)
+	var rune_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.RUNE_ACCENT)
+	var stone_dark := Color(0.64, 0.66, 0.74)
+	var stone_mid := Color(0.80, 0.82, 0.90)
+	var stone_light := Color(0.96, 0.98, 1.04)
+	var moss := Color(0.74, 0.92, 0.70)
+	var rune := Color(0.76, 0.56, 1.08)
 
 	# Broad stepped stone dais.
-	_add_box(st, Vector3(0.0, 0.0, 0.0), Vector3(3.45, 0.34, 1.85), stone_dark)
-	_add_box(st, Vector3(0.0, 0.34, 0.0), Vector3(2.95, 0.24, 1.40), stone_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(6.90, 0.34, 3.70), stone_uv2, stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.34, 0.0), Vector3(5.90, 0.24, 2.80), stone_uv2, stone_mid)
 
 	# Left & right monolith pillars.
-	_add_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(0.58, 4.45, 0.68), stone_mid)
-	_add_box(st, Vector3(2.15, 0.58, 0.0), Vector3(0.58, 4.45, 0.68), stone_mid)
-	_add_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(0.72, 0.72, 0.80), stone_dark)
-	_add_box(st, Vector3(2.15, 0.58, 0.0), Vector3(0.72, 0.72, 0.80), stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(1.16, 4.45, 1.36), stone_uv2, stone_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(2.15, 0.58, 0.0), Vector3(1.16, 4.45, 1.36), stone_uv2, stone_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-2.15, 0.58, 0.0), Vector3(1.44, 0.72, 1.60), stone_uv2, stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(2.15, 0.58, 0.0), Vector3(1.44, 0.72, 1.60), stone_uv2, stone_dark)
 
 	# Subtle dormant purple rune strips on pillars.
-	_add_box(st, Vector3(-1.56, 2.25, 0.0), Vector3(0.06, 1.65, 0.16), rune)
-	_add_box(st, Vector3(1.56, 2.25, 0.0), Vector3(0.06, 1.65, 0.16), rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-1.56, 2.25, 0.0), Vector3(0.12, 1.65, 0.32), rune_uv2, rune)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(1.56, 2.25, 0.0), Vector3(0.12, 1.65, 0.32), rune_uv2, rune)
 
 	# Heavy lintel & carved keystone crown.
-	_add_box(st, Vector3(0.0, 5.03, 0.0), Vector3(2.98, 0.64, 0.80), stone_light)
-	_add_box(st, Vector3(0.0, 5.67, 0.0), Vector3(0.86, 0.44, 0.88), stone_dark)
-	_add_box(st, Vector3(-2.25, 5.67, 0.25), Vector3(0.44, 0.22, 0.42), moss)
-	_add_box(st, Vector3(2.05, 5.67, -0.22), Vector3(0.52, 0.20, 0.44), moss)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 5.03, 0.0), Vector3(5.96, 0.64, 1.60), stone_uv2, stone_light)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 5.67, 0.0), Vector3(1.72, 0.44, 1.76), stone_uv2, stone_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-2.25, 5.67, 0.25), Vector3(0.88, 0.22, 0.84), moss_uv2, moss)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(2.05, 5.67, -0.22), Vector3(1.04, 0.20, 0.88), moss_uv2, moss)
 
 	return st.commit()
 

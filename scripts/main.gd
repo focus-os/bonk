@@ -223,6 +223,8 @@ func _physics_process(delta: float) -> void:
 			chest_2d.append(Vector2(cp.x, cp.z))
 		arena.set_objective_exclusions(shrine_portal_2d, chest_2d)
 		arena.populate_props()
+		if blob_shadow_layer != null:
+			blob_shadow_layer.set_static_shadows(arena.get_static_shadow_entries())
 	if blob_shadow_layer != null and player != null:
 		var p_pos: Vector3 = player.global_position
 		var g_y: float = TerrainMath.get_height_at(p_pos.x, p_pos.z)
@@ -247,6 +249,11 @@ func _physics_process(delta: float) -> void:
 	enemy_pool.step_enemies(dt, player)
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
+	if arena != null and player != null:
+		var broken_pots: PackedVector3Array = arena.check_breakable_pots(player.global_position, 1.35)
+		if not broken_pots.is_empty():
+			for bp: Vector3 in broken_pots:
+				_trigger_pot_break_fx(bp)
 	projectile_pool.step_combat(
 		dt,
 		player.global_position,
@@ -259,6 +266,27 @@ func _physics_process(delta: float) -> void:
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
 	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
+
+
+func _trigger_pot_break_fx(pos: Vector3) -> void:
+	if vfx_pool != null:
+		if vfx_pool.has_method("spawn_dust_puff"):
+			vfx_pool.call("spawn_dust_puff", pos + Vector3(0.0, 0.45, 0.0))
+		elif vfx_pool.has_method("spawn_slide_puff"):
+			vfx_pool.call("spawn_slide_puff", pos + Vector3(0.0, 0.45, 0.0), Vector3.UP)
+		elif vfx_pool.has_method("spawn_puff"):
+			vfx_pool.call("spawn_puff", pos + Vector3(0.0, 0.45, 0.0))
+		elif vfx_pool.has_method("spawn_hit_burst"):
+			vfx_pool.call("spawn_hit_burst", pos + Vector3(0.0, 0.45, 0.0))
+	if sfx != null:
+		if sfx.has_method("play_pot_break"):
+			sfx.call("play_pot_break")
+		elif sfx.has_method("play_hit"):
+			sfx.call("play_hit", 0.35)
+		elif sfx.has_method("play_bonk"):
+			sfx.call("play_bonk", 0.35)
+		elif sfx.has_method("play_enemy_hit"):
+			sfx.call("play_enemy_hit")
 
 
 func _on_spawn_burst_requested() -> void:
@@ -535,6 +563,7 @@ func restart_game() -> void:
 	vfx_pool.reset_pool()
 	if blob_shadow_layer != null:
 		blob_shadow_layer.clear_dynamic_shadows()
+		blob_shadow_layer.set_static_shadows([])
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
 	_objectives_spawn_pending = true
