@@ -1,0 +1,36 @@
+name: Update REPO_MAP
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '**/*.gd'
+      - '**/*.tscn'
+      - '**/*.gdshader'
+      - 'project.godot'
+      - 'scripts/generate_repo_map.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repo-map-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  update-map:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/generate_repo_map.py
+      - name: Commit updated REPO_MAP.md
+        run: |
+          if [ -z "$(git status --porcelain REPO_MAP.md)" ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add REPO_MAP.md
+          git commit -m "chore: update REPO_MAP.md [skip ci]"
+          git push

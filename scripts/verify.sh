@@ -40,6 +40,12 @@ case "${1:-}" in
     ;;
 esac
 
+refresh_repo_map() {
+  if [ -f "${SCRIPT_DIR}/generate_repo_map.py" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "${SCRIPT_DIR}/generate_repo_map.py" >/dev/null 2>&1 || true
+  fi
+}
+
 if [ "${MODE}" = "import" ]; then
   set +e
   OUT="$("${GODOT_BIN}" --headless --path "${PROJECT_DIR}" --import --quit 2>&1)"
@@ -54,6 +60,7 @@ if [ "${MODE}" = "import" ]; then
     echo "FAIL: godot --import exited with status ${RC}"
     exit 1
   fi
+  refresh_repo_map
   echo "VERIFY OK (import)"
   exit 0
 fi
@@ -88,6 +95,7 @@ fi
 
 COUNT="${#SCRIPTS[@]}"
 if [ "${COUNT}" -eq 0 ]; then
+  refresh_repo_map
   echo "VERIFY OK (0 scripts)"
   exit 0
 fi
@@ -114,4 +122,5 @@ if [ "${FAILED}" -ne 0 ]; then
   exit 1
 fi
 
+refresh_repo_map
 echo "VERIFY OK (${COUNT} scripts)"
