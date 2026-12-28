@@ -29,6 +29,7 @@ var _level_up_paused: bool = false
 var _shrine_modal_paused: bool = false
 var _hitstop_timer: float = 0.0
 var _hitstop_cooldown: float = 0.0
+var _burst_cooldown: float = 0.0
 var _objectives_spawn_pending: bool = false
 
 var _warmup_layer: CanvasLayer
@@ -100,6 +101,7 @@ func _ready() -> void:
 	controls.upgrade_selected.connect(_on_upgrade_selected)
 	controls.shrine_buff_selected.connect(_on_shrine_buff_selected)
 	controls.mute_toggled.connect(sfx.set_muted)
+	controls.settings_closed.connect(enemy_pool.on_resume_from_pause)
 
 	player.hp_changed.connect(controls.set_health)
 	player.damaged.connect(_on_player_damaged)
@@ -214,6 +216,8 @@ func _physics_process(delta: float) -> void:
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var dt: float = minf(delta, 0.05)
+	if _burst_cooldown > 0.0:
+		_burst_cooldown = maxf(_burst_cooldown - dt, 0.0)
 	_run_time += dt
 	controls.set_run_timer(_run_time)
 	if _hitstop_cooldown > 0.0:
@@ -225,15 +229,23 @@ func _physics_process(delta: float) -> void:
 	enemy_pool.step_enemies(dt, player)
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
-	projectile_pool.step_combat(dt, player.global_position, enemy_pool, player.get_facing_direction())
+	projectile_pool.step_combat(
+		dt,
+		player.global_position,
+		enemy_pool,
+		player.get_facing_direction(),
+		player.is_grounded(),
+		player.get_ground_normal()
+	)
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
 	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
 func _on_spawn_burst_requested() -> void:
-	if _game_over or _level_up_paused or _shrine_modal_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _burst_cooldown > 0.0:
 		return
+	_burst_cooldown = 0.45
 	enemy_pool.spawn_burst(50, player.global_position)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
@@ -403,6 +415,7 @@ func _on_shrine_buff_selected(buff_id: String) -> void:
 		if _level_up_paused:
 			return
 	player.set_physics_process(true)
+	enemy_pool.on_resume_from_pause()
 	damage_numbers.paused = false
 	controls.hide_shrine_buff_modal()
 
@@ -469,6 +482,7 @@ func _on_upgrade_selected(upgrade_id: String) -> void:
 
 	_level_up_paused = false
 	player.set_physics_process(true)
+	enemy_pool.on_resume_from_pause()
 	damage_numbers.paused = false
 	controls.hide_level_up()
 	controls.set_xp(_level, _xp, _xp_to_next)
@@ -492,6 +506,7 @@ func restart_game() -> void:
 	_shrine_modal_paused = false
 	_hitstop_timer = 0.0
 	_hitstop_cooldown = 0.0
+	_burst_cooldown = 0.0
 
 	player.reset_player()
 	player.set_physics_process(true)

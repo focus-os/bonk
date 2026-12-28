@@ -44,10 +44,6 @@ static func build_sword_instance(rim_shader: Shader = null) -> MeshInstance3D:
 		smat.set_shader_parameter("albedo_pivot", 0.24)
 		smat.set_shader_parameter("albedo_contrast", 1.12)
 		smat.set_shader_parameter("albedo_lift", 0.06)
-		smat.set_shader_parameter("silhouette_darken", 0.10)
-		smat.set_shader_parameter("rim_color", Color(0.28, 0.95, 1.0))
-		smat.set_shader_parameter("rim_power", 2.9)
-		smat.set_shader_parameter("rim_strength", 0.72)
 		smat.set_shader_parameter("use_normal_map", 0.0)
 		smat.set_shader_parameter("hit_flash", 0.0)
 		mi.material_override = smat

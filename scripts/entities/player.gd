@@ -75,7 +75,7 @@ const ATTACK_ANIM_MAX_DURATION: float = 0.42
 const CAM_DEFAULT_YAW: float = 0.0
 # Positive cam_pitch = camera elevated behind/above pivot, so 19 deg -> looking down at -19 deg through canopy.
 const CAM_DEFAULT_PITCH_DEG: float = 19.0
-const CAM_MIN_PITCH_DEG: float = -8.0
+const CAM_MIN_PITCH_DEG: float = -15.0
 const CAM_MAX_PITCH_DEG: float = 42.0
 const CAM_PITCH_BIAS_MAX_DEG: float = 5.0
 const CAM_PITCH_BIAS_LERP_SPEED: float = 5.5
@@ -84,14 +84,10 @@ const CAM_BOOST_DISTANCE: float = 7.6
 const CAM_MIN_DISTANCE: float = 2.4
 const CAM_PIVOT_HEIGHT: float = 2.00
 const CAM_SHOULDER_OFFSET_X: float = 0.48
-const CAM_TERRAIN_CLEARANCE: float = 1.35
-const CAM_PLAYER_MIN_Y_OFFSET: float = 1.25
-const CAM_WALL_PADDING: float = 0.55
-const CAM_DIST_PULL_IN_SPEED: float = 18.0
-const CAM_DIST_RECOVER_SPEED: float = 7.0
-const CAM_Y_LIFT_SPEED: float = 14.0
-const CAM_Y_LIFT_RECOVER_SPEED: float = 7.0
-const CAM_MAX_WALL_LIFT: float = 7.5
+const CAM_SPRING_RADIUS: float = 0.36
+const CAM_SPRING_MARGIN: float = 0.30
+const CAM_TERRAIN_CLEARANCE: float = 1.20
+const CAM_PLAYER_MIN_Y_OFFSET: float = 0.85
 const CAM_ROLL_NORMAL_DEG: float = 2.5
 const CAM_ROLL_MAX_DEG: float = 5.5
 const CAM_ROLL_LERP_SPEED: float = 10.5
@@ -118,14 +114,11 @@ const HERO_TARGET_HEIGHT: float = 2.125
 const HERO_HEIGHT_SCALE: float = 2.195
 const HERO_WIDTH_RATIO: float = 0.90
 const HERO_FLOOR_OFFSET_Y: float = 0.015
-const HERO_RIM_POWER: float = 2.65
-const HERO_RIM_STRENGTH: float = 0.96
 const HERO_OUTLINE_COLOR := Color(0.02, 0.02, 0.02)
-const HERO_OUTLINE_THICKNESS: float = 0.016
+const HERO_OUTLINE_THICKNESS: float = 0.020
 const HERO_ALBEDO_PIVOT: float = 0.24
-const HERO_ALBEDO_CONTRAST: float = 1.28
-const HERO_ALBEDO_LIFT: float = 0.10
-const HERO_SILHOUETTE_DARKEN: float = 0.18
+const HERO_ALBEDO_CONTRAST: float = 1.24
+const HERO_ALBEDO_LIFT: float = 0.12
 const SHADOW_RADIUS: float = 0.92
 const SHADOW_HOVER_Y: float = 0.04
 
@@ -197,11 +190,16 @@ var _hero_instance: Node3D
 var _skeleton: Skeleton3D
 var _anim_player: AnimationPlayer
 var _hero_mat: ShaderMaterial
+var _hero_outline_mat: ShaderMaterial
+var _hero_outline_meshes: Array[MeshInstance3D] = []
 var _sword_attachment: BoneAttachment3D
 var _sword_mesh: MeshInstance3D
 var _sword_mat: ShaderMaterial
 var _shadow_mesh: MeshInstance3D
 var _shadow_mat: StandardMaterial3D
+var _cam_pivot: Node3D
+var _spring_arm: SpringArm3D
+var _cam_mount: Node3D
 var _camera: Camera3D
 
 
@@ -272,6 +270,10 @@ func is_grounded() -> bool:
 	return _grounded
 
 
+func get_ground_normal() -> Vector3:
+	return TerrainMath.get_normal(global_position.x, global_position.z)
+
+
 func get_bhop_chain_count() -> int:
 	return _bhop_chain_count
 
@@ -302,6 +304,18 @@ func get_visual_root() -> Node3D:
 
 func get_hero_material() -> ShaderMaterial:
 	return _hero_mat
+
+
+func get_hero_outline_material() -> ShaderMaterial:
+	return _hero_outline_mat
+
+
+func get_outline_meshes() -> Array[MeshInstance3D]:
+	return _hero_outline_meshes
+
+
+func get_spring_arm() -> SpringArm3D:
+	return _spring_arm
 
 
 func get_hero_instance() -> Node3D:
@@ -492,8 +506,18 @@ func _build_visuals() -> void:
 			var outline_shader: Shader = load(HERO_OUTLINE_SHADER_PATH)
 
 			# Preserve Gladius's embedded weathered pixel-painted steel texture (+ optional normal map)
-			# with nearest-neighbor mipmapped filtering, crisp steel contrast, dark ink-black Fresnel rim,
-			# and a lightweight inverted-hull backface black outline next_pass.
+			# with nearest-neighbor mipmapped filtering, clean bright armor shading (stencil write = 1),
+			# and a native external-only black silhouette outline mesh (stencil != 1) using
+			# position-averaged smooth normals so hard armor seams never split during animation.
+			_hero_outline_meshes.clear()
+			_hero_outline_mat = null
+			if outline_shader != null:
+				_hero_outline_mat = ShaderMaterial.new()
+				_hero_outline_mat.shader = outline_shader
+				_hero_outline_mat.render_priority = 1
+				_hero_outline_mat.set_shader_parameter("outline_color", HERO_OUTLINE_COLOR)
+				_hero_outline_mat.set_shader_parameter("outline_thickness", HERO_OUTLINE_THICKNESS)
+
 			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
 			for node: Node in meshes:
 				var mi: MeshInstance3D = node
@@ -510,6 +534,7 @@ func _build_visuals() -> void:
 								normal_tex = sm.normal_texture
 					_hero_mat = ShaderMaterial.new()
 					_hero_mat.shader = rim_shader
+					_hero_mat.render_priority = 0
 					if albedo_tex != null:
 						_hero_mat.set_shader_parameter("albedo_tex", albedo_tex)
 					if normal_tex != null:
@@ -521,19 +546,23 @@ func _build_visuals() -> void:
 					_hero_mat.set_shader_parameter("albedo_pivot", HERO_ALBEDO_PIVOT)
 					_hero_mat.set_shader_parameter("albedo_contrast", HERO_ALBEDO_CONTRAST)
 					_hero_mat.set_shader_parameter("albedo_lift", HERO_ALBEDO_LIFT)
-					_hero_mat.set_shader_parameter("silhouette_darken", HERO_SILHOUETTE_DARKEN)
-					_hero_mat.set_shader_parameter("rim_color", HERO_OUTLINE_COLOR)
-					_hero_mat.set_shader_parameter("rim_power", HERO_RIM_POWER)
-					_hero_mat.set_shader_parameter("rim_strength", HERO_RIM_STRENGTH)
 					_hero_mat.set_shader_parameter("hit_flash", 0.0)
-					if outline_shader != null:
-						var outline_mat := ShaderMaterial.new()
-						outline_mat.shader = outline_shader
-						outline_mat.set_shader_parameter("outline_color", HERO_OUTLINE_COLOR)
-						outline_mat.set_shader_parameter("outline_thickness", HERO_OUTLINE_THICKNESS)
-						_hero_mat.next_pass = outline_mat
 				if _hero_mat != null:
 					mi.material_override = _hero_mat
+
+				if _hero_outline_mat != null and mi.mesh != null and mi.get_parent() != null:
+					var smooth_mesh: ArrayMesh = _build_smooth_normal_mesh(mi.mesh)
+					if smooth_mesh != null:
+						var out_mi := MeshInstance3D.new()
+						out_mi.name = mi.name + "_StencilOutline"
+						out_mi.mesh = smooth_mesh
+						out_mi.transform = mi.transform
+						out_mi.skeleton = mi.skeleton
+						out_mi.skin = mi.skin
+						out_mi.material_override = _hero_outline_mat
+						out_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						mi.get_parent().add_child(out_mi)
+						_hero_outline_meshes.append(out_mi)
 
 			# Inspect Skeleton3D & attach slender retro knight sword to Mixamo right-hand bone.
 			var skel_nodes: Array[Node] = _hero_instance.find_children("*", "Skeleton3D", true, false)
@@ -646,15 +675,89 @@ func _build_shadow() -> void:
 	add_child(_shadow_mesh)
 
 
+func _build_smooth_normal_mesh(src_mesh: Mesh) -> ArrayMesh:
+	if src_mesh == null or src_mesh.get_surface_count() == 0:
+		return null
+	var out_mesh := ArrayMesh.new()
+	var added_any: bool = false
+	for s_idx: int in range(src_mesh.get_surface_count()):
+		var arrays: Array = src_mesh.surface_get_arrays(s_idx)
+		if arrays.is_empty():
+			continue
+		var verts_v = arrays[Mesh.ARRAY_VERTEX]
+		var norms_v = arrays[Mesh.ARRAY_NORMAL]
+		if verts_v == null or norms_v == null:
+			continue
+		var verts: PackedVector3Array = verts_v
+		var norms: PackedVector3Array = norms_v
+		if verts.size() == 0 or verts.size() != norms.size():
+			continue
+
+		# Average vertex normals across shared quantized positions so hard armor seams never split.
+		var accum: Dictionary = {}
+		for i: int in range(verts.size()):
+			var v: Vector3 = verts[i]
+			var key := Vector3i(
+				int(round(v.x * 2000.0)),
+				int(round(v.y * 2000.0)),
+				int(round(v.z * 2000.0))
+			)
+			if accum.has(key):
+				accum[key] = (accum[key] as Vector3) + norms[i]
+			else:
+				accum[key] = norms[i]
+
+		var smooth_norms := PackedVector3Array()
+		smooth_norms.resize(verts.size())
+		for i: int in range(verts.size()):
+			var v: Vector3 = verts[i]
+			var key := Vector3i(
+				int(round(v.x * 2000.0)),
+				int(round(v.y * 2000.0)),
+				int(round(v.z * 2000.0))
+			)
+			var avg: Vector3 = accum[key]
+			smooth_norms[i] = avg.normalized() if avg.length_squared() > 0.00001 else norms[i]
+
+		var new_arrays: Array = arrays.duplicate()
+		new_arrays[Mesh.ARRAY_NORMAL] = smooth_norms
+		out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, new_arrays)
+		added_any = true
+	return out_mesh if added_any else null
+
+
 func _build_camera() -> void:
+	_cam_pivot = Node3D.new()
+	_cam_pivot.name = "CameraPivot"
+	_cam_pivot.top_level = true
+	add_child(_cam_pivot)
+
+	_spring_arm = SpringArm3D.new()
+	_spring_arm.name = "CameraSpringArm"
+	_spring_arm.position = Vector3.ZERO
+	_spring_arm.spring_length = CAM_DISTANCE
+	_spring_arm.collision_mask = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT
+	_spring_arm.margin = CAM_SPRING_MARGIN
+	var sphere := SphereShape3D.new()
+	# Strictly smaller than Gladius's PLAYER_RADIUS (1.32m) so wall contact cannot push sphere origin inside geometry.
+	sphere.radius = CAM_SPRING_RADIUS
+	_spring_arm.shape = sphere
+	_cam_pivot.add_child(_spring_arm)
+
+	# Dummy Node3D mount between SpringArm3D and Camera3D for clean shake/roll/min-pullback separation.
+	_cam_mount = Node3D.new()
+	_cam_mount.name = "CameraMount"
+	_cam_mount.position = Vector3.ZERO
+	_spring_arm.add_child(_cam_mount)
+
 	_camera = Camera3D.new()
 	_camera.name = "FollowCamera"
 	_camera.fov = CAM_FOV
 	_camera.near = 0.25
 	_camera.far = CAM_FAR
-	_camera.top_level = true
 	_camera.current = true
-	add_child(_camera)
+	_camera.position = Vector3.ZERO
+	_cam_mount.add_child(_camera)
 
 
 func _physics_process(delta: float) -> void:
@@ -1232,62 +1335,6 @@ func _apply_camera_transform(dt: float) -> void:
 		deg_to_rad(CAM_MIN_PITCH_DEG),
 		deg_to_rad(CAM_MAX_PITCH_DEG)
 	)
-	var cos_p: float = cos(effective_pitch)
-	var sin_p: float = sin(effective_pitch)
-	var back_dir := Vector3(sin(cam_yaw) * cos_p, sin_p, cos(cam_yaw) * cos_p)
-	var horiz_back := Vector3(sin(cam_yaw), 0.0, cos(cam_yaw))
-
-	# Retract arm distance horizontally around cliff walls (angled + horizontal rays) without pushing camera into grass.
-	var safe_dist: float = cam_distance
-	if is_inside_tree():
-		var world: World3D = get_world_3d()
-		if world != null:
-			var space_state: PhysicsDirectSpaceState3D = world.direct_space_state
-			if space_state != null:
-				var ray_end: Vector3 = _cam_look_target + back_dir * cam_distance
-				var ray_q := PhysicsRayQueryParameters3D.create(
-					_cam_look_target,
-					ray_end,
-					ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
-				)
-				ray_q.collide_with_bodies = true
-				ray_q.collide_with_areas = false
-				var hit: Dictionary = space_state.intersect_ray(ray_q)
-				if not hit.is_empty():
-					var hit_dist: float = _cam_look_target.distance_to(hit["position"] as Vector3)
-					safe_dist = minf(safe_dist, maxf(CAM_MIN_DISTANCE, hit_dist - CAM_WALL_PADDING))
-
-				var horiz_origin := Vector3(_cam_look_target.x, maxf(global_position.y + CAM_TERRAIN_CLEARANCE, _cam_look_target.y), _cam_look_target.z)
-				var horiz_q := PhysicsRayQueryParameters3D.create(
-					horiz_origin,
-					horiz_origin + horiz_back * cam_distance,
-					ObjectiveConfig.GROUND_COLLISION_LAYER_BIT
-				)
-				horiz_q.collide_with_bodies = true
-				horiz_q.collide_with_areas = false
-				var horiz_hit: Dictionary = space_state.intersect_ray(horiz_q)
-				if not horiz_hit.is_empty():
-					var hhit_dist: float = horiz_origin.distance_to(horiz_hit["position"] as Vector3)
-					safe_dist = minf(safe_dist, maxf(CAM_MIN_DISTANCE, hhit_dist - CAM_WALL_PADDING))
-
-	# Dense height-field probes guarantee horizontal retraction around cliff corners before physics sync.
-	for frac: float in [0.20, 0.35, 0.50, 0.65, 0.80, 0.90, 1.0]:
-		var probe_d: float = cam_distance * frac
-		var probe: Vector3 = _cam_look_target + back_dir * probe_d
-		var probe_min_y: float = maxf(
-			TerrainMath.get_height_at(probe.x, probe.z) + CAM_TERRAIN_CLEARANCE,
-			global_position.y + CAM_PLAYER_MIN_Y_OFFSET
-		)
-		if probe.y < probe_min_y:
-			safe_dist = minf(safe_dist, maxf(CAM_MIN_DISTANCE, probe_d * 0.84))
-
-	safe_dist = maxf(safe_dist, CAM_MIN_DISTANCE)
-
-	if dt > 0.0:
-		var dist_rate: float = CAM_DIST_PULL_IN_SPEED if safe_dist < _cam_current_dist else CAM_DIST_RECOVER_SPEED
-		_cam_current_dist = lerpf(_cam_current_dist, safe_dist, 1.0 - exp(-dist_rate * dt))
-	else:
-		_cam_current_dist = safe_dist
 
 	var shake_offset := Vector3.ZERO
 	if dt > 0.0 and _shake_timer > 0.0:
@@ -1299,20 +1346,6 @@ func _apply_camera_transform(dt: float) -> void:
 			_shake_rng.randf_range(-amp * 0.7, amp * 0.7),
 			_shake_rng.randf_range(-amp, amp)
 		)
-
-	# Smooth vertical lift above terrain lips and player height minimum.
-	var desired_cam_pos: Vector3 = _cam_look_target + back_dir * _cam_current_dist
-	var cam_ground_y: float = TerrainMath.get_height_at(desired_cam_pos.x, desired_cam_pos.z)
-	var min_cam_y: float = maxf(
-		cam_ground_y + CAM_TERRAIN_CLEARANCE,
-		global_position.y + CAM_PLAYER_MIN_Y_OFFSET
-	)
-	var target_lift: float = clampf(min_cam_y - desired_cam_pos.y, 0.0, CAM_MAX_WALL_LIFT)
-	if dt > 0.0:
-		var lift_rate: float = CAM_Y_LIFT_SPEED if target_lift > _cam_current_y_lift else CAM_Y_LIFT_RECOVER_SPEED
-		_cam_current_y_lift = lerpf(_cam_current_y_lift, target_lift, 1.0 - exp(-lift_rate * dt))
-	else:
-		_cam_current_y_lift = target_lift
 
 	# Dynamic perspective FOV expansion (75 deg -> 90 deg) scaled strictly to normalized momentum.
 	var target_fov: float = lerpf(CAM_FOV, CAM_BOOST_FOV, momentum_t)
@@ -1331,21 +1364,30 @@ func _apply_camera_transform(dt: float) -> void:
 	if dt > 0.0:
 		_cam_current_roll = lerpf(_cam_current_roll, target_roll, 1.0 - exp(-CAM_ROLL_LERP_SPEED * dt))
 
-	# Hard unbreakable floor clamp against final world position (post-shake).
-	var cam_pos: Vector3 = desired_cam_pos + Vector3(0.0, _cam_current_y_lift, 0.0) + shake_offset
-	var final_ground_y: float = TerrainMath.get_height_at(cam_pos.x, cam_pos.z)
-	var strict_min_y: float = maxf(
-		final_ground_y + CAM_TERRAIN_CLEARANCE,
-		global_position.y + CAM_PLAYER_MIN_Y_OFFSET
-	)
-	if cam_pos.y < strict_min_y:
-		cam_pos.y = strict_min_y
+	# Drive shoulder-height pivot -> SpringArm3D (local 0,0,0) -> dummy CameraMount -> Camera3D.
+	# Positive effective_pitch elevates the arm behind Gladius (pivot.rotation.x = -effective_pitch).
+	if _cam_pivot != null and _spring_arm != null:
+		_cam_pivot.global_position = _cam_look_target
+		_cam_pivot.rotation = Vector3(-effective_pitch, cam_yaw, 0.0)
+		_spring_arm.spring_length = cam_distance
 
-	_camera.global_position = cam_pos
-	var look_target: Vector3 = _cam_look_target + Vector3(shake_offset.x * 0.25, shake_offset.y * 0.20, shake_offset.z * 0.25)
-	if cam_pos.distance_squared_to(look_target) > 0.0025:
-		var look_dir: Vector3 = (cam_pos - look_target).normalized()
-		var up_vec: Vector3 = Vector3.UP if absf(look_dir.dot(Vector3.UP)) < 0.992 else cam_fwd
-		_camera.look_at(look_target, up_vec)
-		if absf(_cam_current_roll) > 0.0001:
-			_camera.rotate_object_local(Vector3.BACK, _cam_current_roll)
+		var hit_len: float = _spring_arm.get_hit_length()
+		var arm_dist: float = hit_len if (is_inside_tree() and hit_len > 0.001) else cam_distance
+		var min_pull_extra: float = maxf(CAM_MIN_DISTANCE - arm_dist, 0.0)
+		_cam_current_dist = maxf(arm_dist, CAM_MIN_DISTANCE)
+
+		# Apply minimum safe pullback + shake cleanly on Camera3D without changing SpringArm3D pitch.
+		_camera.position = Vector3(shake_offset.x, shake_offset.y, min_pull_extra + shake_offset.z)
+		_camera.rotation = Vector3(0.0, 0.0, _cam_current_roll)
+
+		# Gentle floor clearance guard against final world Y so grass/cliff lips never bury the lens.
+		var cam_world: Vector3 = _camera.global_position
+		var strict_min_y: float = maxf(
+			TerrainMath.get_height_at(cam_world.x, cam_world.z) + CAM_TERRAIN_CLEARANCE,
+			global_position.y + CAM_PLAYER_MIN_Y_OFFSET
+		)
+		if cam_world.y < strict_min_y:
+			_camera.global_position = Vector3(cam_world.x, strict_min_y, cam_world.z)
+	else:
+		_camera.global_position = _cam_look_target + Vector3(sin(cam_yaw), sin(effective_pitch), cos(cam_yaw)) * cam_distance
+		_camera.look_at(_cam_look_target, Vector3.UP)

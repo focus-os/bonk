@@ -7,18 +7,19 @@ const BUDGET_MIN1_END: float = 28.0
 const BUDGET_MIN2_TARGET: float = 38.0
 const BUDGET_MIN3_END: float = 46.0
 const BUDGET_LATE_5MIN: float = 66.0
-const BUDGET_MAX_CAP: float = 80.0
+const BUDGET_MAX_CAP: float = 105.0
+const MAX_REGULAR_SPAWNS_PER_SEC: int = 8
 
 # Trickle distance-tether recycling & horizon-crest forward spawning.
 const TETHER_SCAN_INTERVAL: float = 0.35
 const TETHER_MAX_DIST: float = 60.0
 const TETHER_RELOCATE_PER_TICK: int = 3
 const FORWARD_SPAWN_CHANCE: float = 0.78
-const FORWARD_SPAWN_MIN_DIST: float = 32.0
-const FORWARD_SPAWN_MAX_DIST: float = 50.0
-const FORWARD_SPAWN_HALF_ARC_DEG: float = 80.0
-const FLANK_SPAWN_MIN_DIST: float = 26.0
-const FLANK_SPAWN_MAX_DIST: float = 42.0
+const FORWARD_SPAWN_MIN_DIST: float = 30.0
+const FORWARD_SPAWN_MAX_DIST: float = 52.0
+const FORWARD_SPAWN_HALF_ARC_DEG: float = 82.0
+const FLANK_SPAWN_MIN_DIST: float = 30.0
+const FLANK_SPAWN_MAX_DIST: float = 52.0
 const MAX_SPAWN_SLOPE_DEG: float = 32.0
 const SPAWN_MIN_CLEAR_DIST: float = 24.0
 const PLAYER_MOVING_SPEED_THRESH: float = 1.2
@@ -88,6 +89,8 @@ var _neighbor_buf: Array[int] = []
 var _rng := RandomNumberGenerator.new()
 var _spawn_timer: float = 0.0
 var _tether_timer: float = TETHER_SCAN_INTERVAL
+var _regular_spawn_window_timer: float = 0.0
+var _regular_spawns_this_window: int = 0
 var _has_prev_player_pos: bool = false
 var _prev_player_pos: Vector3 = Vector3.ZERO
 var _smoothed_player_vel_xz: Vector2 = Vector2.ZERO
@@ -346,6 +349,8 @@ func reset_pool() -> void:
 	_next_uid = 1
 	_spawn_timer = 0.25
 	_tether_timer = TETHER_SCAN_INTERVAL
+	_regular_spawn_window_timer = 0.0
+	_regular_spawns_this_window = 0
 	_has_prev_player_pos = false
 	_prev_player_pos = Vector3.ZERO
 	_smoothed_player_vel_xz = Vector2.ZERO
@@ -358,6 +363,16 @@ func reset_pool() -> void:
 	total_scramble_triggers = 0
 	spatial_grid.clear()
 	_sync_multimesh_counts()
+
+
+func on_resume_from_pause() -> void:
+	# Prevent missed menu/pause time from ever triggering a burst spawn or false player velocity spike.
+	_spawn_timer = maxf(_spawn_timer, 0.55)
+	_tether_timer = TETHER_SCAN_INTERVAL
+	_regular_spawn_window_timer = 0.0
+	_regular_spawns_this_window = 0
+	_has_prev_player_pos = false
+	_smoothed_player_vel_xz = Vector2.ZERO
 
 
 func rebuild_grid() -> void:
@@ -435,9 +450,11 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 		if r_sq > max_r_sq:
 			if attempt < 12:
 				continue
-			var inv: float = max_r / sqrt(r_sq)
-			sx *= inv
-			sz *= inv
+			# Pull back inside arena with radial + angular scatter so clamped spawns never form a rim line.
+			var clamp_ang: float = atan2(sz, sx) + _rng.randf_range(-0.18, 0.18)
+			var clamp_r: float = max_r - _rng.randf_range(4.0, 22.0)
+			sx = cos(clamp_ang) * clamp_r
+			sz = sin(clamp_ang) * clamp_r
 
 		var pdx: float = sx - player_pos.x
 		var pdz: float = sz - player_pos.z
@@ -460,12 +477,16 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 					total_flank_placements += 1
 			return Vector2(sx, sz)
 
-	# Guarantee placement inside arena even if every try hit a steep cliff edge or 2+ tier drop.
+	# Guarantee placement inside arena with radial scatter even if every try hit a steep cliff edge or 2+ tier drop.
 	if not found_valid:
+		var jitter_ang: float = _rng.randf_range(0.0, TAU)
+		var jitter_r: float = _rng.randf_range(3.0, 12.0)
+		best_pos += Vector2(cos(jitter_ang) * jitter_r, sin(jitter_ang) * jitter_r)
 		var r_sq_b: float = best_pos.x * best_pos.x + best_pos.y * best_pos.y
 		if r_sq_b > max_r_sq:
-			var inv_b: float = max_r / sqrt(r_sq_b)
-			best_pos *= inv_b
+			var clamp_ang_b: float = atan2(best_pos.y, best_pos.x) + _rng.randf_range(-0.18, 0.18)
+			var clamp_r_b: float = max_r - _rng.randf_range(4.0, 22.0)
+			best_pos = Vector2(cos(clamp_ang_b) * clamp_r_b, sin(clamp_ang_b) * clamp_r_b)
 		if is_moving:
 			if use_forward:
 				total_forward_placements += 1
@@ -576,9 +597,10 @@ func _swap_pop(idx: int) -> void:
 		enemy_uid[idx] = enemy_uid[last]
 
 
-func step_enemies(dt: float, player: PlayerController) -> void:
+func step_enemies(raw_dt: float, player: PlayerController) -> void:
 	if player == null:
 		return
+	var dt: float = minf(maxf(raw_dt, 0.0), 0.05)
 	var player_pos: Vector3 = player.global_position
 
 	# Track player horizontal velocity analytically (works both for physics and direct test traversal).
@@ -597,8 +619,13 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 	_last_player_fwd = fwd_dir
 	_last_player_moving = is_moving
 
-	# Paced local enemy budget (gentle Minute 1: ~22-28, scaling smoothly in Minutes 2-3 and beyond).
+	# Paced local enemy budget (gentle Minute 1: ~22-28, scaling smoothly up to 105).
 	elapsed_time += dt
+	_regular_spawn_window_timer += dt
+	if _regular_spawn_window_timer >= 1.0:
+		_regular_spawn_window_timer = fmod(_regular_spawn_window_timer, 1.0)
+		_regular_spawns_this_window = 0
+
 	var cur_speed: float = get_scaled_enemy_speed()
 	var wave_target: int = get_desired_enemy_budget(elapsed_time)
 	var late_t: float = clampf(elapsed_time / 180.0, 0.0, 1.0)
@@ -606,13 +633,15 @@ func step_enemies(dt: float, player: PlayerController) -> void:
 	if _spawn_timer <= 0.0:
 		var interval: float = lerpf(0.62, 0.40, late_t)
 		_spawn_timer = interval
-		if active_count < wave_target:
+		var window_left: int = maxi(MAX_REGULAR_SPAWNS_PER_SEC - _regular_spawns_this_window, 0)
+		if active_count < wave_target and window_left > 0:
 			var missing: int = wave_target - active_count
 			var batch_cap: int = 3 if elapsed_time < 120.0 else 4
-			var batch: int = mini(missing, batch_cap)
+			var batch: int = mini(mini(missing, batch_cap), window_left)
 			for _b: int in range(batch):
 				var spos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
-				spawn_at(spos.x, spos.y)
+				if spawn_at(spos.x, spos.y) != -1:
+					_regular_spawns_this_window += 1
 
 	# Trickle distance-tether recycling every 0.35s (max 3 stragglers relocated per tick).
 	_tether_timer -= dt

@@ -10,6 +10,7 @@ signal restart_requested()
 signal upgrade_selected(upgrade_id: String)
 signal shrine_buff_selected(buff_id: String)
 signal mute_toggled(muted: bool)
+signal settings_closed()
 
 signal controls_scale_changed(scale: float)
 
@@ -34,7 +35,8 @@ const BASE_STICK_NUB_RADIUS: float = 28.0
 const BASE_STICK_MARGIN_LEFT: float = 42.0
 const BASE_STICK_MARGIN_BOTTOM: float = 36.0
 const STICK_DEADZONE: float = 0.12
-const SPD_GAP_ABOVE_STICK: float = 12.0
+const SPD_GAP_ABOVE_STICK: float = 14.0
+const XP_TOP_SAFE_PAD: float = 4.0
 
 const BASE_JUMP_RADIUS: float = 52.0
 const BASE_JUMP_HIT_PADDING: float = 12.0
@@ -66,6 +68,7 @@ var _device_base_scale: float = TABLET_BASE_SCALE
 var _settings_open: bool = false
 var _syncing_settings_ui: bool = false
 var _last_spd_tenths: int = -1
+var _last_spd_tier: int = -1
 
 var _stick_finger_id: int = -1
 var _stick_origin: Vector2 = Vector2.ZERO
@@ -391,6 +394,7 @@ func close_settings() -> void:
 		get_tree().paused = false
 	if _burst_button != null and not _game_over_active and not _level_up_active:
 		_burst_button.disabled = false
+	settings_closed.emit()
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -636,6 +640,7 @@ func _build_xp_bar() -> void:
 	_xp_value_label.name = "XpValueLabel"
 	_xp_value_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_xp_value_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_xp_value_label.offset_top = 2.0
 	_xp_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_xp_value_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_xp_value_label.add_theme_font_size_override("font_size", 13)
@@ -969,6 +974,12 @@ func _build_top_right_buttons() -> void:
 			spawn_burst_requested.emit()
 	)
 	_top_right_row.add_child(_burst_button)
+
+	var settings_spacer := Control.new()
+	settings_spacer.name = "DebugSettingsSpacer"
+	settings_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	settings_spacer.custom_minimum_size = Vector2(24.0, 1.0)
+	_top_right_row.add_child(settings_spacer)
 
 	_settings_button = Button.new()
 	_settings_button.name = "PauseSettingsButton"
@@ -1501,29 +1512,35 @@ func _layout_hud() -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 	var insets: Vector4 = _get_safe_insets()
 	var avail_w: float = maxf(vp_size.x - insets.x - insets.z, 320.0)
-	var top_bar_bottom: float = insets.y + XP_BAR_HEIGHT
+	var xp_top: float = insets.y + XP_TOP_SAFE_PAD
+	var top_bar_bottom: float = xp_top + XP_BAR_HEIGHT
 	_device_base_scale = _compute_device_base_scale(vp_size)
 
 	if _xp_bar_root != null:
-		_xp_bar_root.position = Vector2(insets.x, insets.y)
+		_xp_bar_root.position = Vector2(insets.x, xp_top)
 		_xp_bar_root.size = Vector2(avail_w, XP_BAR_HEIGHT)
 
 	if _xp_level_badge != null:
 		_xp_level_badge.position = Vector2.ZERO
 		_xp_level_badge.size = Vector2(72.0, XP_BAR_HEIGHT)
 
+	var stats_bottom: float = top_bar_bottom + 12.0
 	if _stats_panel != null:
 		_stats_panel.position = Vector2(insets.x + 18.0, top_bar_bottom + 12.0)
+		var stats_sz: Vector2 = _stats_panel.get_combined_minimum_size()
+		_stats_panel.size = stats_sz
+		stats_bottom = _stats_panel.position.y + stats_sz.y
 
 	if _spd_panel != null:
 		var spd_size: Vector2 = _spd_panel.get_combined_minimum_size()
 		var stick_rect: Rect2 = get_stick_visual_rect(vp_size)
 		_spd_panel.position = Vector2(
 			stick_rect.position.x,
-			maxf(top_bar_bottom + 12.0, stick_rect.position.y - SPD_GAP_ABOVE_STICK - spd_size.y)
+			maxf(stats_bottom + 12.0, stick_rect.position.y - SPD_GAP_ABOVE_STICK - spd_size.y)
 		)
 		_spd_panel.size = spd_size
 
+	var center_bottom: float = top_bar_bottom + 68.0
 	if _top_center_box != null:
 		var box_w: float = clampf(avail_w * 0.24, 196.0, 260.0)
 		if _hp_bar_container != null:
@@ -1533,6 +1550,23 @@ func _layout_hud() -> void:
 		var center_x: float = insets.x + (avail_w - box_w) * 0.5
 		_top_center_box.position = Vector2(center_x, top_bar_bottom + 10.0)
 		_top_center_box.size = Vector2(box_w, 58.0)
+		center_bottom = _top_center_box.position.y + _top_center_box.size.y
+
+	var shrine_bottom: float = maxf(stats_bottom, center_bottom)
+	if _shrine_bar_panel != null:
+		var s_size: Vector2 = _shrine_bar_panel.get_combined_minimum_size()
+		var s_x: float = insets.x + (avail_w - s_size.x) * 0.5
+		var s_y: float = maxf(stats_bottom, center_bottom) + 12.0
+		_shrine_bar_panel.position = Vector2(s_x, s_y)
+		_shrine_bar_panel.size = s_size
+		shrine_bottom = s_y + s_size.y
+
+	if _toast_panel != null:
+		var t_size: Vector2 = _toast_panel.get_combined_minimum_size()
+		var t_x: float = insets.x + (avail_w - t_size.x) * 0.5
+		var t_y: float = shrine_bottom + 10.0
+		_toast_panel.position = Vector2(t_x, t_y)
+		_toast_panel.size = t_size
 
 	if _top_right_row != null:
 		var row_size: Vector2 = _top_right_row.get_combined_minimum_size()
@@ -1789,13 +1823,33 @@ func _update_spd_text(force: bool) -> void:
 	if _spd_label == null:
 		return
 	var spd: float = 0.0
-	if _tracked_player != null and _tracked_player.has_method("get_horizontal_speed"):
-		spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
+	var max_spd: float = PlayerController.BASE_MOVE_SPEED
+	if _tracked_player != null:
+		if _tracked_player.has_method("get_horizontal_speed"):
+			spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
+		var mult_val = _tracked_player.get("move_speed_mult")
+		if mult_val != null:
+			max_spd = maxf(PlayerController.BASE_MOVE_SPEED * float(mult_val), 0.01)
+	var ratio: float = spd / max_spd
+	var tier: int = 2 if ratio > 2.0 else (1 if ratio > 1.3 else 0)
 	var tenths: int = int(round(spd * 10.0))
-	if not force and tenths == _last_spd_tenths:
+	if not force and tenths == _last_spd_tenths and tier == _last_spd_tier:
 		return
 	_last_spd_tenths = tenths
+	_last_spd_tier = tier
 	_spd_label.text = "SPD %4.1f" % (float(tenths) * 0.1)
+	var tier_col: Color
+	if tier == 2:
+		tier_col = Color(1.0, 0.28, 0.92, 1.0) # Electric magenta (> 2.0x)
+	elif tier == 1:
+		tier_col = Color(0.28, 0.95, 1.0, 1.0) # Bright cyan (> 1.3x)
+	else:
+		tier_col = Color(0.96, 0.98, 1.0, 0.96) # Crisp white base jog
+	_spd_label.add_theme_color_override("font_color", tier_col)
+	if _spd_panel != null:
+		var sb := _spd_panel.get_theme_stylebox("panel") as StyleBoxFlat
+		if sb != null:
+			sb.border_color = Color(tier_col.r, tier_col.g, tier_col.b, 0.55 if tier > 0 else 0.28)
 
 
 func _update_health_visual() -> void:

@@ -11,10 +11,9 @@ const MAX_PIERCE_TRACK: int = 8
 
 const KILL_AURA_HEIGHT_OFFSET: float = 0.30
 const KILL_AURA_VERTICAL_TOLERANCE: float = 2.8
-const KILL_AURA_ROT_SPEED: float = 0.65
-const KILL_AURA_SHARD_ROT_SPEED: float = 1.15
-const KILL_AURA_PULSE_FLASH_TIME: float = 0.24
-const KILL_AURA_SHARD_COUNT: int = KillAura.SHARD_COUNT
+const KILL_AURA_ROT_SPEED: float = 0.55
+const KILL_AURA_PULSE_FLASH_TIME: float = 0.22
+const KILL_AURA_NORMAL_LERP_SPEED: float = 12.0
 
 const SLAM_RING_DURATION: float = 0.34
 const SLAM_RING_HEIGHT_OFFSET: float = 0.18
@@ -27,9 +26,9 @@ const SLASH_EDGE_COLOR := Color(1.0, 1.0, 1.0)
 const HIT_SPARK_COLOR := Color(0.75, 0.98, 1.0)
 const KILL_SPARK_COLOR := Color(1.0, 0.84, 0.26)
 const KILL_SPARK_ALT_COLOR := Color(1.0, 0.97, 0.90)
-const AURA_VIOLET_COLOR := Color(0.6588, 0.2196, 1.0)   # #A838FF
-const AURA_MAGENTA_COLOR := Color(1.0, 0.2314, 0.7843)  # #FF3BC8
-const AURA_HIGHLIGHT_COLOR := Color(1.0, 0.8392, 1.0)   # #FFD6FF
+const AURA_ICY_COLOR := Color(0.4863, 0.7843, 1.0)       # #7CC8FF
+const AURA_WISPY_COLOR := Color(0.5333, 0.8157, 1.0)     # #88D0FF
+const AURA_HIGHLIGHT_COLOR := Color(0.8471, 0.9529, 1.0) # #D8F3FF
 const SLAM_COLOR := Color(0.3686, 0.9647, 1.0) # #5EF6FF
 const SLAM_LAND_COLOR := Color(1.0, 0.88, 0.28)
 
@@ -88,7 +87,6 @@ var _aura_damage: float = 12.0
 var _aura_knockback: float = 7.5
 var _aura_pulse_timer: float = 0.0
 var _aura_angle: float = 0.0
-var _aura_shard_angle: float = 0.0
 var _aura_pulse_flash: float = 0.0
 var _aura_smoothed_normal: Vector3 = Vector3.UP
 
@@ -114,8 +112,8 @@ var _spark_mm: MultiMesh
 var _aura_tex: ImageTexture
 var _aura_mat: StandardMaterial3D
 var _aura_mesh: MeshInstance3D
-var _aura_shards_mmi: MultiMeshInstance3D
-var _aura_shards_mm: MultiMesh
+var _aura_rim_mesh: MeshInstance3D
+var _aura_rim_mat: ShaderMaterial
 var _slam_ring_mesh: MeshInstance3D
 var _slam_ring_mat: StandardMaterial3D
 
@@ -396,10 +394,8 @@ func _build_crescent_slash_mesh() -> ArrayMesh:
 
 
 func _build_kill_aura() -> void:
-	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
-
-	# Draw call 1: Unshaded pixel-art violet-magenta intricate arcane mana circle quad.
-	_aura_tex = KillAura.build_mana_circle_texture()
+	# Draw call 1: Unshaded 128x128 nearest-neighbor pixelated icy-blue double ring quad (clear center).
+	_aura_tex = KillAura.build_pixel_ring_texture()
 
 	_aura_mat = StandardMaterial3D.new()
 	_aura_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -408,7 +404,7 @@ func _build_kill_aura() -> void:
 	_aura_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_aura_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	_aura_mat.albedo_texture = _aura_tex
-	_aura_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.90)
+	_aura_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.94)
 	_aura_mat.roughness = 1.0
 	_aura_mat.metallic = 0.0
 
@@ -421,31 +417,16 @@ func _build_kill_aura() -> void:
 	_aura_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_aura_mesh)
 
-	# Draw call 2: 6 small orbiting glowing violet-magenta diamond rune shards in 1 MultiMeshInstance3D.
-	var shard_mat := StandardMaterial3D.new()
-	shard_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shard_mat.vertex_color_use_as_albedo = true
-	shard_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	shard_mat.albedo_color = Color(1.18, 1.05, 1.22, 1.0)
-	shard_mat.roughness = 1.0
-	shard_mat.metallic = 0.0
-
-	_aura_shards_mm = MultiMesh.new()
-	_aura_shards_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_aura_shards_mm.use_colors = true
-	_aura_shards_mm.mesh = KillAura.build_rune_shard_mesh()
-	_aura_shards_mm.instance_count = KILL_AURA_SHARD_COUNT
-	for i: int in range(KILL_AURA_SHARD_COUNT):
-		_aura_shards_mm.set_instance_color(i, AURA_MAGENTA_COLOR if (i & 1) == 0 else AURA_VIOLET_COLOR)
-	_aura_shards_mm.visible_instance_count = KILL_AURA_SHARD_COUNT if kill_aura_level > 0 else 0
-
-	_aura_shards_mmi = MultiMeshInstance3D.new()
-	_aura_shards_mmi.name = "KillAuraShardsMultiMesh"
-	_aura_shards_mmi.multimesh = _aura_shards_mm
-	_aura_shards_mmi.material_override = shard_mat
-	_aura_shards_mmi.custom_aabb = arena_aabb
-	_aura_shards_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_aura_shards_mmi)
+	# Draw call 2: Lightweight short flared wispy icy-blue energy rim along the outer perimeter.
+	_aura_rim_mat = KillAura.build_wispy_rim_material()
+	_aura_rim_mesh = MeshInstance3D.new()
+	_aura_rim_mesh.name = "KillAuraWispyRim"
+	_aura_rim_mesh.mesh = KillAura.build_wispy_rim_mesh()
+	_aura_rim_mesh.material_override = _aura_rim_mat
+	_aura_rim_mesh.top_level = true
+	_aura_rim_mesh.visible = kill_aura_level > 0
+	_aura_rim_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_aura_rim_mesh)
 
 
 func get_kill_aura_texture() -> ImageTexture:
@@ -456,8 +437,12 @@ func get_kill_aura_mesh() -> MeshInstance3D:
 	return _aura_mesh
 
 
-func get_kill_aura_shards() -> MultiMeshInstance3D:
-	return _aura_shards_mmi
+func get_kill_aura_rim_mesh() -> MeshInstance3D:
+	return _aura_rim_mesh
+
+
+func get_kill_aura_smoothed_normal() -> Vector3:
+	return _aura_smoothed_normal
 
 
 func get_kill_aura_radius() -> float:
@@ -547,10 +532,10 @@ func _sync_multimesh_counts() -> void:
 		_bolt_mm.visible_instance_count = proj_active_count
 	if _spark_mm != null:
 		_spark_mm.visible_instance_count = spark_active_count
-	if _aura_shards_mm != null:
-		_aura_shards_mm.visible_instance_count = KILL_AURA_SHARD_COUNT if kill_aura_level > 0 else 0
 	if _aura_mesh != null:
 		_aura_mesh.visible = kill_aura_level > 0
+	if _aura_rim_mesh != null:
+		_aura_rim_mesh.visible = kill_aura_level > 0
 
 
 func prepare_warmup(front_pos: Vector3) -> void:
@@ -566,10 +551,9 @@ func prepare_warmup(front_pos: Vector3) -> void:
 	if _aura_mesh != null:
 		_aura_mesh.global_transform = xf
 		_aura_mesh.visible = true
-	if _aura_shards_mm != null:
-		_aura_shards_mm.set_instance_transform(0, xf)
-		_aura_shards_mm.set_instance_color(0, AURA_MAGENTA_COLOR)
-		_aura_shards_mm.visible_instance_count = maxi(_aura_shards_mm.visible_instance_count, 1)
+	if _aura_rim_mesh != null:
+		_aura_rim_mesh.global_transform = xf
+		_aura_rim_mesh.visible = true
 	if _slam_ring_mesh != null:
 		_slam_ring_mesh.global_transform = xf
 		_slam_ring_mesh.visible = true
@@ -586,7 +570,6 @@ func reset_pool() -> void:
 	spark_active_count = 0
 	fire_cooldown = 0.0
 	_aura_angle = 0.0
-	_aura_shard_angle = 0.0
 	_aura_pulse_timer = 0.0
 	_aura_pulse_flash = 0.0
 	_aura_smoothed_normal = Vector3.UP
@@ -598,6 +581,8 @@ func reset_pool() -> void:
 	shrine_damage_mult = 1.0
 	if _aura_mesh != null:
 		_aura_mesh.visible = false
+	if _aura_rim_mesh != null:
+		_aura_rim_mesh.visible = false
 	if _slam_ring_mesh != null:
 		_slam_ring_mesh.visible = false
 	apply_upgrades(UpgradeConfig.default_levels())
@@ -705,12 +690,19 @@ func _sort_indices_desc(arr: Array[int]) -> void:
 		arr[j + 1] = key
 
 
-func step_combat(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fallback_dir: Vector3 = Vector3.FORWARD) -> void:
+func step_combat(
+	dt: float,
+	player_pos: Vector3,
+	enemy_pool: EnemyPool,
+	fallback_dir: Vector3 = Vector3.FORWARD,
+	is_grounded: bool = true,
+	floor_normal: Vector3 = Vector3.UP
+) -> void:
 	if enemy_pool == null:
 		return
 
 	_step_bonk_bolts(dt, player_pos, enemy_pool, fallback_dir)
-	_step_kill_aura(dt, player_pos, enemy_pool)
+	_step_kill_aura(dt, player_pos, enemy_pool, is_grounded, floor_normal)
 	_step_jump_slam(dt, player_pos, enemy_pool)
 	_step_sparks(dt)
 	_sync_multimesh_counts()
@@ -846,22 +838,31 @@ func _build_normal_basis(normal: Vector3) -> Basis:
 	return Basis(x_axis, up_n, z_axis)
 
 
-func _step_kill_aura(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+func _step_kill_aura(
+	dt: float,
+	player_pos: Vector3,
+	enemy_pool: EnemyPool,
+	is_grounded: bool = true,
+	floor_normal: Vector3 = Vector3.UP
+) -> void:
 	if kill_aura_level <= 0:
 		if _aura_mesh != null:
 			_aura_mesh.visible = false
-		if _aura_shards_mm != null:
-			_aura_shards_mm.visible_instance_count = 0
+		if _aura_rim_mesh != null:
+			_aura_rim_mesh.visible = false
 		return
 
-	# Advance slow clockwise mana circle rotation and outer rune shard orbit.
+	# Advance smooth rotation of the pixelated double ring (and its 3-gap dashed inner ring).
 	_aura_angle = fmod(_aura_angle + KILL_AURA_ROT_SPEED * dt, TAU)
-	_aura_shard_angle = fmod(_aura_shard_angle + KILL_AURA_SHARD_ROT_SPEED * dt, TAU)
 	if _aura_pulse_flash > 0.0:
 		_aura_pulse_flash = maxf(_aura_pulse_flash - dt, 0.0)
 
-	# Follow Gladius's legs/lower body cleanly (stays horizontal through jumps, double-jumps, slides, and cliff launches).
-	_aura_smoothed_normal = Vector3.UP
+	# Keep aura attached directly to Gladius's legs (local y = +0.30m; never pinned to ground Y when airborne).
+	var target_up: Vector3 = floor_normal.normalized() if (is_grounded and floor_normal.length_squared() > 0.01) else Vector3.UP
+	if target_up.y < 0.25:
+		target_up = Vector3.UP
+	var n_blend: float = 1.0 - exp(-KILL_AURA_NORMAL_LERP_SPEED * maxf(dt, 0.0))
+	_aura_smoothed_normal = _aura_smoothed_normal.slerp(target_up, n_blend).normalized()
 	var center_pos := Vector3(player_pos.x, player_pos.y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
 
 	# Pulse damage tick.
@@ -874,41 +875,31 @@ func _step_kill_aura(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> v
 		_execute_kill_aura_pulse(player_pos, enemy_pool)
 
 	var pulse_t: float = clampf(_aura_pulse_flash / KILL_AURA_PULSE_FLASH_TIME, 0.0, 1.0)
-	var pulse_scale: float = 1.0 + 0.11 * sin(pulse_t * PI)
+	var pulse_scale: float = 1.0 + 0.08 * sin(pulse_t * PI)
 	var cur_radius: float = _aura_radius * pulse_scale
 
-	var align_basis: Basis = Basis.IDENTITY
-	# Negative angle around +Y rotates clockwise when viewed from above.
-	var circle_basis: Basis = Basis(Vector3.UP, -_aura_angle).scaled_local(
+	var align_basis: Basis = _build_normal_basis(_aura_smoothed_normal)
+	# Negative angle around local +Y rotates clockwise when viewed from above.
+	var circle_basis: Basis = (align_basis * Basis(Vector3.UP, -_aura_angle)).scaled_local(
 		Vector3(cur_radius, 1.0, cur_radius)
+	)
+	var rim_basis: Basis = (align_basis * Basis(Vector3.UP, _aura_angle * 0.45)).scaled_local(
+		Vector3(cur_radius, 1.0 + 0.14 * pulse_t, cur_radius)
 	)
 
 	if _aura_mesh != null:
 		_aura_mesh.visible = true
 		_aura_mesh.global_transform = Transform3D(circle_basis, center_pos)
 	if _aura_mat != null:
-		var r_boost: float = 1.0 + 0.72 * pulse_t
-		var g_boost: float = 1.0 + 0.38 * pulse_t
-		var b_boost: float = 1.0 + 0.78 * pulse_t
-		var alpha: float = lerpf(0.88, 1.0, pulse_t)
-		_aura_mat.albedo_color = Color(r_boost, g_boost, b_boost, alpha)
+		var boost: float = 1.0 + 0.58 * pulse_t
+		var alpha: float = lerpf(0.90, 1.0, pulse_t)
+		_aura_mat.albedo_color = Color(boost, boost * 1.02, boost * 1.08, alpha)
 
-	if _aura_shards_mm != null:
-		_aura_shards_mm.visible_instance_count = KILL_AURA_SHARD_COUNT
-		var shard_ring_r: float = cur_radius * 0.96
-		for si: int in range(KILL_AURA_SHARD_COUNT):
-			var ang: float = _aura_shard_angle + (float(si) / float(KILL_AURA_SHARD_COUNT)) * TAU
-			var local_off := Vector3(cos(ang) * shard_ring_r, 0.22 + sin(_aura_shard_angle * 2.4 + float(si) * 1.1) * 0.10, sin(ang) * shard_ring_r)
-			var world_off: Vector3 = align_basis * local_off
-			var s_scale: float = (0.95 + 0.25 * pulse_t) * (1.0 + 0.08 * sin(ang * 2.0 + _aura_angle * 3.0))
-			var shard_basis: Basis = (align_basis * Basis.from_euler(Vector3(0.0, -ang * 2.0, 0.0))).scaled_local(Vector3.ONE * s_scale)
-			_aura_shards_mm.set_instance_transform(si, Transform3D(shard_basis, center_pos + world_off))
-			if pulse_t > 0.35:
-				_aura_shards_mm.set_instance_color(si, AURA_HIGHLIGHT_COLOR)
-			elif (si & 1) == 0:
-				_aura_shards_mm.set_instance_color(si, AURA_MAGENTA_COLOR)
-			else:
-				_aura_shards_mm.set_instance_color(si, AURA_VIOLET_COLOR)
+	if _aura_rim_mesh != null:
+		_aura_rim_mesh.visible = true
+		_aura_rim_mesh.global_transform = Transform3D(rim_basis, center_pos)
+	if _aura_rim_mat != null:
+		_aura_rim_mat.set_shader_parameter("pulse_boost", pulse_t)
 
 
 func _execute_kill_aura_pulse(player_pos: Vector3, enemy_pool: EnemyPool) -> void:
@@ -1075,9 +1066,9 @@ func _step_sparks(dt: float) -> void:
 			elif spark_style[si] == 2:
 				var mod3: int = si % 3
 				if mod3 == 0:
-					_spark_mm.set_instance_color(si, AURA_MAGENTA_COLOR)
+					_spark_mm.set_instance_color(si, AURA_ICY_COLOR)
 				elif mod3 == 1:
-					_spark_mm.set_instance_color(si, AURA_VIOLET_COLOR)
+					_spark_mm.set_instance_color(si, AURA_WISPY_COLOR)
 				else:
 					_spark_mm.set_instance_color(si, AURA_HIGHLIGHT_COLOR)
 			else:
