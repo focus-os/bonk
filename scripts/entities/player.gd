@@ -18,6 +18,11 @@ const UPHILL_MAX_PENALTY: float = 1.4
 const ACCEL_GROUND: float = 58.0
 const DECEL_GROUND: float = 46.0
 const OVER_SPEED_GROUND_DECEL: float = 12.0
+const REVERSE_BRAKE_EXP: float = 8.5
+const REVERSE_BRAKE_DECEL: float = 34.0
+const AIR_REVERSE_BRAKE_EXP: float = 2.0
+const AIR_REVERSE_BRAKE_DECEL: float = 18.0
+const WALKABLE_SLOPE_COS: float = 0.819152
 const ACCEL_AIR: float = 32.0
 const AIR_STRAFE_TURN_RATE: float = 3.8
 const MOMENTUM_SOFT_CAP_MULT: float = 2.60
@@ -782,43 +787,60 @@ func _physics_process(delta: float) -> void:
 			slide_puff_requested.emit(global_position, _slide_dir)
 	else:
 		_slide_puff_timer = 0.0
+		var is_walkable_slope: bool = normal.y >= WALKABLE_SLOPE_COS
 		var target_speed: float = effective_base_speed * input_len
 		if input_len > 0.05:
 			var slope_align: float = down_slope.dot(move_dir)
 			if slope_align > 0.0:
 				target_speed += minf(slope_align * 9.5, DOWNHILL_MAX_BOOST) * input_len
-			else:
+			elif not is_walkable_slope:
 				target_speed = maxf(target_speed + maxf(slope_align * 5.0, -UPHILL_MAX_PENALTY) * input_len, 3.8 * input_len)
 
 		var target_horiz_2d: Vector2 = move_dir_2d * target_speed
+		var vel_dir_dot: float = (_horiz_vel / horiz_speed).dot(move_dir_2d) if (input_len > 0.25 and horiz_speed > 0.25) else 1.0
 		if _grounded:
-			# Apply normal ground friction outside bhop grace window (and skip on same-tick slide-jump handoff).
-			var slide_jump_handoff: bool = was_sliding_prev and _jump_buffer_timer > 0.0
-			if _bhop_grace_timer <= 0.0 and not slide_jump_handoff:
-				var accel_g: float
-				if input_len <= 0.05:
-					accel_g = DECEL_GROUND
-				elif horiz_speed > target_speed + 0.5:
-					accel_g = OVER_SPEED_GROUND_DECEL
-				else:
-					accel_g = ACCEL_GROUND
-				_horiz_vel = _horiz_vel.move_toward(target_horiz_2d, accel_g * dt)
-			elif input_len > 0.05 and horiz_speed > 0.4:
-				# Inside bhop grace window: preserve momentum on flat/downhill, bleed if cutting sharply uphill.
-				var cur_dir: Vector2 = _horiz_vel / horiz_speed
-				var ang_diff: float = cur_dir.angle_to(move_dir_2d)
-				var max_turn: float = AIR_STRAFE_TURN_RATE * dt
-				var steered_dir: Vector2 = cur_dir.rotated(clampf(ang_diff, -max_turn, max_turn))
-				var g_vec_g := Vector3(0.0, GRAVITY * SLIDE_GRAVITY_SCALE, 0.0)
-				var slope_g: Vector3 = g_vec_g - normal * g_vec_g.dot(normal)
-				var up_align: float = Vector2(slope_g.x, slope_g.z).dot(steered_dir)
-				var preserved_spd: float = maxf(horiz_speed, target_speed)
-				if up_align < -1.5:
-					preserved_spd = maxf(target_speed, preserved_spd + up_align * 0.85 * dt)
-				_horiz_vel = steered_dir * preserved_spd
+			var is_reversing: bool = input_len > 0.25 and horiz_speed > 0.25 and vel_dir_dot < -0.35
+			if is_reversing:
+				# Cancel bhop landing grace on frame 1 so uncrouched reverse braking halts crisply at shrines.
+				_bhop_grace_timer = 0.0
+				_bhop_chain_count = 0
+				var brake_spd: float = horiz_speed * exp(-REVERSE_BRAKE_EXP * dt)
+				brake_spd = maxf(brake_spd - REVERSE_BRAKE_DECEL * dt, 0.0)
+				_horiz_vel = (_horiz_vel / horiz_speed) * brake_spd
+			else:
+				# Apply normal ground friction outside bhop grace window (and skip on same-tick slide-jump handoff).
+				var slide_jump_handoff: bool = was_sliding_prev and _jump_buffer_timer > 0.0
+				if _bhop_grace_timer <= 0.0 and not slide_jump_handoff:
+					var accel_g: float
+					if input_len <= 0.05:
+						accel_g = DECEL_GROUND
+					elif horiz_speed > target_speed + 0.5:
+						accel_g = OVER_SPEED_GROUND_DECEL
+					else:
+						accel_g = ACCEL_GROUND
+					_horiz_vel = _horiz_vel.move_toward(target_horiz_2d, accel_g * dt)
+				elif input_len > 0.05 and horiz_speed > 0.4:
+					# Inside bhop grace window: preserve momentum on flat/downhill/walkable ramps, bleed only on steep (>35 deg) uphill.
+					var cur_dir: Vector2 = _horiz_vel / horiz_speed
+					var ang_diff: float = cur_dir.angle_to(move_dir_2d)
+					var max_turn: float = AIR_STRAFE_TURN_RATE * dt
+					var steered_dir: Vector2 = cur_dir.rotated(clampf(ang_diff, -max_turn, max_turn))
+					var preserved_spd: float = maxf(horiz_speed, target_speed)
+					if not is_walkable_slope:
+						var g_vec_g := Vector3(0.0, GRAVITY * SLIDE_GRAVITY_SCALE, 0.0)
+						var slope_g: Vector3 = g_vec_g - normal * g_vec_g.dot(normal)
+						var up_align: float = Vector2(slope_g.x, slope_g.z).dot(steered_dir)
+						if up_align < -1.5:
+							preserved_spd = maxf(target_speed, preserved_spd + up_align * 0.85 * dt)
+					_horiz_vel = steered_dir * preserved_spd
 		else:
-			# Airborne: zero ground friction! Smoothly curve momentum with air-strafing without killing speed.
-			if input_len > 0.05:
+			# Airborne: modest reverse air-brake assist only when pulling strictly backward (dot < -0.60);
+			# otherwise zero ground friction and untouched air-strafing.
+			if input_len > 0.25 and horiz_speed > 0.25 and vel_dir_dot < -0.60:
+				var air_brake_spd: float = horiz_speed * exp(-AIR_REVERSE_BRAKE_EXP * dt)
+				air_brake_spd = maxf(air_brake_spd - AIR_REVERSE_BRAKE_DECEL * dt, 0.0)
+				_horiz_vel = (_horiz_vel / horiz_speed) * air_brake_spd
+			elif input_len > 0.05:
 				if horiz_speed > effective_base_speed * 0.95:
 					var cur_dir: Vector2 = _horiz_vel / horiz_speed
 					var ang_diff: float = cur_dir.angle_to(move_dir_2d)

@@ -566,7 +566,7 @@ static func resolve_horizontal_move(
 	# Resolve X axis independently for smooth wall sliding.
 	if absf(clamped_to_x - res_x) > 0.00001:
 		var cand_hx: float = _max_footprint_height(clamped_to_x, res_z, radius)
-		if cand_hx <= limit_y:
+		if cand_hx <= limit_y or _is_walkable_ramp_step(res_x, res_z, clamped_to_x, res_z, current_y, radius, max_step_up, cand_hx):
 			res_x = clamped_to_x
 		else:
 			var from_hx: float = _max_footprint_height(res_x, res_z, radius)
@@ -588,7 +588,7 @@ static func resolve_horizontal_move(
 	# Resolve Z axis independently against updated res_x.
 	if absf(clamped_to_z - res_z) > 0.00001:
 		var cand_hz: float = _max_footprint_height(res_x, clamped_to_z, radius)
-		if cand_hz <= limit_y:
+		if cand_hz <= limit_y or _is_walkable_ramp_step(res_x, res_z, res_x, clamped_to_z, current_y, radius, max_step_up, cand_hz):
 			res_z = clamped_to_z
 		else:
 			var from_hz: float = _max_footprint_height(res_x, res_z, radius)
@@ -608,6 +608,60 @@ static func resolve_horizontal_move(
 				res_z = lo
 
 	return Vector2(clampf(res_x, -bound, bound), clampf(res_z, -bound, bound))
+
+
+static func _is_walkable_ramp_step(
+	from_x: float,
+	from_z: float,
+	cand_x: float,
+	cand_z: float,
+	current_y: float,
+	radius: float,
+	max_step_up: float,
+	cand_h: float
+) -> bool:
+	var dx: float = cand_x - from_x
+	var dz: float = cand_z - from_z
+	var step_d: float = sqrt(dx * dx + dz * dz)
+	if step_d <= 0.00001:
+		return false
+	var dir_x: float = dx / step_d
+	var dir_z: float = dz / step_d
+	var from_c: float = get_height(from_x, from_z)
+	var cand_c: float = get_height(cand_x, cand_z)
+	var max_walk_tan: float = 0.72
+	var max_seg_tan: float = 0.75
+	var min_walk_ny: float = 0.80
+	var ref_y: float = maxf(current_y, from_c)
+	if cand_c > ref_y + maxf(max_step_up, step_d * max_walk_tan + 0.08):
+		return false
+	if cand_h > ref_y + maxf(max_step_up, (step_d + radius) * max_walk_tan + 0.12):
+		return false
+	if get_normal(cand_x, cand_z).y < min_walk_ny:
+		return false
+	var mid_x: float = (from_x + cand_x) * 0.5
+	var mid_z: float = (from_z + cand_z) * 0.5
+	var mid_c: float = get_height(mid_x, mid_z)
+	var half_step_lim: float = step_d * 0.5 * max_seg_tan + 0.12
+	if mid_c - from_c > half_step_lim or cand_c - mid_c > half_step_lim:
+		return false
+	var half_r: float = radius * 0.5
+	var front_mid_x: float = cand_x + dir_x * half_r
+	var front_mid_z: float = cand_z + dir_z * half_r
+	var front_edge_x: float = cand_x + dir_x * radius
+	var front_edge_z: float = cand_z + dir_z * radius
+	var front_mid_c: float = get_height(front_mid_x, front_mid_z)
+	var front_edge_c: float = get_height(front_edge_x, front_edge_z)
+	if front_edge_c < from_c + 0.05:
+		return false
+	if cand_h > maxf(front_edge_c, cand_c) + 0.30:
+		return false
+	var half_r_lim: float = half_r * max_seg_tan + 0.12
+	if front_mid_c - cand_c > half_r_lim or front_edge_c - front_mid_c > half_r_lim:
+		return false
+	if get_normal(front_mid_x, front_mid_z).y < min_walk_ny:
+		return false
+	return true
 
 
 # ==============================================================================

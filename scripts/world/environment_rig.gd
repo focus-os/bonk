@@ -22,8 +22,9 @@ static func apply_daylight_preset(
 	var sky_mat := ProceduralSkyMaterial.new()
 	sky_mat.sky_top_color = Color(0.24, 0.52, 0.84)
 	sky_mat.sky_horizon_color = Color(0.56, 0.76, 0.86)
-	sky_mat.ground_horizon_color = Color(0.42, 0.62, 0.74)
-	sky_mat.ground_bottom_color = Color(0.18, 0.32, 0.44)
+	sky_mat.ground_horizon_color = sky_mat.sky_horizon_color
+	sky_mat.ground_bottom_color = Color(0.46, 0.66, 0.78)
+	sky_mat.ground_curve = 0.08
 	sky_mat.sun_angle_max = 18.0
 
 	var sky := Sky.new()
