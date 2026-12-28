@@ -102,7 +102,7 @@ const CAM_MAX_LAG_Y: float = 0.65
 const CAM_FOV: float = 75.0
 const CAM_BOOST_FOV: float = 90.0
 const CAM_FOV_LERP_SPEED: float = 8.5
-const CAM_FAR: float = 320.0
+const CAM_FAR: float = 420.0
 const AUTO_TURN_COOLDOWN: float = 0.45
 const AUTO_TURN_RATE: float = 1.0
 

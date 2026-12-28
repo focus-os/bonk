@@ -133,7 +133,7 @@ func _allocate() -> void:
 
 
 func _build_multimeshes() -> void:
-	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
+	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
 
 	var skel_mesh: ArrayMesh = load(SKELETON_MESH_PATH)
 	if skel_mesh == null:
@@ -407,16 +407,17 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 
 	var use_forward: bool = is_moving and (_rng.randf() < FORWARD_SPAWN_CHANCE)
 	var best_pos := Vector2(player_pos.x, player_pos.z)
-	var best_slope: float = 999.0
+	var best_score: float = 999999.0
 	var found_valid: bool = false
+	var max_tier_dy: float = TerrainMath.STEP_HEIGHT * 1.15
 
-	for attempt: int in range(14):
+	for attempt: int in range(20):
 		var angle: float
 		var ring_dist: float
-		if attempt < 10 and use_forward:
+		if attempt < 12 and use_forward:
 			angle = base_angle + _rng.randf_range(-half_arc_rad, half_arc_rad)
 			ring_dist = _rng.randf_range(FORWARD_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
-		elif attempt < 10 and is_moving:
+		elif attempt < 12 and is_moving:
 			# Trailing/flanking arc outside the ±80° forward cone.
 			var side_off: float = _rng.randf_range(half_arc_rad, PI)
 			if _rng.randf() < 0.5:
@@ -424,7 +425,7 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 			angle = base_angle + side_off
 			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FLANK_SPAWN_MAX_DIST)
 		else:
-			# Stationary fallback or slope-escape fallback across 360°.
+			# Stationary fallback or slope/tier-escape fallback across 360°.
 			angle = _rng.randf_range(0.0, TAU)
 			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
 
@@ -432,7 +433,7 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 		var sz: float = player_pos.z + sin(angle) * ring_dist
 		var r_sq: float = sx * sx + sz * sz
 		if r_sq > max_r_sq:
-			if attempt < 10:
+			if attempt < 12:
 				continue
 			var inv: float = max_r / sqrt(r_sq)
 			sx *= inv
@@ -440,23 +441,26 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 
 		var pdx: float = sx - player_pos.x
 		var pdz: float = sz - player_pos.z
-		if (pdx * pdx + pdz * pdz) < min_clear_sq and attempt < 10:
+		if (pdx * pdx + pdz * pdz) < min_clear_sq and attempt < 12:
 			continue
 
 		var slope_deg: float = TerrainMath.get_slope_degrees(sx, sz)
-		if slope_deg < best_slope:
-			best_slope = slope_deg
+		var cand_y: float = TerrainMath.get_height_at(sx, sz)
+		var dy: float = absf(cand_y - player_pos.y)
+		var score: float = slope_deg + dy * 1.5
+		if score < best_score:
+			best_score = score
 			best_pos = Vector2(sx, sz)
 
-		if slope_deg <= MAX_SPAWN_SLOPE_DEG:
+		if slope_deg <= MAX_SPAWN_SLOPE_DEG and dy <= max_tier_dy:
 			if is_moving:
-				if use_forward and attempt < 10:
+				if use_forward and attempt < 12:
 					total_forward_placements += 1
 				else:
 					total_flank_placements += 1
 			return Vector2(sx, sz)
 
-	# Guarantee placement inside arena even if every try hit a rocky ridge lip.
+	# Guarantee placement inside arena even if every try hit a steep cliff edge or 2+ tier drop.
 	if not found_valid:
 		var r_sq_b: float = best_pos.x * best_pos.x + best_pos.y * best_pos.y
 		if r_sq_b > max_r_sq:

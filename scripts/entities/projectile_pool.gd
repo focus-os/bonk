@@ -232,7 +232,7 @@ func trigger_jump_slam(player_pos: Vector3) -> bool:
 
 
 func _build_multimeshes() -> void:
-	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
+	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
 
 	# 1) Bonk Slash — glowing cyan-white crescent energy arcs in 1 MultiMeshInstance3D.
 	var bolt_mat := StandardMaterial3D.new()
@@ -396,7 +396,7 @@ func _build_crescent_slash_mesh() -> ArrayMesh:
 
 
 func _build_kill_aura() -> void:
-	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
+	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
 
 	# Draw call 1: Unshaded pixel-art violet-magenta intricate arcane mana circle quad.
 	_aura_tex = KillAura.build_mana_circle_texture()

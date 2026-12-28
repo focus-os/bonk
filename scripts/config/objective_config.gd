@@ -1,8 +1,8 @@
 class_name ObjectiveConfig
 extends RefCounted
 
-const CHARGE_SHRINE_COUNT: int = 8
-const GOLD_CHEST_COUNT: int = 14
+const CHARGE_SHRINE_COUNT: int = 10
+const GOLD_CHEST_COUNT: int = 18
 const BOSS_PORTAL_COUNT: int = 1
 
 const SHRINE_RADIUS: float = 3.2
@@ -19,17 +19,17 @@ const GOLD_DROP_MIN: int = 4
 const GOLD_DROP_MAX: int = 7
 
 # Procedural placement constraints (zero hardcoded map coordinates).
-const MIN_DIST_FROM_SPAWN: float = 26.0
-const MIN_DIST_BETWEEN_OBJECTIVES: float = 28.0
-const MAX_SLOPE_DEG: float = 16.0
-const FOOTPRINT_MAX_DY: float = 0.72
-const SHRINE_FOOTPRINT_RADIUS: float = 2.2
-const CHEST_FOOTPRINT_RADIUS: float = 1.4
-const PORTAL_FOOTPRINT_RADIUS: float = 3.2
-const SHRINE_CLEARANCE_RADIUS: float = 2.8
-const CHEST_CLEARANCE_RADIUS: float = 1.9
-const PORTAL_CLEARANCE_RADIUS: float = 3.8
-const PORTAL_MIN_DIST_FROM_SPAWN: float = 95.0
+const MIN_DIST_FROM_SPAWN: float = 46.0
+const MIN_DIST_BETWEEN_OBJECTIVES: float = 54.0
+const MAX_SLOPE_DEG: float = 10.0
+const FOOTPRINT_MAX_DY: float = 0.90
+const SHRINE_FOOTPRINT_RADIUS: float = 3.0
+const CHEST_FOOTPRINT_RADIUS: float = 1.6
+const PORTAL_FOOTPRINT_RADIUS: float = 3.6
+const SHRINE_CLEARANCE_RADIUS: float = 11.0
+const CHEST_CLEARANCE_RADIUS: float = 5.0
+const PORTAL_CLEARANCE_RADIUS: float = 11.0
+const PORTAL_MIN_DIST_FROM_SPAWN: float = 155.0
 
 const GROUND_COLLISION_LAYER_BIT: int = 1 << 7
 const OBSTACLE_COLLISION_LAYER_BIT: int = 1 << 8

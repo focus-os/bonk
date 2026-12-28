@@ -141,7 +141,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 
 	var all_placed_2d: Array[Vector2] = []
 
-	# 1) Spawn Boss Portal FIRST on higher ground so it claims the best elevated vista spot.
+	# 1) Spawn Boss Portal FIRST on high-tier (T3-T4) flat plateau >= 155m from spawn.
 	var portal_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
 		arena,
@@ -156,7 +156,11 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 			"footprint_radius": ObjectiveConfig.PORTAL_FOOTPRINT_RADIUS,
 			"prefer_highest": true,
 			"highest_pool_size": 48,
-			"max_attempts": 2400,
+			"require_flat_tile": true,
+			"min_tier": 3,
+			"cliff_margin": 6.5,
+			"avoid_ramp_apron": true,
+			"max_attempts": 4800,
 		}
 	)
 	if not portal_hits.is_empty():
@@ -165,7 +169,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(ppos.x, ppos.z))
 		_spawn_boss_portal(ppos, player_spawn)
 
-	# 2) Spawn 9 Charge Shrines spaced cleanly across the 360m arena.
+	# 2) Spawn 10 Charge Shrines spaced cleanly across the 504m arena on flat non-ramp tiles.
 	var shrine_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
 		arena,
@@ -175,10 +179,13 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		_rng,
 		{
 			"min_dist_from_spawn": ObjectiveConfig.MIN_DIST_FROM_SPAWN,
-			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES + 2.0,
+			"min_dist_between": ObjectiveConfig.MIN_DIST_BETWEEN_OBJECTIVES + 4.0,
 			"clearance_radius": ObjectiveConfig.SHRINE_CLEARANCE_RADIUS,
 			"footprint_radius": ObjectiveConfig.SHRINE_FOOTPRINT_RADIUS,
-			"max_attempts": 2400,
+			"require_flat_tile": true,
+			"cliff_margin": 6.5,
+			"avoid_ramp_apron": true,
+			"max_attempts": 4200,
 		}
 	)
 	for si: int in range(shrine_hits.size()):
@@ -187,7 +194,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(spos.x, spos.z))
 		_spawn_shrine(si, spos)
 
-	# 3) Spawn 15 Gold Chests spaced cleanly across the 360m arena.
+	# 3) Spawn 18 Gold Chests spaced cleanly across the 504m arena on flat non-ramp tiles.
 	var chest_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
 		arena,
@@ -196,11 +203,14 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d,
 		_rng,
 		{
-			"min_dist_from_spawn": 18.0,
-			"min_dist_between": 16.0,
+			"min_dist_from_spawn": 28.0,
+			"min_dist_between": 30.0,
 			"clearance_radius": ObjectiveConfig.CHEST_CLEARANCE_RADIUS,
 			"footprint_radius": ObjectiveConfig.CHEST_FOOTPRINT_RADIUS,
-			"max_attempts": 2400,
+			"require_flat_tile": true,
+			"cliff_margin": 4.2,
+			"avoid_ramp_apron": true,
+			"max_attempts": 4200,
 		}
 	)
 	for ci: int in range(chest_hits.size()):
@@ -729,9 +739,9 @@ func _build_beacon_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var segs: int = 8
-	var r_bot: float = 0.72
-	var r_top: float = 0.26
-	var h: float = 34.0
+	var r_bot: float = 0.78
+	var r_top: float = 0.30
+	var h: float = 48.0
 	var c_bot := Color(1.0, 1.0, 1.0, 1.0)
 	var c_top := Color(1.0, 1.0, 1.0, 0.0)
 	for i: int in range(segs):

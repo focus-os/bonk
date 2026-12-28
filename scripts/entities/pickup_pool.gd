@@ -91,7 +91,7 @@ func _allocate() -> void:
 
 
 func _build_multimesh() -> void:
-	var arena_aabb := AABB(Vector3(-125.0, -20.0, -125.0), Vector3(250.0, 60.0, 250.0))
+	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
 
 	var gem_mat := StandardMaterial3D.new()
 	gem_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED

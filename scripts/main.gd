@@ -42,6 +42,7 @@ func _ready() -> void:
 	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
 	arena.name = "ArenaBuilder"
+	arena.defer_props = true
 	add_child(arena)
 
 	map_objectives = MapObjectives.new()
@@ -199,6 +200,17 @@ func _physics_process(delta: float) -> void:
 	if _objectives_spawn_pending:
 		_objectives_spawn_pending = false
 		map_objectives.spawn_all(arena, TerrainMath.get_spawn_position())
+		var shrine_portal_2d: Array[Vector2] = []
+		var portal_pos: Vector3 = map_objectives.get_boss_portal_position()
+		if portal_pos != Vector3.ZERO:
+			shrine_portal_2d.append(Vector2(portal_pos.x, portal_pos.z))
+		for sp: Vector3 in map_objectives.get_shrine_positions():
+			shrine_portal_2d.append(Vector2(sp.x, sp.z))
+		var chest_2d: Array[Vector2] = []
+		for cp: Vector3 in map_objectives.get_chest_positions():
+			chest_2d.append(Vector2(cp.x, cp.z))
+		arena.set_objective_exclusions(shrine_portal_2d, chest_2d)
+		arena.populate_props()
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var dt: float = minf(delta, 0.05)

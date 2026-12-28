@@ -84,7 +84,7 @@ func _allocate() -> void:
 
 
 func _build_multimesh() -> void:
-	var arena_aabb := AABB(Vector3(-145.0, -25.0, -145.0), Vector3(290.0, 95.0, 290.0))
+	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
 
 	var puff_mat := StandardMaterial3D.new()
 	puff_mat.vertex_color_use_as_albedo = true

@@ -89,8 +89,12 @@ func sample_positions(
 	var footprint_r: float = float(options.get("footprint_radius", ObjectiveConfig.SHRINE_FOOTPRINT_RADIUS))
 	var footprint_max_dy: float = float(options.get("footprint_max_dy", ObjectiveConfig.FOOTPRINT_MAX_DY))
 	var prefer_highest: bool = bool(options.get("prefer_highest", false))
-	var highest_pool_size: int = int(options.get("highest_pool_size", 18))
-	var max_attempts: int = int(options.get("max_attempts", 900))
+	var highest_pool_size: int = int(options.get("highest_pool_size", 48))
+	var require_flat_tile: bool = bool(options.get("require_flat_tile", true))
+	var min_tier: int = int(options.get("min_tier", TerrainMath.MIN_TIER))
+	var cliff_margin: float = float(options.get("cliff_margin", 5.5))
+	var avoid_ramp_apron: bool = bool(options.get("avoid_ramp_apron", true))
+	var max_attempts: int = clampi(int(options.get("max_attempts", 3600)), 1, 8000)
 	var ground_mask: int = int(options.get("ground_mask", ObjectiveConfig.GROUND_COLLISION_LAYER_BIT))
 	var obstacle_mask: int = int(options.get("obstacle_mask", ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT))
 
@@ -117,13 +121,18 @@ func sample_positions(
 	var desired_pool: int = highest_pool_size if prefer_highest else 1
 
 	var cur_min_other: float = min_dist_other
+	var cur_min_tier: int = min_tier
+	var cur_cliff_margin: float = cliff_margin
 	var relax_pass: int = 0
+	var total_attempts: int = 0
+	var max_total_attempts: int = max_attempts * 4
 
-	while results.size() < count and relax_pass < 3:
+	while results.size() < count and relax_pass < 4 and total_attempts < max_total_attempts:
 		var attempts: int = 0
 		best_candidates.clear()
-		while attempts < max_attempts:
+		while attempts < max_attempts and total_attempts < max_total_attempts:
 			attempts += 1
+			total_attempts += 1
 			var x: float = rng.randf_range(rect.position.x, rect.position.x + rect.size.x)
 			var z: float = rng.randf_range(rect.position.y, rect.position.y + rect.size.y)
 			var p2 := Vector2(x, z)
@@ -136,6 +145,21 @@ func sample_positions(
 			if _is_too_close(p2, placed_2d, cur_min_other):
 				last_separation_rejects += 1
 				continue
+
+			if require_flat_tile:
+				var gx: int = TerrainMath.world_to_tile_x(x)
+				var gz: int = TerrainMath.world_to_tile_z(z)
+				if not TerrainMath.is_flat_tile(gx, gz):
+					last_slope_rejects += 1
+					continue
+				if TerrainMath.get_tier(gx, gz) < cur_min_tier:
+					continue
+				if cur_cliff_margin > 0.0 and TerrainMath.is_near_cliff_edge(x, z, cur_cliff_margin):
+					last_footprint_rejects += 1
+					continue
+				if avoid_ramp_apron and TerrainMath.is_in_ramp_apron(x, z, 0.5, 8.5):
+					last_footprint_rejects += 1
+					continue
 
 			var hit_data: Dictionary = _probe_ground(
 				space_state,
@@ -152,7 +176,6 @@ func sample_positions(
 				continue
 
 			var hit_pos: Vector3 = hit_data["position"]
-			var hit_normal: Vector3 = hit_data["normal"]
 
 			# Reject tree / rock / ruin overlaps using physics shape query on obstacle collider layer.
 			if space_state != null and bool(hit_data["used_raycast"]):
@@ -176,7 +199,7 @@ func sample_positions(
 					break
 
 		if prefer_highest and not best_candidates.is_empty():
-			# Pick the highest valid ground candidate (with slight tie-breaking randomness via sampling order).
+			# Pick the highest valid ground candidate.
 			var best_idx: int = 0
 			var best_y: float = (best_candidates[0]["position"] as Vector3).y
 			for ci: int in range(1, best_candidates.size()):
@@ -192,8 +215,11 @@ func sample_positions(
 				break
 
 		if results.size() < count:
-			# Gently relax spacing only if terrain is extremely crowded.
+			# Gently relax spacing/tier/margin only if terrain is unusually constrained.
 			cur_min_other *= 0.80
+			cur_cliff_margin = maxf(cur_cliff_margin - 1.2, 2.5)
+			if cur_min_tier > TerrainMath.MIN_TIER and relax_pass >= 1:
+				cur_min_tier -= 1
 			relax_pass += 1
 
 	return results
