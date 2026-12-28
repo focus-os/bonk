@@ -1,33 +1,18 @@
-# AGENTS.md — Godot 4.8 True Native Android Game
+# AGENTS.md
 
-## Project Goal
-Offline-first, 3D low-poly mobile roguelike (Megabonk-style) compiled into a native Android APK using **Godot 4.8-stable** and GitHub Actions.
+## Environment
+- `godot` (4.8-stable) is preinstalled via `.agents/environment.json` in `PATH` or `~/.local/bin/godot`. **NEVER download Godot binaries.**
 
-## Target Hardware: Samsung Galaxy Tab A9+
-- **Architecture:** `arm64-v8a` only for debug APKs (faster builds, smaller downloads).
-- **Screen:** 11-inch landscape, `1920x1200` (16:10).
-- **Viewport Config:** Base resolution `1280x800`, landscape locked, `stretch/mode="canvas_items"`, `stretch/aspect="expand"`.
-- **Tablet Ergonomics:** Anchor touch controls tightly into the bottom-left and bottom-right corners with generous touch targets (80–120px) and safe-area margins so thumbs never strain toward the middle of an 11-inch screen.
+## Token-Efficient Workflow
+1. Read `REPO_MAP.md` first before exploring files.
+2. Inspect only the specific line ranges needed; avoid opening full `.tscn`, `.tres`, `.import`, or `.uid` files unless required.
+3. Verify edits with `bash scripts/verify.sh` (never raw verbose Godot stdout). Use `--all` for full checks or `--import` after adding assets.
+4. Run `python3 scripts/generate_repo_map.py` before committing when files or functions change.
+5. Keep final replies terse.
 
-## AI-Safe Godot Architecture (Critical)
-1. **Code-First Scenes (Avoid Fragile `.tscn` Edits):** Keep `scenes/main.tscn` minimal (just a root `Node3D` with `res://scripts/main.gd` attached). Construct 3D procedural meshes, lighting, camera, terrain, `MultiMeshInstance3D` props, and HUD nodes in GDScript (`scripts/`). This prevents broken `uid://` or sub-resource errors during headless CI exports.
-2. **Strict Folder Layout:**
-   - `scenes/main.tscn` — Minimal entry scene.
-   - `scripts/config/` — Pure data tables (weapons, enemies, upgrades).
-   - `scripts/world/` — Deterministic terrain math (`terrain_math.gd`) and procedural arena generation.
-   - `scripts/entities/` — Player controller, enemy pools, projectiles, pickups.
-   - `scripts/ui/` — Tablet touch controls, HUD, modals.
-   - `scripts/main.gd` — Wires world, player, camera, and UI together.
-
-## Adreno 619 / 60 FPS Performance Rules (Non-Negotiable)
-1. **Renderer:** Use `gl_compatibility` (`Compatibility` renderer) for rock-solid stability, instant startup, and zero Vulkan shader-compile stutter on mid-range Adreno GPUs.
-2. **Instancing:** Always use `MultiMeshInstance3D` for repeated props (trees, rocks), enemies, projectiles, XP gems, and blob shadows.
-3. **No Heavy Dynamic Shadows:** Keep `DirectionalLight3D.shadow_enabled = false`. Use flat dark circular blob shadows projected onto `get_terrain_height(x, z)`.
-4. **Low-Poly Stylized Look:** Use simple `StandardMaterial3D` with vertex colors or flat albedo, `roughness = 1.0`, `metallic = 0.0`, no expensive post-processing (no SSR, SSIL, SDFGI, or volumetric fog).
-5. **Analytical Ground Collision:** Compute ground height and slope normals via pure math in `terrain_math.gd` (`get_terrain_height(x, z)`) instead of heavy mesh colliders.
-
-## Build & Workflow Rules
-- Pin Godot engine & export templates strictly to `4.8-stable`.
-- Use Godot's built-in non-Gradle APK export (`gradle_build/use_gradle_build=false`) for fast CI builds.
-- Keep edits strictly scoped to the requested milestone. Do not invent enemies, weapons, or title screens early.
-- Commit and push directly to `main` so GitHub Actions builds a fresh downloadable APK artifact.
+## Stack & Target Rules
+- **Engine:** Godot 4.8-stable, typed GDScript, Jolt Physics target, shadowless Mobile/Compatibility (`gl_compatibility`, `DirectionalLight3D.shadow_enabled = false`) targeting 60 FPS on Galaxy Tab A9+ (Adreno 619, `arm64-v8a`, `1280x800` landscape `canvas_items`/`expand`).
+- **Instancing & Math:** Use `MultiMeshInstance3D` for repeated meshes/entities/blob shadows and analytical `terrain_math.gd` ground height. No SSR/SSIL/SDFGI/volumetric fog.
+- **Code-First Scenes:** Keep `scenes/main.tscn` minimal (root `Node3D` + `res://scripts/main.gd`). Build meshes, lighting, camera, and HUD in GDScript.
+- **Layout:** `scripts/{config,world,entities,ui,audio,shaders,tools}/`, `scripts/main.gd`.
+- **Builds:** Non-Gradle APK export (`gradle_build/use_gradle_build=false`). Commit and push to `main` for GitHub Actions APK builds.

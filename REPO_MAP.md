@@ -1,0 +1,113 @@
+# REPO_MAP
+
+## Tree
+```text
+├── scenes/
+│   └── main.tscn
+├── scripts/
+│   ├── audio/
+│   │   └── sfx_synth.gd
+│   ├── config/
+│   │   ├── combat_config.gd
+│   │   ├── objective_config.gd
+│   │   └── upgrade_config.gd
+│   ├── entities/
+│   │   ├── enemy_pool.gd
+│   │   ├── kill_aura.gd
+│   │   ├── mixamo_anim_map.gd
+│   │   ├── pickup_pool.gd
+│   │   ├── player.gd
+│   │   ├── projectile_pool.gd
+│   │   ├── retro_sword.gd
+│   │   └── vfx_pool.gd
+│   ├── shaders/
+│   │   ├── hero_rim.gdshader
+│   │   ├── kill_aura_wispy.gdshader
+│   │   ├── landmark_dither.gdshader
+│   │   ├── shrine_ring.gdshader
+│   │   ├── skeleton_horde.gdshader
+│   │   └── tree_dither.gdshader
+│   ├── tools/
+│   │   └── ps1_atlas_baker.gd
+│   ├── ui/
+│   │   ├── damage_numbers.gd
+│   │   └── tablet_controls.gd
+│   ├── world/
+│   │   ├── arena_builder.gd
+│   │   ├── atlas_cells.gd
+│   │   ├── map_objectives.gd
+│   │   ├── objective_spawner.gd
+│   │   ├── retro_textures.gd
+│   │   ├── spatial_grid.gd
+│   │   └── terrain_math.gd
+│   └── main.gd
+├── shaders/
+│   └── ps1_atlas_opaque.gdshader
+└── project.godot
+```
+
+## project.godot
+- renderer: renderer/rendering_method=gl_compatibility, renderer/rendering_method.mobile=gl_compatibility
+- physics: default
+- autoloads: none
+- inputs: none
+
+## GDScript
+### scripts/audio/sfx_synth.gd (class_name SfxSynth; extends Node)
+- _ready:L39-L42, _process:L45-L46, _exit_tree:L49-L54, _ensure_baked:L57-L69, _build_player_pool:L72-L81, set_muted:L84-L89, is_muted:L92-L93, get_clip:L96-L100, get_clip_names:L103-L104, _play_clip:L107-L121, play_bonk_hit:L124-L129, play_enemy_kill:L132-L137, play_xp_pickup:L140-L147, play_jump_slam:L150-L151, play_level_up:L154-L155, play_player_hurt:L158-L159, play_gold_pickup:L162-L166, play_shrine_complete:L169-L170, play_chest_open:L173-L174, _make_wav:L177-L191, _bake_bonk_hit:L194-L207, _bake_enemy_kill:L210-L225, _bake_xp_pickup:L228-L242, _bake_jump_slam:L245-L263, _bake_level_up:L266-L288, _bake_player_hurt:L291-L306, _bake_gold_pickup:L309-L321, _bake_shrine_complete:L324-L344, _bake_chest_open:L347-L367
+### scripts/config/combat_config.gd (class_name CombatConfig; extends RefCounted)
+### scripts/config/objective_config.gd (class_name ObjectiveConfig; extends RefCounted)
+- get_chest_cost:L110-L111, gold_per_kill:L114-L126, get_shrine_buff:L129-L132, roll_shrine_choices:L135-L144, roll_chest_buff:L147-L150
+### scripts/config/upgrade_config.gd (class_name UpgradeConfig; extends RefCounted)
+- xp_for_level:L155-L158, xp_per_kill:L161-L166, default_levels:L169-L178, get_definition:L181-L184, get_level_description:L187-L193, get_bonk_bolt_stats:L196-L198, get_kill_aura_stats:L201-L203, get_jump_slam_stats:L206-L208, get_move_speed_mult:L211-L213, get_pickup_radius:L216-L218, get_global_damage_mult:L221-L223, roll_choices:L226-L287
+### scripts/entities/enemy_pool.gd (class_name EnemyPool; extends Node3D)
+- _init:L107-L108, _ready:L111-L114, _allocate:L117-L135, _build_multimeshes:L138-L201, _recolor_skeleton_mesh:L204-L275, get_skeleton_mesh:L278-L281, get_skeleton_material:L284-L285, prepare_warmup:L288-L297, finish_warmup:L300-L301, get_scaled_enemy_hp:L304-L307, get_scaled_enemy_speed:L310-L314, _sync_multimesh_counts:L317-L321, get_desired_enemy_budget:L324-L335, get_player_velocity_xz:L338-L339, get_floor_max_angle_deg:L342-L343, reset_pool:L346-L365, on_resume_from_pause:L368-L375, rebuild_grid:L378-L381, spawn_at:L384-L413, _pick_director_spawn_pos:L416-L495, _relocate_enemy:L498-L511, _run_tether_recycle:L514-L549, spawn_burst:L552-L557, damage_enemy:L560-L576, _swap_pop:L579-L597, step_enemies:L600-L852
+### scripts/entities/kill_aura.gd (class_name KillAura; extends RefCounted)
+- build_pixel_ring_texture:L21-L81, _outer_jag_offset:L84-L88, build_circle_quad_mesh:L91-L110, build_wispy_rim_mesh:L113-L148, build_wispy_rim_material:L151-L161
+### scripts/entities/mixamo_anim_map.gd (class_name MixamoAnimMap; extends RefCounted)
+- resolve_clips:L93-L112, find_right_hand_bone:L115-L127, format_mapping:L130-L136
+### scripts/entities/pickup_pool.gd (class_name PickupPool; extends Node3D)
+- _init:L56-L57, _ready:L60-L63, _allocate:L66-L90, _build_multimesh:L93-L138, _build_gem_mesh:L141-L164, _add_gem_tri:L167-L179, _build_coin_mesh:L182-L208, _sync_multimesh_count:L211-L215, prepare_warmup:L218-L226, finish_warmup:L229-L230, reset_pool:L233-L236, spawn_gold:L239-L272, _swap_pop_coin:L275-L288, spawn_xp:L291-L327, _swap_pop:L330-L344, step_pickups:L347-L493
+### scripts/entities/player.gd (class_name PlayerController; extends Node3D)
+- _ready:L210-L223, set_move_input:L226-L227, trigger_jump:L230-L231, set_slide_held:L234-L254, add_look_delta:L257-L266, is_sliding:L269-L270, is_grounded:L273-L274, get_ground_normal:L277-L278, get_bhop_chain_count:L281-L282, get_camera_roll_deg:L285-L286, get_jumps_remaining:L289-L290, get_facing_direction:L293-L294, get_current_anim_name:L297-L298, get_anim_step_count:L301-L302, get_visual_root:L305-L306, get_hero_material:L309-L310, get_spring_arm:L313-L314, get_hero_instance:L317-L318, get_anim_map:L321-L322, get_right_hand_bone_name:L325-L326, get_sword_attachment:L329-L330, get_chest_position:L333-L334, get_horizontal_speed:L337-L338, get_camera_relative_direction:L341-L344, _get_camera_relative_move:L347-L348, get_camera:L351-L352, trigger_attack:L355-L364, apply_max_hp_bonus:L367-L372, add_screen_shake:L375-L381, take_damage:L384-L405, reset_player:L408-L463, reset_camera:L466-L482, _build_visuals:L485-L570, _apply_hit_flash:L573-L578, _set_anim_state:L581-L584, _set_anim_clip:L587-L596, _step_anim_12fps:L599-L618, _process:L621-L623, _build_shadow:L626-L648, _build_camera:L651-L682, _physics_process:L685-L1083, _update_visuals:L1086-L1166, _apply_terrain_ceiling_guard:L1169-L1208, _update_shadow:L1211-L1228, _apply_camera_transform:L1231-L1340
+### scripts/entities/projectile_pool.gd (class_name ProjectilePool; extends Node3D)
+- _init:L126-L128, _ready:L131-L136, _allocate:L139-L162, apply_shrine_bonuses:L165-L168, apply_upgrades:L171-L218, trigger_jump_slam:L221-L230, _build_multimeshes:L233-L283, _build_crescent_slash_mesh:L286-L394, _build_kill_aura:L397-L431, get_kill_aura_texture:L434-L435, get_kill_aura_material:L438-L439, get_kill_aura_rim_material:L442-L443, get_kill_aura_mesh:L446-L447, get_kill_aura_rim_mesh:L450-L451, get_kill_aura_smoothed_normal:L454-L455, get_kill_aura_radius:L458-L459, get_kill_aura_damage:L462-L463, get_kill_aura_pulse_interval:L466-L467, _add_flat_tri:L470-L482, _build_slam_ring:L485-L537, _sync_multimesh_counts:L540-L548, prepare_warmup:L551-L569, finish_warmup:L572-L575, reset_pool:L578-L599, spawn_bolt:L602-L620, _spawn_sparks:L623-L638, _swap_pop_bolt:L641-L657, _bolt_has_hit_uid:L660-L666, _bolt_record_hit_uid:L669-L674, _swap_pop_spark:L677-L689, _sort_indices_desc:L692-L700, step_combat:L703-L719, _step_bonk_bolts:L722-L836, _build_normal_basis:L839-L849, sync_kill_aura_visual:L852-L907, _step_kill_aura:L910-L940, _execute_kill_aura_pulse:L943-L985, _step_jump_slam:L988-L1020, _execute_slam:L1023-L1073, _step_sparks:L1076-L1113
+### scripts/entities/retro_sword.gd (class_name RetroSword; extends RefCounted)
+- build_sword_instance:L31-L59, get_mesh:L62-L155, _add_diamond_blade_band:L158-L179, _add_box:L182-L203, _add_tri:L206-L218, _add_quad:L221-L227, get_texture:L230-L296
+### scripts/entities/vfx_pool.gd (class_name VfxPool; extends Node3D)
+- _init:L49-L50, _ready:L53-L56, _allocate:L59-L83, _build_multimesh:L86-L137, _build_puff_sphere_mesh:L140-L174, _add_flat_tri:L177-L189, _build_streak_mesh:L192-L216, _sync_multimesh_count:L219-L223, prepare_warmup:L226-L235, finish_warmup:L238-L239, reset_pool:L242-L245, _alloc_slot:L248-L260, spawn_puff:L263-L287, spawn_ring:L290-L304, spawn_run_puff:L307-L323, spawn_slide_puff:L326-L342, spawn_bhop_landing_dust:L345-L370, _alloc_streak_slot:L373-L384, spawn_speed_streak:L387-L423, _swap_pop:L426-L439, _swap_pop_streak:L442-L456, step_vfx:L459-L530
+### scripts/main.gd (extends Node3D)
+- _ready:L42-L138, _begin_shader_warmup:L141-L175, _process:L178-L201, _physics_process:L204-L246, _on_spawn_burst_requested:L249-L254, _on_player_damaged:L257-L259, _on_player_jumped:L262-L268, _on_player_mantled:L271-L274, _on_player_slide_puff:L277-L280, _on_player_run_puff:L283-L286, _on_player_speed_streak:L289-L292, _on_player_bhop_dust:L295-L298, _on_player_landed:L301-L306, _on_player_died:L309-L317, _on_enemy_hit:L320-L323, _on_enemy_killed:L326-L337, _on_jump_slam_triggered:L340-L343, _on_xp_collected:L346-L353, _on_gold_collected:L356-L361, _apply_combined_stats:L364-L370, _apply_shrine_buff:L373-L392, _on_shrine_completed:L395-L409, _on_shrine_buff_selected:L412-L424, _on_chest_opened:L427-L439, _try_trigger_level_up:L442-L465, _on_upgrade_selected:L468-L492, restart_game:L495-L531
+### scripts/tools/ps1_atlas_baker.gd (extends SceneTree)
+- _init:L14-L21, bake_atlas:L24-L58, _blit_tile:L63-L80, _hash2:L83-L86, _hashf:L89-L90, _grid_to_image:L93-L104, _stamp_blob:L107-L128, _new_grid:L131-L137, _tile_grass_top:L142-L167, _tile_grass_variant:L170-L195, _tile_dirt_trail:L198-L222, _tile_ramp_stone:L225-L281, _paint_cliff_strata:L284-L340, _tile_cliff_rock:L343-L360, _tile_mossy_cliff_rim:L363-L403, _tile_pine_bark:L406-L431, _tile_oak_bark:L434-L464, _tile_pine_needles:L469-L488, _tile_oak_leaves:L491-L510, _tile_bush_foliage:L513-L538, _tile_mossy_boulder:L541-L573, _tile_ruin_ashlar:L576-L613, _tile_watchtower_timber:L616-L650, _tile_shrine_carved:L653-L688, _tile_terracotta_pot:L691-L717, _tile_rune_accent:L720-L750
+### scripts/ui/damage_numbers.gd (class_name DamageNumbers; extends Control)
+- _init:L58-L69, _ready:L72-L76, get_digit_atlas:L79-L80, _bake_digit_atlas:L83-L113, set_camera:L116-L117, get_active_count:L120-L121, spawn_number:L124-L140, clear_all:L143-L150, _process:L153-L171, _draw:L174-L218
+### scripts/ui/tablet_controls.gd (class_name TabletControls; extends CanvasLayer)
+- _draw:L160-L162, _draw:L166-L189, _ready:L192-L224, _exit_tree:L227-L230, _on_viewport_size_changed:L233-L236, set_player_ref:L239-L244, load_settings:L247-L256, save_settings:L259-L264, get_controls_scale:L267-L268, set_controls_scale:L271-L282, get_device_base_scale:L285-L287, get_effective_scale:L290-L291, get_stick_radius:L294-L295, get_stick_nub_radius:L298-L299, get_stick_home_center:L302-L308, get_stick_visual_rect:L311-L314, get_jump_radius:L317-L318, get_jump_hit_radius:L321-L322, get_jump_center:L325-L326, get_jump_visual_rect:L329-L332, get_slide_radius:L335-L336, get_slide_hit_radius:L339-L340, get_slide_center:L343-L344, get_slide_visual_rect:L347-L350, is_settings_open:L353-L354, open_settings:L357-L371, close_settings:L374-L386, _quantize_controls_scale:L389-L391, _compute_device_base_scale:L394-L401, set_hud_stats:L404-L408, set_run_timer:L411-L417, set_gold:L420-L424, set_shrine_progress:L427-L436, show_toast:L439-L449, hide_toast:L452-L455, set_health:L458-L461, set_kills:L464-L466, set_xp:L469-L473, trigger_damage_flash:L476-L479, reset_touch_state:L482-L494, show_level_up:L497-L498, show_shrine_buff_modal:L501-L502, _open_card_modal:L505-L532, hide_level_up:L535-L545, hide_shrine_buff_modal:L548-L549, show_game_over:L552-L577, hide_game_over:L580-L593, _build_xp_bar:L596-L663, _build_stats_badge:L666-L689, _build_top_center_hud:L692-L789, _build_shrine_and_toast_hud:L792-L870, _build_top_right_buttons:L873-L981, _make_slider_grabber_texture:L984-L1000, _make_settings_button_style:L1003-L1013, _build_settings_overlay:L1016-L1190, _sync_settings_ui:L1193-L1204, _build_level_up_overlay:L1207-L1258, _create_upgrade_card:L1261-L1392, _build_game_over_overlay:L1395-L1468, _layout_hud:L1471-L1544, _notification:L1547-L1549, _input:L1552-L1595, _is_over_top_right_buttons:L1598-L1601, _handle_touch_down:L1604-L1639, _handle_touch_drag:L1642-L1670, _handle_touch_up:L1673-L1687, _process:L1690-L1728, _read_keyboard_move:L1731-L1746, _emit_move_if_changed:L1749-L1752, _emit_slide_if_changed:L1755-L1758, _trigger_jump_visual:L1761-L1762, _compute_spd_tenths:L1765-L1769, _update_stats_text:L1772-L1781, _update_spd_text:L1784-L1788, _update_health_visual:L1791-L1802, _update_xp_visual:L1805-L1812, _update_kills_text:L1815-L1817, _update_timer_text:L1820-L1822, _update_gold_text:L1825-L1827, _format_time:L1830-L1834, _get_viewport_size:L1837-L1841, _get_safe_insets:L1844-L1858, _get_jump_center:L1861-L1867, _get_slide_center:L1870-L1871, _draw_overlay:L1874-L1982
+### scripts/world/arena_builder.gd (class_name ArenaBuilder; extends Node3D)
+- _ready:L72-L76, set_objective_exclusions:L79-L81, rebuild_for_seed:L84-L98, _clear_prop_state:L101-L123, _build_base_world:L126-L130, populate_props:L133-L140, _count_static_draw_calls:L143-L156, get_terrain_material:L161-L162, get_tree_material:L165-L166, get_landmark_dither_material:L169-L170, set_player_chest_position:L173-L177, get_terrain_mesh:L180-L181, get_ground_collider:L184-L185, get_obstacle_collider:L188-L189, get_tree_positions:L192-L193, get_watchtower_positions:L196-L197, get_gateway_positions:L200-L204, get_wall_positions:L207-L208, get_monolith_positions:L211-L212, get_tile_collider_count:L215-L216, get_bad_wall_normal_count:L219-L220, get_prop_counts:L223-L224, get_static_draw_call_count:L227-L228, get_playable_radius:L231-L232, get_playable_bounds:L235-L239, _build_environment:L244-L289, _corner_top_ao:L295-L313, _rim_hash01:L316-L320, _get_cell_corners_with_rim:L323-L341, _grass_corner_tint:L344-L358, _compute_ramp_uvs:L361-L408, _build_terrain:L411-L538, _clip_poly_y:L541-L559, _emit_wall_poly:L562-L590, _emit_wall:L593-L666, _add_wall_tri:L669-L708, _add_uv_quad:L711-L757, _collect_flat_tiles:L762-L775, _is_flat_safe:L778-L787, _hits_objective_exclusion:L790-L802, _hits_clutter_exclusion:L805-L814, _footprint_matches_flat_tier:L817-L840, _build_landmarks_pass1:L845-L1102, _blocks_gateway_lane:L1107-L1118, _is_clear_for_tree:L1121-L1141, _build_forest_pass2:L1144-L1244, _record_tree:L1247-L1267, _build_clutter_pass3:L1272-L1668, _make_vertex_mat:L1673-L1679, _add_multimesh:L1682-L1710, _is_too_close:L1713-L1720, _build_watchtower_mesh:L1725-L1768, _build_lantern_flame_mesh:L1771-L1791, _build_mossy_gateway_mesh:L1794-L1815, _build_fort_wall_mesh:L1818-L1841, _build_ancient_head_monolith_mesh:L1844-L1867, _build_wood_fence_mesh:L1870-L1884, _build_crates_barrel_mesh:L1887-L1913, _build_clay_pots_mesh:L1916-L1936, _build_red_mushroom_mesh:L1939-L1976, _build_round_canopy_tree_mesh:L1979-L2001, _add_oriented_cylinder:L2004-L2034, _add_blocky_canopy_lobe:L2037-L2076, _build_fallen_log_mesh:L2079-L2110, _build_bush_mesh:L2113-L2119, _build_rock_mesh:L2122-L2155, _build_grass_tuft_mesh:L2158-L2190, _add_box_prism:L2193-L2210, _add_cylinder_prism:L2213-L2222, _add_cylinder_prism_at:L2225-L2242, _add_flat_quad:L2245-L2259, _add_flat_tri:L2262-L2282, _build_ground_colliders:L2287-L2363, _build_obstacle_colliders:L2366-L2385
+### scripts/world/atlas_cells.gd (class_name AtlasCells; extends RefCounted)
+- get_cell:L87-L88, get_uv2:L91-L92, get_wrap_mode:L95-L96
+### scripts/world/map_objectives.gd (class_name MapObjectives; extends Node3D)
+- _ready:L53-L54, _build_shared_assets:L57-L115, spawn_all:L118-L236, _clear_spawned:L239-L246, get_shrine_positions:L249-L253, get_chest_positions:L256-L260, get_boss_portal_position:L263-L266, get_current_chest_cost:L269-L270, get_chests_opened:L273-L274, get_shrine_state:L277-L285, get_chest_state:L288-L296, set_boss_portal_active:L299-L311, _spawn_shrine:L314-L377, _spawn_chest:L380-L442, _spawn_boss_portal:L445-L487, step_objectives:L490-L495, _step_shrines:L498-L565, _step_chests:L568-L621, _step_portal:L624-L639, _spawn_burst_ring:L642-L661, _step_bursts:L664-L685, _build_shrine_pillar_mesh:L688-L713, _build_diamond_mesh:L716-L735, _build_beacon_mesh:L738-L756, _build_chest_base_mesh:L759-L772, _build_chest_lid_mesh:L775-L787, _build_portal_arch_mesh:L790-L819, _build_burst_ring_mesh:L822-L836, _add_box:L839-L855, _add_quad:L858-L860, _add_tri:L863-L873, _add_tri_cols:L876-L894
+### scripts/world/objective_spawner.gd (class_name ObjectiveSpawner; extends RefCounted)
+- reset_diagnostics:L17-L23, _derive_bounds:L26-L60, _is_too_close:L63-L68, sample_positions:L71-L225, _probe_ground:L228-L312, _overlaps_fallback_obstacles:L315-L325
+### scripts/world/retro_textures.gd (class_name RetroTextures; extends RefCounted)
+- get_grass_texture:L12-L15, get_cliff_texture:L18-L21, get_grass_lip_texture:L24-L27, get_terrain_shader:L30-L88, _hash2:L92-L95, _hashf:L98-L99, _stamp_wrapped_blob:L102-L120, _bake_mossy_grass:L123-L211, _bake_earthy_cliff:L214-L355, _bake_grass_lip:L358-L413
+### scripts/world/spatial_grid.gd (class_name SpatialGrid; extends RefCounted)
+- _init:L13-L14, _ensure_capacity:L17-L23, _cell_key:L26-L27, clear:L30-L31, insert:L34-L48, query_neighbors:L51-L65, find_nearest:L68-L136
+### scripts/world/terrain_math.gd (class_name TerrainMath; extends RefCounted)
+- ensure_initialized:L72-L76, set_seed:L79-L83, regenerate:L86-L87, get_seed:L90-L92, get_lowest_y:L95-L97, get_highest_y:L100-L102, get_playable_lowest_y:L105-L106, get_playable_highest_y:L109-L110, get_skirt_y:L113-L114, get_spawn_position:L117-L119, get_ramp_count:L122-L124, get_wide_ramp_pair_count:L127-L129, get_chained_ski_run_count:L132-L136, _tidx:L141-L142, in_bounds:L145-L146, world_to_tile_x:L149-L150, world_to_tile_z:L153-L154, tile_min_x:L157-L158, tile_min_z:L161-L162, tile_center:L165-L166, is_spawn_tile:L169-L170, get_tier:L173-L177, get_tier_at:L180-L182, get_ramp_dir:L185-L189, is_flat_tile:L192-L196, is_ramp_tile:L199-L203, get_tile_base_height:L206-L209, get_tile_corners:L211-L216, get_tile_corner_height:L219-L225, get_height:L228-L245, get_height_at:L248-L251, get_normal:L253-L270, get_normal_at:L273-L274, get_slope_degrees:L277-L279, get_downhill_dir:L282-L287, get_height_percentile:L290-L300, get_forest_density:L304-L310, is_in_valley_trough:L313-L316, has_steep_slope_nearby:L318-L347, is_near_cliff_drop:L349-L370, is_near_cliff_edge:L372-L396, is_near_cliff_base:L398-L422, is_ramp_endpoint_tile:L424-L442, is_in_ramp_apron:L445-L482, distance_to_nearest_ramp_tile:L485-L513, is_near_ramp_tile:L515-L516, _max_footprint_height:L519-L546, resolve_horizontal_move:L549-L612, get_isolated_pit_count:L617-L638, get_isolated_pillar_count:L641-L664, get_alley_trench_count:L667-L676, _is_tile_alley_trench:L679-L689, _is_tile_isolated:L692-L710, get_dead_end_ramp_count:L713-L742, compute_reachable_tiles:L745-L778, _can_step_between:L781-L811, get_unreachable_flat_tile_count:L814-L820, get_reachable_tiers:L823-L835, get_reachable_tile_count:L838-L844, get_tier_flat_counts:L847-L855, _compute_chained_ski_runs:L858-L889, _generate_grid:L894-L1007, _lock_spawn_plaza:L1010-L1016, _ensure_outer_high_plateaus:L1019-L1044, _cleanup_morphological:L1047-L1123, _carve_chained_mega_ski_runs:L1128-L1234, _ensure_landing_support:L1237-L1262, _is_valid_ramp_placement:L1265-L1292, _commit_ramp:L1295-L1298, _collect_valid_ramp_candidates:L1301-L1316, _has_nearby_ramp:L1319-L1326, _connect_all_regions_and_add_loops:L1329-L1379, _ramp_would_create_defect:L1382-L1400, _count_ramps_for_tier:L1403-L1410, _finalize_invariants:L1413-L1732, _bake_tile_corners:L1736-L1833
+
+## Scenes
+### scenes/main.tscn
+- Main [Node3D] -> res://scripts/main.gd
+
+## Shaders
+- scripts/shaders/hero_rim.gdshader: type=spatial; mode=cull_back, diffuse_lambert; uniforms=[albedo_tex, normal_tex, use_normal_map, normal_depth, albedo_pivot, albedo_contrast, albedo_lift, hit_flash, flash_color, flash_emission]; fns=[fragment:L15-L34]
+- scripts/shaders/kill_aura_wispy.gdshader: type=spatial; mode=unshaded, cull_disabled, blend_mix, depth_draw_never, shadows_disabled, fog_disabled; uniforms=[wisp_color, highlight_color, pulse_boost, alpha_scale, scroll_speed]; fns=[fragment:L27-L52]
+- scripts/shaders/landmark_dither.gdshader: type=spatial; mode=cull_back, diffuse_lambert; uniforms=[player_pos, cutout_radius, fade_width, player_pad]; fns=[vertex:L24-L27, fragment:L29-L54]
+- scripts/shaders/shrine_ring.gdshader: type=spatial; mode=unshaded, blend_mix, depth_draw_never, cull_disabled; uniforms=[progress, pulse_time, ring_color, fill_color, done_color]; fns=[fragment:L10-L43]
+- scripts/shaders/skeleton_horde.gdshader: type=spatial; mode=cull_back, diffuse_lambert; uniforms=[hip_y, shoulder_x, arm_top_y]; fns=[vertex:L11-L34, fragment:L36-L43]
+- scripts/shaders/tree_dither.gdshader: type=spatial; mode=cull_back, diffuse_lambert; uniforms=[player_pos, cutout_radius, fade_width, player_pad, cam_fade_radius, cam_fade_inner]; fns=[vertex:L26-L29, fragment:L31-L67]
+- shaders/ps1_atlas_opaque.gdshader: type=spatial; mode=cull_back, depth_draw_opaque, diffuse_lambert, specular_disabled; uniforms=[atlas_tex, quantize_steps]; fns=[vertex:L16-L20, fragment:L22-L44]
