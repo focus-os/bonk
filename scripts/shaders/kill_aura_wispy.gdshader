@@ -1,10 +1,10 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, blend_add, depth_draw_never, shadows_disabled, fog_disabled;
+render_mode unshaded, cull_disabled, blend_mix, depth_draw_never, shadows_disabled, fog_disabled;
 
-uniform vec3 wisp_color : source_color = vec3(0.5333, 0.8157, 1.0); // #88D0FF
-uniform vec3 highlight_color : source_color = vec3(0.8471, 0.9529, 1.0); // #D8F3FF
+uniform vec3 wisp_color : source_color = vec3(0.3686, 0.7098, 1.0); // #5EB5FF
+uniform vec3 highlight_color : source_color = vec3(0.8392, 0.9490, 1.0); // #D6F2FF
 uniform float pulse_boost = 0.0;
-uniform float alpha_scale = 0.34;
+uniform float alpha_scale = 0.24;
 uniform float scroll_speed = 1.65;
 
 float hash21(vec2 p) {
@@ -33,20 +33,20 @@ void fragment() {
 	// Seam-free angular repetition via wrapped integer bands.
 	float n1 = value_noise(vec2(sin(u * 6.2831853) * 3.0 + 4.0, v * 2.4 - t));
 	float n2 = value_noise(vec2(cos(u * 6.2831853) * 4.5 + 9.0, v * 3.8 - t * 1.45));
-	float flicker = 0.72 + 0.28 * sin(u * 6.2831853 * 6.0 - t * 2.1 + n1 * 3.2);
+	float flicker = 0.74 + 0.26 * sin(u * 6.2831853 * 6.0 - t * 2.1 + n1 * 3.2);
 
 	float wisp = clamp((n1 * 0.62 + n2 * 0.38) * flicker, 0.0, 1.0);
-	// Soft ground edge + airy upward fade with wispy flame tongues.
-	float base_fade = smoothstep(0.0, 0.16, v);
-	float tip_mask = 1.0 - smoothstep(0.22 + wisp * 0.62, 0.98, v);
-	float rim_core = (1.0 - smoothstep(0.0, 0.30, v)) * 0.55;
-	float density = clamp(base_fade * tip_mask * (0.45 + 0.95 * wisp) + rim_core, 0.0, 1.0);
+	// Soft ground edge + airy upward fade kept subtle and low-alpha over bright grass.
+	float base_fade = smoothstep(0.0, 0.18, v);
+	float tip_mask = 1.0 - smoothstep(0.24 + wisp * 0.56, 0.96, v);
+	float rim_core = (1.0 - smoothstep(0.0, 0.28, v)) * 0.42;
+	float density = clamp(base_fade * tip_mask * (0.42 + 0.85 * wisp) + rim_core, 0.0, 1.0);
 
 	// Slight pixel-stepped quantization matches the retro 128x128 pixel ring.
 	density = floor(density * 6.0 + 0.5) / 6.0;
 
-	float boost = 1.0 + clamp(pulse_boost, 0.0, 1.0) * 0.85;
-	vec3 col = mix(wisp_color, highlight_color, clamp(wisp * 0.55 + rim_core * 0.65 + pulse_boost * 0.35, 0.0, 1.0));
-	ALBEDO = col * boost;
-	ALPHA = density * alpha_scale * (1.0 + clamp(pulse_boost, 0.0, 1.0) * 0.55);
+	float pulse = clamp(pulse_boost, 0.0, 1.0);
+	vec3 col = mix(wisp_color, highlight_color, clamp(wisp * 0.38 + rim_core * 0.42 + pulse * 0.20, 0.0, 0.78));
+	ALBEDO = clamp(col, 0.0, 1.0);
+	ALPHA = min(density * alpha_scale * (1.0 + pulse * 0.25), 0.32);
 }

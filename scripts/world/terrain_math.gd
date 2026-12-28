@@ -480,6 +480,42 @@ static func is_in_ramp_apron(x: float, z: float, extra_half_width: float = 0.0, 
 	return false
 
 
+# Returns the exact minimum horizontal Euclidean distance from (x, z) to any ramp tile footprint.
+# Returns 0.0 if (x, z) lies inside a ramp tile (or INF if the map has no ramps).
+static func distance_to_nearest_ramp_tile(x: float, z: float) -> float:
+	ensure_initialized()
+	var best_sq: float = INF
+	for gz: int in range(GRID_SIZE):
+		var rz0: float = tile_min_z(gz)
+		var rz1: float = rz0 + TILE_SIZE
+		var dz: float = 0.0
+		if z < rz0:
+			dz = rz0 - z
+		elif z > rz1:
+			dz = z - rz1
+		for gx: int in range(GRID_SIZE):
+			if _ramp_dir[_tidx(gx, gz)] == RAMP_FLAT:
+				continue
+			var rx0: float = tile_min_x(gx)
+			var rx1: float = rx0 + TILE_SIZE
+			var dx: float = 0.0
+			if x < rx0:
+				dx = rx0 - x
+			elif x > rx1:
+				dx = x - rx1
+			var d_sq: float = dx * dx + dz * dz
+			if d_sq < best_sq:
+				best_sq = d_sq
+				if best_sq <= 0.0:
+					return 0.0
+	return sqrt(best_sq) if best_sq < INF else INF
+
+
+# Returns true if (x, z) is inside or within `margin` meters horizontally of any ramp tile footprint.
+static func is_near_ramp_tile(x: float, z: float, margin: float) -> bool:
+	return distance_to_nearest_ramp_tile(x, z) < margin
+
+
 static func _max_footprint_height(cx: float, cz: float, radius: float) -> float:
 	var max_h: float = get_height(cx, cz)
 	var diag: float = radius * 0.70710678
@@ -1727,6 +1763,18 @@ static func _bake_tile_corners(seed_val: int, rng: RandomNumberGenerator) -> voi
 				or _ramp_dir[i01] != RAMP_FLAT
 				or _ramp_dir[i11] != RAMP_FLAT
 			):
+				continue
+			# Fade micro-relief weight to 0.0 on every vertex shared with OR adjacent to a ramp tile
+			# so ramp-mouth and flanking tiles stay 100% flat with zero diagonal creases or snag lips.
+			var near_ramp: bool = false
+			for rgz: int in range(maxi(vz - 2, 0), mini(vz + 2, GRID_SIZE)):
+				for rgx: int in range(maxi(vx - 2, 0), mini(vx + 2, GRID_SIZE)):
+					if _ramp_dir[_tidx(rgx, rgz)] != RAMP_FLAT:
+						near_ramp = true
+						break
+				if near_ramp:
+					break
+			if near_ramp:
 				continue
 			var t0: int = _tiers[i00]
 			if _tiers[i10] != t0 or _tiers[i01] != t0 or _tiers[i11] != t0:

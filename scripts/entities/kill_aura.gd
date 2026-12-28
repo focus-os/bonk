@@ -3,9 +3,9 @@ extends RefCounted
 
 # Megabonk-style clean pixelated icy-blue Kill Aura:
 # - 128x128 nearest-neighbor pixel ring texture (transparent center, zero interior runes/clutter)
-# - Chunky jagged outer ring (#7CC8FF) with crisp ice-white (#D8F3FF) highlights
+# - Chunky jagged outer ring (#5EB5FF) with crisp ice-white (#D6F2FF) edge pixels
 # - Thinner dashed/segmented inner ring (~0.76x outer radius) with 3 clean arc gaps
-# - Lightweight short flared translucent ring mesh for the rising wispy perimeter glow (#88D0FF)
+# - Lightweight short flared translucent ring mesh for the subtle icy perimeter halo (~0.35m)
 
 const TEX_SIZE: int = 128
 const CENTER: float = 63.5
@@ -13,9 +13,9 @@ const INNER_RING_RATIO: float = 0.76
 const INNER_ARC_GAPS: int = 3
 const WISPY_RIM_SHADER_PATH: String = "res://scripts/shaders/kill_aura_wispy.gdshader"
 
-const COLOR_ICY_BLUE := Color(0.4863, 0.7843, 1.0, 1.0)  # #7CC8FF
-const COLOR_ICE_WHITE := Color(0.8471, 0.9529, 1.0, 1.0) # #D8F3FF
-const COLOR_WISPY_BLUE := Color(0.5333, 0.8157, 1.0, 1.0) # #88D0FF
+const COLOR_ICY_BLUE := Color(0.3686, 0.7098, 1.0, 1.0)  # #5EB5FF
+const COLOR_ICE_WHITE := Color(0.8392, 0.9490, 1.0, 1.0) # #D6F2FF
+const COLOR_WISPY_BLUE := Color(0.3686, 0.7098, 1.0, 1.0) # #5EB5FF
 
 
 static func build_pixel_ring_texture() -> ImageTexture:
@@ -36,7 +36,7 @@ static func build_pixel_ring_texture() -> ImageTexture:
 			if r < inner_r - 3.5:
 				continue
 
-			# 1) Thick, chunky jagged pixelated outer circle in pale icy-blue + ice-white highlights.
+			# 1) Thick, chunky jagged pixelated outer ring in #5EB5FF icy-blue with #D6F2FF edge pixels.
 			var jag: float = _outer_jag_offset(ang, x, y)
 			var outer_dist: float = absf(r - (outer_r + jag))
 			if outer_dist <= 3.15:
@@ -44,13 +44,14 @@ static func build_pixel_ring_texture() -> ImageTexture:
 				if not is_edge_chip:
 					var col: Color
 					var alpha: float
-					if outer_dist <= 1.05:
+					if outer_dist <= 0.72:
+						# Thin crisp ice-white core pixel highlight without blowing out the chunky ring.
 						col = COLOR_ICE_WHITE
-						alpha = 0.96
-					elif outer_dist <= 2.2:
-						var hi_pick: bool = (sin(ang * 9.0) > 0.35) or (((x ^ y) & 7) == 0)
-						col = COLOR_ICY_BLUE.lerp(COLOR_ICE_WHITE, 0.45 if hi_pick else 0.12)
 						alpha = 0.90
+					elif outer_dist <= 2.25:
+						var hi_pick: bool = (sin(ang * 9.0) > 0.55) or (((x ^ y) & 15) == 0)
+						col = COLOR_ICY_BLUE.lerp(COLOR_ICE_WHITE, 0.30 if hi_pick else 0.0)
+						alpha = 0.86
 					else:
 						col = COLOR_ICY_BLUE
 						alpha = 0.58
@@ -58,13 +59,13 @@ static func build_pixel_ring_texture() -> ImageTexture:
 				continue
 
 			# Subtle outer frost halo hugging the chunky pixel edge (1-2px).
-			if r > outer_r + jag and outer_dist <= 5.1:
-				var halo_t: float = 1.0 - (outer_dist - 3.15) / 1.95
+			if r > outer_r + jag and outer_dist <= 4.9:
+				var halo_t: float = 1.0 - (outer_dist - 3.15) / 1.75
 				if ((x + y) & 1) == 0 or halo_t > 0.55:
-					img.set_pixel(x, y, Color(COLOR_ICY_BLUE.r, COLOR_ICY_BLUE.g, COLOR_ICY_BLUE.b, halo_t * 0.24))
+					img.set_pixel(x, y, Color(COLOR_ICY_BLUE.r, COLOR_ICY_BLUE.g, COLOR_ICY_BLUE.b, halo_t * 0.22))
 				continue
 
-			# 2) Thinner segmented/dashed pixelated inner circle (~0.76x outer radius) with 3 clean arc gaps.
+			# 2) Thinner segmented/dashed pixelated inner ring (~0.76x outer radius) with 3 clean arc gaps.
 			var inner_dist: float = absf(r - inner_r)
 			if inner_dist <= 1.45:
 				var sector_u: float = fposmod((ang + PI) / TAU * float(INNER_ARC_GAPS), 1.0)
@@ -73,8 +74,8 @@ static func build_pixel_ring_texture() -> ImageTexture:
 				var dash_u: float = fposmod((sector_u - 0.11) / 0.78 * 5.0, 1.0)
 				var in_dash: bool = in_active_arc and dash_u < 0.76
 				if in_dash:
-					var ic: Color = COLOR_ICE_WHITE if inner_dist <= 0.65 else COLOR_ICY_BLUE
-					var ia: float = 0.86 if inner_dist <= 0.85 else 0.46
+					var ic: Color = COLOR_ICE_WHITE if inner_dist <= 0.50 else COLOR_ICY_BLUE
+					var ia: float = 0.82 if inner_dist <= 0.85 else 0.44
 					img.set_pixel(x, y, Color(ic.r, ic.g, ic.b, ia))
 
 	return ImageTexture.create_from_image(img)
@@ -110,14 +111,14 @@ static func build_circle_quad_mesh() -> ArrayMesh:
 
 
 static func build_wispy_rim_mesh() -> ArrayMesh:
-	# Lightweight open tapered flared ring right along the outer perimeter (y = 0.0 .. 0.72m).
+	# Lightweight open tapered flared ring right along the outer perimeter (y = 0.0 .. 0.35m).
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var segs: int = 36
 	var r_bot: float = 0.87
-	var r_top: float = 0.96
-	var h: float = 0.72
+	var r_top: float = 0.94
+	var h: float = 0.35
 
 	for i: int in range(segs):
 		var u0: float = float(i) / float(segs)
@@ -155,6 +156,6 @@ static func build_wispy_rim_material() -> ShaderMaterial:
 		mat.set_shader_parameter("wisp_color", COLOR_WISPY_BLUE)
 		mat.set_shader_parameter("highlight_color", COLOR_ICE_WHITE)
 		mat.set_shader_parameter("pulse_boost", 0.0)
-		mat.set_shader_parameter("alpha_scale", 0.34)
+		mat.set_shader_parameter("alpha_scale", 0.24)
 		mat.set_shader_parameter("scroll_speed", 1.65)
 	return mat

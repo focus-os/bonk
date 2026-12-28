@@ -1,14 +1,13 @@
 shader_type spatial;
 render_mode cull_back, diffuse_lambert;
-stencil_mode write, 1;
 
 uniform sampler2D albedo_tex : source_color, filter_nearest_mipmap;
 uniform sampler2D normal_tex : hint_normal, filter_nearest_mipmap;
 uniform float use_normal_map = 0.0;
 uniform float normal_depth = 0.55;
-uniform float albedo_pivot = 0.24;
-uniform float albedo_contrast = 1.0;
-uniform float albedo_lift = 0.0;
+uniform float albedo_pivot = 0.22;
+uniform float albedo_contrast = 1.32;
+uniform float albedo_lift = 0.18;
 uniform float hit_flash = 0.0;
 uniform vec3 flash_color : source_color = vec3(1.0, 0.22, 0.22);
 uniform vec3 flash_emission : source_color = vec3(0.95, 0.10, 0.08);
@@ -29,7 +28,7 @@ void fragment() {
 	float flash = clamp(hit_flash, 0.0, 1.0);
 	ALBEDO = mix(contrasted, flash_color, flash);
 	EMISSION = flash_emission * (flash * 1.15);
-	ROUGHNESS = 0.96;
+	ROUGHNESS = 0.82;
 	METALLIC = 0.0;
-	SPECULAR = 0.05;
+	SPECULAR = 0.16;
 }

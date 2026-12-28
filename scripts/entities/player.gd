@@ -57,7 +57,11 @@ const BHOP_BOOST_MULT: float = 1.078
 const BHOP_GRACE_TIME: float = 0.24
 const COYOTE_TIME: float = 0.14
 const JUMP_BUFFER_TIME: float = 0.16
-const GROUND_SNAP_TOLERANCE: float = 0.35
+const GROUND_SNAP_TOLERANCE: float = 0.55
+const FLOOR_MAX_ANGLE_DEG: float = 36.0
+const AIR_ANIM_HYSTERESIS_TIME: float = 0.14
+const AIR_ANIM_MIN_HEIGHT: float = 0.45
+const LAND_VFX_MIN_AIR_TIME: float = 0.25
 const PLAYER_RADIUS: float = 1.32
 const LEDGE_MANTLE_HEIGHT: float = 1.35
 const LEDGE_MANTLE_COOLDOWN: float = 0.16
@@ -107,18 +111,15 @@ const INVULN_DURATION: float = 0.45
 const HIT_FLASH_DURATION: float = 0.16
 const HERO_MODEL_PATH: String = "res://assets/models/gladius.glb"
 const HERO_RIM_SHADER_PATH: String = "res://scripts/shaders/hero_rim.gdshader"
-const HERO_OUTLINE_SHADER_PATH: String = "res://scripts/shaders/hero_outline.gdshader"
 # Gladius raw height is ~0.967944m -> scale Y = 2.195 gives ~2.125m tall knight (-2.5% vs 2.18m).
 # Trim horizontal X/Z width by ~10% relative to Y for a lean, athletic Megabonk silhouette.
 const HERO_TARGET_HEIGHT: float = 2.125
 const HERO_HEIGHT_SCALE: float = 2.195
 const HERO_WIDTH_RATIO: float = 0.90
 const HERO_FLOOR_OFFSET_Y: float = 0.015
-const HERO_OUTLINE_COLOR := Color(0.02, 0.02, 0.02)
-const HERO_OUTLINE_THICKNESS: float = 0.020
-const HERO_ALBEDO_PIVOT: float = 0.24
-const HERO_ALBEDO_CONTRAST: float = 1.24
-const HERO_ALBEDO_LIFT: float = 0.12
+const HERO_ALBEDO_PIVOT: float = 0.22
+const HERO_ALBEDO_CONTRAST: float = 1.32
+const HERO_ALBEDO_LIFT: float = 0.18
 const SHADOW_RADIUS: float = 0.92
 const SHADOW_HOVER_Y: float = 0.04
 
@@ -138,7 +139,12 @@ var manual_look_cooldown: float = 0.0
 var _move_input: Vector2 = Vector2.ZERO
 var _horiz_vel: Vector2 = Vector2.ZERO
 var _velocity: Vector3 = Vector3.ZERO
+var floor_max_angle: float = deg_to_rad(FLOOR_MAX_ANGLE_DEG)
+var floor_snap_length: float = GROUND_SNAP_TOLERANCE
 var _grounded: bool = true
+var _air_time: float = 0.0
+var _just_jumped: bool = false
+var _last_air_time_on_land: float = 0.0
 var _jumps_remaining: int = MAX_JUMPS
 var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
@@ -190,8 +196,6 @@ var _hero_instance: Node3D
 var _skeleton: Skeleton3D
 var _anim_player: AnimationPlayer
 var _hero_mat: ShaderMaterial
-var _hero_outline_mat: ShaderMaterial
-var _hero_outline_meshes: Array[MeshInstance3D] = []
 var _sword_attachment: BoneAttachment3D
 var _sword_mesh: MeshInstance3D
 var _sword_mat: ShaderMaterial
@@ -306,14 +310,6 @@ func get_hero_material() -> ShaderMaterial:
 	return _hero_mat
 
 
-func get_hero_outline_material() -> ShaderMaterial:
-	return _hero_outline_mat
-
-
-func get_outline_meshes() -> Array[MeshInstance3D]:
-	return _hero_outline_meshes
-
-
 func get_spring_arm() -> SpringArm3D:
 	return _spring_arm
 
@@ -416,6 +412,9 @@ func reset_player() -> void:
 	_horiz_vel = Vector2.ZERO
 	_velocity = Vector3.ZERO
 	_grounded = true
+	_air_time = 0.0
+	_just_jumped = false
+	_last_air_time_on_land = 0.0
 	_jumps_remaining = max_jumps
 	_coyote_timer = COYOTE_TIME
 	_jump_buffer_timer = 0.0
@@ -503,21 +502,9 @@ func _build_visuals() -> void:
 			_visual_root.add_child(_hero_instance)
 
 			var rim_shader: Shader = load(HERO_RIM_SHADER_PATH)
-			var outline_shader: Shader = load(HERO_OUTLINE_SHADER_PATH)
 
 			# Preserve Gladius's embedded weathered pixel-painted steel texture (+ optional normal map)
-			# with nearest-neighbor mipmapped filtering, clean bright armor shading (stencil write = 1),
-			# and a native external-only black silhouette outline mesh (stencil != 1) using
-			# position-averaged smooth normals so hard armor seams never split during animation.
-			_hero_outline_meshes.clear()
-			_hero_outline_mat = null
-			if outline_shader != null:
-				_hero_outline_mat = ShaderMaterial.new()
-				_hero_outline_mat.shader = outline_shader
-				_hero_outline_mat.render_priority = 1
-				_hero_outline_mat.set_shader_parameter("outline_color", HERO_OUTLINE_COLOR)
-				_hero_outline_mat.set_shader_parameter("outline_thickness", HERO_OUTLINE_THICKNESS)
-
+			# with nearest-neighbor mipmapped filtering and clean opaque PS1 steel shading (no outline).
 			var meshes: Array[Node] = _hero_instance.find_children("*", "MeshInstance3D", true, false)
 			for node: Node in meshes:
 				var mi: MeshInstance3D = node
@@ -549,20 +536,6 @@ func _build_visuals() -> void:
 					_hero_mat.set_shader_parameter("hit_flash", 0.0)
 				if _hero_mat != null:
 					mi.material_override = _hero_mat
-
-				if _hero_outline_mat != null and mi.mesh != null and mi.get_parent() != null:
-					var smooth_mesh: ArrayMesh = _build_smooth_normal_mesh(mi.mesh)
-					if smooth_mesh != null:
-						var out_mi := MeshInstance3D.new()
-						out_mi.name = mi.name + "_StencilOutline"
-						out_mi.mesh = smooth_mesh
-						out_mi.transform = mi.transform
-						out_mi.skeleton = mi.skeleton
-						out_mi.skin = mi.skin
-						out_mi.material_override = _hero_outline_mat
-						out_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-						mi.get_parent().add_child(out_mi)
-						_hero_outline_meshes.append(out_mi)
 
 			# Inspect Skeleton3D & attach slender retro knight sword to Mixamo right-hand bone.
 			var skel_nodes: Array[Node] = _hero_instance.find_children("*", "Skeleton3D", true, false)
@@ -673,57 +646,6 @@ func _build_shadow() -> void:
 	_shadow_mesh.top_level = true
 	_shadow_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_shadow_mesh)
-
-
-func _build_smooth_normal_mesh(src_mesh: Mesh) -> ArrayMesh:
-	if src_mesh == null or src_mesh.get_surface_count() == 0:
-		return null
-	var out_mesh := ArrayMesh.new()
-	var added_any: bool = false
-	for s_idx: int in range(src_mesh.get_surface_count()):
-		var arrays: Array = src_mesh.surface_get_arrays(s_idx)
-		if arrays.is_empty():
-			continue
-		var verts_v = arrays[Mesh.ARRAY_VERTEX]
-		var norms_v = arrays[Mesh.ARRAY_NORMAL]
-		if verts_v == null or norms_v == null:
-			continue
-		var verts: PackedVector3Array = verts_v
-		var norms: PackedVector3Array = norms_v
-		if verts.size() == 0 or verts.size() != norms.size():
-			continue
-
-		# Average vertex normals across shared quantized positions so hard armor seams never split.
-		var accum: Dictionary = {}
-		for i: int in range(verts.size()):
-			var v: Vector3 = verts[i]
-			var key := Vector3i(
-				int(round(v.x * 2000.0)),
-				int(round(v.y * 2000.0)),
-				int(round(v.z * 2000.0))
-			)
-			if accum.has(key):
-				accum[key] = (accum[key] as Vector3) + norms[i]
-			else:
-				accum[key] = norms[i]
-
-		var smooth_norms := PackedVector3Array()
-		smooth_norms.resize(verts.size())
-		for i: int in range(verts.size()):
-			var v: Vector3 = verts[i]
-			var key := Vector3i(
-				int(round(v.x * 2000.0)),
-				int(round(v.y * 2000.0)),
-				int(round(v.z * 2000.0))
-			)
-			var avg: Vector3 = accum[key]
-			smooth_norms[i] = avg.normalized() if avg.length_squared() > 0.00001 else norms[i]
-
-		var new_arrays: Array = arrays.duplicate()
-		new_arrays[Mesh.ARRAY_NORMAL] = smooth_norms
-		out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, new_arrays)
-		added_any = true
-	return out_mesh if added_any else null
 
 
 func _build_camera() -> void:
@@ -972,6 +894,7 @@ func _physics_process(delta: float) -> void:
 			else:
 				_bhop_chain_count = 0
 			_grounded = false
+			_just_jumped = true
 			_is_sliding = false
 			_slide_tap_timer = 0.0
 			_coyote_timer = 0.0
@@ -982,6 +905,7 @@ func _physics_process(delta: float) -> void:
 			jumped.emit(global_position, false)
 		elif _jumps_remaining > 0:
 			_jumps_remaining -= 1
+			_just_jumped = true
 			_velocity.y = DOUBLE_JUMP_IMPULSE * jump_power_mult
 			# Brief forward speed kick toward input (or current facing/velocity heading) without capping high bhop speed.
 			var kick_dir: Vector2 = move_dir_2d
@@ -1091,6 +1015,9 @@ func _physics_process(delta: float) -> void:
 	var did_land: bool = false
 	var land_impact_speed: float = 0.0
 
+	var next_normal: Vector3 = TerrainMath.get_normal(next_pos.x, next_pos.z)
+	var snap_dist: float = floor_snap_length if (not _just_jumped and _velocity.y <= 0.0 and next_normal.y >= cos(floor_max_angle)) else 0.0
+
 	if next_pos.y <= ground_y:
 		var impact_speed: float = -_velocity.y
 		next_pos.y = ground_y
@@ -1099,18 +1026,30 @@ func _physics_process(delta: float) -> void:
 		_jumps_remaining = max_jumps
 		if not was_grounded:
 			did_land = true
+			_last_air_time_on_land = _air_time
+			_air_time = 0.0
+			_just_jumped = false
 			_bhop_grace_timer = BHOP_GRACE_TIME
 			land_impact_speed = maxf(impact_speed, 0.0)
-			if impact_speed > 2.5:
-				var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
-				_squash_scale = Vector3(1.0 + amount, 1.0 - amount * 0.9, 1.0 + amount)
-			if impact_speed > 4.5 and not _is_sliding and _anim_map.has("land"):
-				_land_anim_timer = LAND_ANIM_DURATION
-	elif _grounded and _velocity.y <= 0.0 and (next_pos.y - ground_y) <= GROUND_SNAP_TOLERANCE:
+			if _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
+				if impact_speed > 2.5:
+					var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
+					_squash_scale = Vector3(1.0 + amount, 1.0 - amount * 0.9, 1.0 + amount)
+				if impact_speed > 4.5 and not _is_sliding and _anim_map.has("land"):
+					_land_anim_timer = LAND_ANIM_DURATION
+		else:
+			_air_time = 0.0
+			_just_jumped = false
+			_last_air_time_on_land = 0.0
+	elif _grounded and _velocity.y <= 0.0 and (next_pos.y - ground_y) <= snap_dist:
 		next_pos.y = ground_y
 		_velocity.y = 0.0
+		_air_time = 0.0
+		_just_jumped = false
+		_last_air_time_on_land = 0.0
 	else:
 		_grounded = false
+		_air_time += dt
 
 	next_pos = _apply_terrain_ceiling_guard(next_pos)
 	global_position = next_pos
@@ -1124,7 +1063,7 @@ func _physics_process(delta: float) -> void:
 			var t_spd: float = clampf((speed_ratio - SPEED_VFX_THRESHOLD_MULT) / 1.45, 0.0, 1.0)
 			_speed_streak_timer = lerpf(SPEED_STREAK_INTERVAL_BASE, SPEED_STREAK_INTERVAL_MIN, t_spd)
 			speed_streak_requested.emit(global_position, move_unit_3d, speed_ratio)
-		if did_land:
+		if did_land and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
 			bhop_dust_requested.emit(global_position, move_unit_3d, speed_ratio)
 	else:
 		_speed_streak_timer = 0.0
@@ -1140,7 +1079,7 @@ func _physics_process(delta: float) -> void:
 	_update_shadow()
 	_apply_camera_transform(dt)
 
-	if did_land and land_impact_speed > 1.5:
+	if did_land and land_impact_speed > 1.5 and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
 		landed.emit(land_impact_speed)
 
 
@@ -1168,6 +1107,12 @@ func _update_visuals(dt: float, horiz_vel: Vector3, terrain_normal: Vector3) -> 
 	var target_scale: Vector3 = _squash_scale
 	var target_bank: float = clampf(turn_delta * BANK_STRENGTH, -max_bank_rad, max_bank_rad) * clampf(speed_ratio, 0.0, 1.0)
 
+	var height_above_ground: float = maxf(global_position.y - TerrainMath.get_height(global_position.x, global_position.z), 0.0)
+	var show_air_anim: bool = (not _grounded) and (
+		_just_jumped
+		or (_air_time >= AIR_ANIM_HYSTERESIS_TIME and height_above_ground >= AIR_ANIM_MIN_HEIGHT)
+	)
+
 	if _is_dead:
 		_run_puff_timer = 0.0
 		_step_anim_12fps("death", dt, 1.0)
@@ -1180,7 +1125,7 @@ func _update_visuals(dt: float, horiz_vel: Vector3, terrain_normal: Vector3) -> 
 		lean_x = deg_to_rad(SLIDE_BACK_LEAN_DEG) + clampf(slope_pitch, -0.45, 0.45)
 		target_offset_y = SLIDE_OFFSET_Y
 		target_bank = clampf(target_bank * 1.15, -max_bank_rad, max_bank_rad)
-	elif not _grounded:
+	elif show_air_anim:
 		_run_puff_timer = 0.0
 		if _velocity.y > 2.2:
 			_step_anim_12fps("jump_start", dt, 1.15)
@@ -1257,6 +1202,8 @@ func _apply_terrain_ceiling_guard(pos: Vector3) -> Vector3:
 		if _velocity.y < 0.0:
 			_velocity.y = 0.0
 		_grounded = true
+		_air_time = 0.0
+		_just_jumped = false
 		_jumps_remaining = max_jumps
 	return pos
 

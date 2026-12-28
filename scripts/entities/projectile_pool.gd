@@ -9,11 +9,12 @@ signal attack_fired()
 const BOLT_HEIGHT_OFFSET: float = 0.92
 const MAX_PIERCE_TRACK: int = 8
 
-const KILL_AURA_HEIGHT_OFFSET: float = 0.30
+const KILL_AURA_HEIGHT_OFFSET: float = 0.22
+const KILL_AURA_GROUND_SNAP_DIST: float = 0.45
 const KILL_AURA_VERTICAL_TOLERANCE: float = 2.8
 const KILL_AURA_ROT_SPEED: float = 0.55
 const KILL_AURA_PULSE_FLASH_TIME: float = 0.22
-const KILL_AURA_NORMAL_LERP_SPEED: float = 12.0
+const KILL_AURA_NORMAL_LERP_SPEED: float = 20.0
 
 const SLAM_RING_DURATION: float = 0.34
 const SLAM_RING_HEIGHT_OFFSET: float = 0.18
@@ -26,9 +27,9 @@ const SLASH_EDGE_COLOR := Color(1.0, 1.0, 1.0)
 const HIT_SPARK_COLOR := Color(0.75, 0.98, 1.0)
 const KILL_SPARK_COLOR := Color(1.0, 0.84, 0.26)
 const KILL_SPARK_ALT_COLOR := Color(1.0, 0.97, 0.90)
-const AURA_ICY_COLOR := Color(0.4863, 0.7843, 1.0)       # #7CC8FF
-const AURA_WISPY_COLOR := Color(0.5333, 0.8157, 1.0)     # #88D0FF
-const AURA_HIGHLIGHT_COLOR := Color(0.8471, 0.9529, 1.0) # #D8F3FF
+const AURA_ICY_COLOR := Color(0.3686, 0.7098, 1.0)       # #5EB5FF
+const AURA_WISPY_COLOR := Color(0.3686, 0.7098, 1.0)     # #5EB5FF
+const AURA_HIGHLIGHT_COLOR := Color(0.8392, 0.9490, 1.0) # #D6F2FF
 const SLAM_COLOR := Color(0.3686, 0.9647, 1.0) # #5EF6FF
 const SLAM_LAND_COLOR := Color(1.0, 0.88, 0.28)
 
@@ -44,7 +45,7 @@ var proj_hit_count: PackedInt32Array = PackedInt32Array()
 var proj_hit_ids: PackedInt32Array = PackedInt32Array()
 var proj_active_count: int = 0
 
-# Pre-allocated packed arrays for hit/kill sparks (style: 0=cyan, 1=gold kill, 2=violet-magenta aura).
+# Pre-allocated packed arrays for hit/kill sparks (style: 0=cyan, 1=gold kill, 2=icy-blue aura).
 var spark_x: PackedFloat32Array = PackedFloat32Array()
 var spark_y: PackedFloat32Array = PackedFloat32Array()
 var spark_z: PackedFloat32Array = PackedFloat32Array()
@@ -400,11 +401,12 @@ func _build_kill_aura() -> void:
 	_aura_mat = StandardMaterial3D.new()
 	_aura_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_aura_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_aura_mat.blend_mode = BaseMaterial3D.BLEND_MODE_MIX
 	_aura_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	_aura_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_aura_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	_aura_mat.albedo_texture = _aura_tex
-	_aura_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.94)
+	_aura_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.92)
 	_aura_mat.roughness = 1.0
 	_aura_mat.metallic = 0.0
 
@@ -417,7 +419,7 @@ func _build_kill_aura() -> void:
 	_aura_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_aura_mesh)
 
-	# Draw call 2: Lightweight short flared wispy icy-blue energy rim along the outer perimeter.
+	# Draw call 2: Lightweight short flared wispy icy-blue energy rim along the outer perimeter (~0.35m).
 	_aura_rim_mat = KillAura.build_wispy_rim_material()
 	_aura_rim_mesh = MeshInstance3D.new()
 	_aura_rim_mesh.name = "KillAuraWispyRim"
@@ -431,6 +433,14 @@ func _build_kill_aura() -> void:
 
 func get_kill_aura_texture() -> ImageTexture:
 	return _aura_tex
+
+
+func get_kill_aura_material() -> StandardMaterial3D:
+	return _aura_mat
+
+
+func get_kill_aura_rim_material() -> ShaderMaterial:
+	return _aura_rim_mat
 
 
 func get_kill_aura_mesh() -> MeshInstance3D:
@@ -696,13 +706,14 @@ func step_combat(
 	enemy_pool: EnemyPool,
 	fallback_dir: Vector3 = Vector3.FORWARD,
 	is_grounded: bool = true,
-	floor_normal: Vector3 = Vector3.UP
+	floor_normal: Vector3 = Vector3.UP,
+	sync_aura_visual: bool = true
 ) -> void:
 	if enemy_pool == null:
 		return
 
 	_step_bonk_bolts(dt, player_pos, enemy_pool, fallback_dir)
-	_step_kill_aura(dt, player_pos, enemy_pool, is_grounded, floor_normal)
+	_step_kill_aura(dt, player_pos, enemy_pool, is_grounded, floor_normal, sync_aura_visual)
 	_step_jump_slam(dt, player_pos, enemy_pool)
 	_step_sparks(dt)
 	_sync_multimesh_counts()
@@ -838,12 +849,71 @@ func _build_normal_basis(normal: Vector3) -> Basis:
 	return Basis(x_axis, up_n, z_axis)
 
 
+func sync_kill_aura_visual(
+	player_pos: Vector3,
+	is_grounded: bool,
+	delta: float,
+	floor_normal_override: Vector3 = Vector3.ZERO
+) -> void:
+	if kill_aura_level <= 0:
+		if _aura_mesh != null:
+			_aura_mesh.visible = false
+		if _aura_rim_mesh != null:
+			_aura_rim_mesh.visible = false
+		return
+
+	var ground_y: float = TerrainMath.get_height(player_pos.x, player_pos.z)
+	var near_ground: bool = is_grounded or (player_pos.y - ground_y) <= KILL_AURA_GROUND_SNAP_DIST
+	var target_up: Vector3 = Vector3.UP
+	if near_ground:
+		if floor_normal_override.length_squared() > 0.01:
+			target_up = floor_normal_override.normalized()
+		else:
+			target_up = TerrainMath.get_normal(player_pos.x, player_pos.z)
+		if target_up.y < 0.25 or target_up.length_squared() < 0.01:
+			target_up = Vector3.UP
+		else:
+			target_up = target_up.normalized()
+
+	var n_weight: float = minf(1.0, KILL_AURA_NORMAL_LERP_SPEED * maxf(delta, 0.0))
+	_aura_smoothed_normal = _aura_smoothed_normal.slerp(target_up, n_weight).normalized()
+
+	var center_pos := Vector3(player_pos.x, player_pos.y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
+	var pulse_t: float = clampf(_aura_pulse_flash / KILL_AURA_PULSE_FLASH_TIME, 0.0, 1.0)
+	var pulse_scale: float = 1.0 + 0.06 * sin(pulse_t * PI)
+	var cur_radius: float = _aura_radius * pulse_scale
+
+	var align_basis: Basis = _build_normal_basis(_aura_smoothed_normal)
+	# Negative angle around local +Y rotates clockwise when viewed from above.
+	var circle_basis: Basis = (align_basis * Basis(Vector3.UP, -_aura_angle)).scaled_local(
+		Vector3(cur_radius, 1.0, cur_radius)
+	)
+	var rim_basis: Basis = (align_basis * Basis(Vector3.UP, _aura_angle * 0.45)).scaled_local(
+		Vector3(cur_radius, 1.0 + 0.08 * pulse_t, cur_radius)
+	)
+
+	if _aura_mesh != null:
+		_aura_mesh.visible = true
+		_aura_mesh.global_transform = Transform3D(circle_basis, center_pos)
+	if _aura_mat != null:
+		# Clean alpha blending without over-1.0 RGB blowout so #5EB5FF stays distinctly icy-blue.
+		var alpha: float = lerpf(0.88, 1.0, pulse_t)
+		_aura_mat.albedo_color = Color(lerpf(0.96, 1.0, pulse_t), lerpf(0.98, 1.0, pulse_t), 1.0, alpha)
+
+	if _aura_rim_mesh != null:
+		_aura_rim_mesh.visible = true
+		_aura_rim_mesh.global_transform = Transform3D(rim_basis, center_pos)
+	if _aura_rim_mat != null:
+		_aura_rim_mat.set_shader_parameter("pulse_boost", pulse_t)
+
+
 func _step_kill_aura(
 	dt: float,
 	player_pos: Vector3,
 	enemy_pool: EnemyPool,
 	is_grounded: bool = true,
-	floor_normal: Vector3 = Vector3.UP
+	floor_normal: Vector3 = Vector3.UP,
+	sync_visual: bool = true
 ) -> void:
 	if kill_aura_level <= 0:
 		if _aura_mesh != null:
@@ -857,14 +927,6 @@ func _step_kill_aura(
 	if _aura_pulse_flash > 0.0:
 		_aura_pulse_flash = maxf(_aura_pulse_flash - dt, 0.0)
 
-	# Keep aura attached directly to Gladius's legs (local y = +0.30m; never pinned to ground Y when airborne).
-	var target_up: Vector3 = floor_normal.normalized() if (is_grounded and floor_normal.length_squared() > 0.01) else Vector3.UP
-	if target_up.y < 0.25:
-		target_up = Vector3.UP
-	var n_blend: float = 1.0 - exp(-KILL_AURA_NORMAL_LERP_SPEED * maxf(dt, 0.0))
-	_aura_smoothed_normal = _aura_smoothed_normal.slerp(target_up, n_blend).normalized()
-	var center_pos := Vector3(player_pos.x, player_pos.y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
-
 	# Pulse damage tick.
 	_aura_pulse_timer -= dt
 	if _aura_pulse_timer <= 0.0:
@@ -874,32 +936,8 @@ func _step_kill_aura(
 		_aura_pulse_flash = KILL_AURA_PULSE_FLASH_TIME
 		_execute_kill_aura_pulse(player_pos, enemy_pool)
 
-	var pulse_t: float = clampf(_aura_pulse_flash / KILL_AURA_PULSE_FLASH_TIME, 0.0, 1.0)
-	var pulse_scale: float = 1.0 + 0.08 * sin(pulse_t * PI)
-	var cur_radius: float = _aura_radius * pulse_scale
-
-	var align_basis: Basis = _build_normal_basis(_aura_smoothed_normal)
-	# Negative angle around local +Y rotates clockwise when viewed from above.
-	var circle_basis: Basis = (align_basis * Basis(Vector3.UP, -_aura_angle)).scaled_local(
-		Vector3(cur_radius, 1.0, cur_radius)
-	)
-	var rim_basis: Basis = (align_basis * Basis(Vector3.UP, _aura_angle * 0.45)).scaled_local(
-		Vector3(cur_radius, 1.0 + 0.14 * pulse_t, cur_radius)
-	)
-
-	if _aura_mesh != null:
-		_aura_mesh.visible = true
-		_aura_mesh.global_transform = Transform3D(circle_basis, center_pos)
-	if _aura_mat != null:
-		var boost: float = 1.0 + 0.58 * pulse_t
-		var alpha: float = lerpf(0.90, 1.0, pulse_t)
-		_aura_mat.albedo_color = Color(boost, boost * 1.02, boost * 1.08, alpha)
-
-	if _aura_rim_mesh != null:
-		_aura_rim_mesh.visible = true
-		_aura_rim_mesh.global_transform = Transform3D(rim_basis, center_pos)
-	if _aura_rim_mat != null:
-		_aura_rim_mat.set_shader_parameter("pulse_boost", pulse_t)
+	if sync_visual:
+		sync_kill_aura_visual(player_pos, is_grounded, dt, floor_normal)
 
 
 func _execute_kill_aura_pulse(player_pos: Vector3, enemy_pool: EnemyPool) -> void:

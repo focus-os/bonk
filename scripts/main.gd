@@ -178,6 +178,9 @@ func _begin_shader_warmup() -> void:
 func _process(delta: float) -> void:
 	if arena != null and player != null:
 		arena.set_player_chest_position(player.get_chest_position())
+	if _warmup_layer == null or _warmup_frames_left == 0:
+		if projectile_pool != null and player != null:
+			projectile_pool.sync_kill_aura_visual(player.global_position, player.is_grounded(), delta)
 	if _warmup_layer == null:
 		return
 	if _warmup_frames_left > 0:
@@ -235,7 +238,8 @@ func _physics_process(delta: float) -> void:
 		enemy_pool,
 		player.get_facing_direction(),
 		player.is_grounded(),
-		player.get_ground_normal()
+		player.get_ground_normal(),
+		false
 	)
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
 	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over)

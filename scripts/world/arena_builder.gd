@@ -41,6 +41,7 @@ const PERIMETER_WALL_TOP_PAD: float = 72.0
 const TREE_DITHER_SHADER_PATH: String = "res://scripts/shaders/tree_dither.gdshader"
 const LANDMARK_DITHER_SHADER_PATH: String = "res://scripts/shaders/landmark_dither.gdshader"
 const LANDMARK_CLIFF_DROP_MARGIN: float = 6.0
+const LANDMARK_RAMP_CLEARANCE: float = 8.0
 
 var defer_props: bool = false
 
@@ -802,7 +803,12 @@ func _hits_clutter_exclusion(pos2: Vector2, shrine_r: float = 6.5, chest_r: floa
 	return false
 
 
-func _footprint_matches_flat_tier(points: Array[Vector2], expected_tier: int, cliff_drop_margin: float = 0.0) -> bool:
+func _footprint_matches_flat_tier(
+	points: Array[Vector2],
+	expected_tier: int,
+	cliff_drop_margin: float = 0.0,
+	ramp_clearance: float = 0.0
+) -> bool:
 	for p: Vector2 in points:
 		if absf(p.x) >= TerrainMath.HALF_WORLD - 1.2 or absf(p.y) >= TerrainMath.HALF_WORLD - 1.2:
 			return false
@@ -813,6 +819,8 @@ func _footprint_matches_flat_tier(points: Array[Vector2], expected_tier: int, cl
 		if TerrainMath.get_tier(gx, gz) != expected_tier:
 			return false
 		if TerrainMath.is_in_ramp_apron(p.x, p.y, 0.5, 7.5):
+			return false
+		if ramp_clearance > 0.0 and TerrainMath.is_near_ramp_tile(p.x, p.y, ramp_clearance):
 			return false
 		if cliff_drop_margin > 0.0 and TerrainMath.is_near_cliff_drop(p.x, p.y, cliff_drop_margin):
 			return false
@@ -875,7 +883,7 @@ func _build_landmarks_pass1() -> void:
 						continue
 				if _is_too_close(c, _watchtower_positions, min_dist):
 					continue
-				# Try tile center and a few radial offsets to clear shrines/portals & cliff drops.
+				# Try tile center and a few radial offsets to clear shrines/portals, cliff drops & ramps.
 				var candidate_pts: Array[Vector2] = [
 					c + Vector2(rng.randf_range(-6.0, 6.0), rng.randf_range(-6.0, 6.0)),
 					c + Vector2(rng.randf_range(-9.5, 9.5), rng.randf_range(-9.5, 9.5)),
@@ -885,6 +893,8 @@ func _build_landmarks_pass1() -> void:
 				var p_ok: bool = false
 				for cp: Vector2 in candidate_pts:
 					if _hits_objective_exclusion(cp, 3.8, 2.5):
+						continue
+					if TerrainMath.is_near_ramp_tile(cp.x, cp.y, LANDMARK_RAMP_CLEARANCE + 2.8):
 						continue
 					if _is_flat_safe(cp, LANDMARK_CLIFF_DROP_MARGIN, 1.0, 8.5) and not TerrainMath.is_near_cliff_drop(cp.x, cp.y, LANDMARK_CLIFF_DROP_MARGIN):
 						p = cp
@@ -952,6 +962,8 @@ func _build_landmarks_pass1() -> void:
 			p = c
 			if not _is_flat_safe(p, LANDMARK_CLIFF_DROP_MARGIN, 0.4, 8.5):
 				continue
+		if TerrainMath.is_near_ramp_tile(p.x, p.y, LANDMARK_RAMP_CLEARANCE):
+			continue
 
 		var cardinal_yaws: Array[float] = [0.0, PI * 0.5]
 		var yaw: float = cardinal_yaws[rng.randi_range(0, 1)] + rng.randf_range(-0.14, 0.14)
@@ -964,13 +976,13 @@ func _build_landmarks_pass1() -> void:
 
 		var p_left: Vector2 = p - right_dir * (half_span + 0.8)
 		var p_right: Vector2 = p + right_dir * (half_span + 0.8)
-		if not _footprint_matches_flat_tier([p, p_left, p_right], my_t, LANDMARK_CLIFF_DROP_MARGIN):
+		if not _footprint_matches_flat_tier([p, p_left, p_right], my_t, LANDMARK_CLIFF_DROP_MARGIN, LANDMARK_RAMP_CLEARANCE):
 			yaw = (0.0 if absf(fwd_dir.x) > 0.5 else PI * 0.5)
 			right_dir = Vector2(cos(yaw), -sin(yaw))
 			fwd_dir = Vector2(sin(yaw), cos(yaw))
 			p_left = p - right_dir * (half_span + 0.8)
 			p_right = p + right_dir * (half_span + 0.8)
-			if not _footprint_matches_flat_tier([p, p_left, p_right], my_t, LANDMARK_CLIFF_DROP_MARGIN):
+			if not _footprint_matches_flat_tier([p, p_left, p_right], my_t, LANDMARK_CLIFF_DROP_MARGIN, LANDMARK_RAMP_CLEARANCE):
 				continue
 
 		# Hard exclusion: center AND both gateway pillars strictly clear of every Charge Shrine / Boss Portal / Chest!
@@ -1030,6 +1042,8 @@ func _build_landmarks_pass1() -> void:
 			continue
 		if not _is_flat_safe(p, LANDMARK_CLIFF_DROP_MARGIN, 0.8, 8.8):
 			continue
+		if TerrainMath.is_near_ramp_tile(p.x, p.y, LANDMARK_RAMP_CLEARANCE):
+			continue
 
 		var my_t: int = TerrainMath.get_tier_at(p.x, p.y)
 		var s: float = rng.randf_range(1.00, 1.25)
@@ -1038,7 +1052,7 @@ func _build_landmarks_pass1() -> void:
 		var right := Vector2(cos(yaw), -sin(yaw))
 		var wing_a: Vector2 = p + right * (3.8 * s)
 		var wing_b: Vector2 = p + fwd * (3.4 * s)
-		if not _footprint_matches_flat_tier([p, wing_a, wing_b], my_t, LANDMARK_CLIFF_DROP_MARGIN):
+		if not _footprint_matches_flat_tier([p, wing_a, wing_b], my_t, LANDMARK_CLIFF_DROP_MARGIN, LANDMARK_RAMP_CLEARANCE):
 			continue
 		if (
 			_hits_objective_exclusion(p, 1.8, 1.5)
@@ -1204,10 +1218,12 @@ func _build_forest_pass2() -> void:
 	if tree_shader != null:
 		_tree_mat = ShaderMaterial.new()
 		_tree_mat.shader = tree_shader
-		_tree_mat.set_shader_parameter("player_pos", Vector3(0.0, 1.18, 0.0))
-		_tree_mat.set_shader_parameter("cutout_radius", 1.65)
+		_tree_mat.set_shader_parameter("player_pos", Vector3(0.0, 1.36, 0.0))
+		_tree_mat.set_shader_parameter("cutout_radius", 1.55)
 		_tree_mat.set_shader_parameter("fade_width", 0.65)
 		_tree_mat.set_shader_parameter("player_pad", 0.35)
+		_tree_mat.set_shader_parameter("cam_fade_radius", 6.0)
+		_tree_mat.set_shader_parameter("cam_fade_inner", 2.6)
 		tree_mat_override = _tree_mat
 	else:
 		push_error("Failed to load tree dither shader: " + TREE_DITHER_SHADER_PATH)
