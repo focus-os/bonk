@@ -11,14 +11,46 @@ const T: int = AtlasCells.TILE_SIZE
 const PAD: int = AtlasCells.PAD_SIZE
 
 
+const BLOB_SHADOW_PATH: String = "res://assets/textures/blob_shadow.png"
+const BLOB_SHADOW_SIZE: int = 64
+
+
 func _init() -> void:
 	var err: Error = bake_atlas(OUTPUT_PATH)
 	if err != OK:
 		push_error("PS1AtlasBaker failed with error %d" % err)
 		quit(1)
 		return
-	print("PS1AtlasBaker: wrote %s (%dx%d, 8x8 cells, %dpx border)" % [OUTPUT_PATH, ATLAS_SIZE, ATLAS_SIZE, PAD])
+	var blob_err: Error = bake_blob_shadow(BLOB_SHADOW_PATH)
+	if blob_err != OK:
+		push_error("PS1AtlasBaker blob shadow failed with error %d" % blob_err)
+		quit(1)
+		return
+	print("PS1AtlasBaker: wrote %s (%dx%d, 8x8 cells, %dpx border) and %s (%dx%d)" % [OUTPUT_PATH, ATLAS_SIZE, ATLAS_SIZE, PAD, BLOB_SHADOW_PATH, BLOB_SHADOW_SIZE, BLOB_SHADOW_SIZE])
 	quit(0)
+
+
+static func bake_blob_shadow(output_path: String = BLOB_SHADOW_PATH) -> Error:
+	var dir_path: String = output_path.get_base_dir()
+	var abs_dir: String = ProjectSettings.globalize_path(dir_path)
+	if not DirAccess.dir_exists_absolute(abs_dir):
+		var mk_err: Error = DirAccess.make_dir_recursive_absolute(abs_dir)
+		if mk_err != OK:
+			return mk_err
+
+	var img := Image.create(BLOB_SHADOW_SIZE, BLOB_SHADOW_SIZE, false, Image.FORMAT_RGBA8)
+	var center: float = (float(BLOB_SHADOW_SIZE) - 1.0) * 0.5
+	var max_r: float = float(BLOB_SHADOW_SIZE) * 0.5
+	var indigo := Color(0.06, 0.08, 0.16, 1.0)
+	for y: int in range(BLOB_SHADOW_SIZE):
+		for x: int in range(BLOB_SHADOW_SIZE):
+			var dx: float = (float(x) - center) / max_r
+			var dy: float = (float(y) - center) / max_r
+			var dist: float = sqrt(dx * dx + dy * dy)
+			var falloff: float = clampf(1.0 - dist, 0.0, 1.0)
+			var alpha: float = falloff * falloff * (3.0 - 2.0 * falloff)
+			img.set_pixel(x, y, Color(indigo.r, indigo.g, indigo.b, alpha))
+	return img.save_png(ProjectSettings.globalize_path(output_path))
 
 
 static func bake_atlas(output_path: String = OUTPUT_PATH) -> Error:

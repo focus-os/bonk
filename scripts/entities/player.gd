@@ -624,28 +624,8 @@ func _process(delta: float) -> void:
 
 
 func _build_shadow() -> void:
-	var disc := CylinderMesh.new()
-	disc.top_radius = SHADOW_RADIUS
-	disc.bottom_radius = SHADOW_RADIUS
-	disc.height = 0.015
-	disc.radial_segments = 20
-	disc.rings = 1
-
-	_shadow_mat = StandardMaterial3D.new()
-	_shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_shadow_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_shadow_mat.albedo_color = Color(0.02, 0.04, 0.07, 0.48)
-	_shadow_mat.roughness = 1.0
-	_shadow_mat.metallic = 0.0
-
-	_shadow_mesh = MeshInstance3D.new()
-	_shadow_mesh.name = "BlobShadow"
-	_shadow_mesh.mesh = disc
-	_shadow_mesh.material_override = _shadow_mat
-	_shadow_mesh.top_level = true
-	_shadow_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_shadow_mesh)
+	# Retired: player shadow is now batched in the global BlobShadowLayer MultiMesh (slot 0).
+	pass
 
 
 func _build_camera() -> void:
@@ -659,10 +639,10 @@ func _build_camera() -> void:
 	_spring_arm.position = Vector3.ZERO
 	_spring_arm.spring_length = CAM_DISTANCE
 	_spring_arm.collision_mask = ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT
-	_spring_arm.margin = CAM_SPRING_MARGIN
+	_spring_arm.margin = 0.22
 	var sphere := SphereShape3D.new()
 	# Strictly smaller than Gladius's PLAYER_RADIUS (1.32m) so wall contact cannot push sphere origin inside geometry.
-	sphere.radius = CAM_SPRING_RADIUS
+	sphere.radius = 0.24
 	_spring_arm.shape = sphere
 	_cam_pivot.add_child(_spring_arm)
 
@@ -675,8 +655,8 @@ func _build_camera() -> void:
 	_camera = Camera3D.new()
 	_camera.name = "FollowCamera"
 	_camera.fov = CAM_FOV
-	_camera.near = 0.25
-	_camera.far = CAM_FAR
+	_camera.near = 0.20
+	_camera.far = 260.0
 	_camera.current = true
 	_camera.position = Vector3.ZERO
 	_cam_mount.add_child(_camera)
@@ -1209,23 +1189,8 @@ func _apply_terrain_ceiling_guard(pos: Vector3) -> Vector3:
 
 
 func _update_shadow() -> void:
-	if _shadow_mesh == null:
-		return
-	var ground_y: float = TerrainMath.get_height_at(global_position.x, global_position.z)
-	var normal: Vector3 = TerrainMath.get_normal(global_position.x, global_position.z)
-	var air_height: float = maxf(global_position.y - ground_y, 0.0)
-
-	var scale_factor: float = clampf(1.0 - air_height * 0.09, 0.42, 1.0)
-	var alpha: float = clampf(0.48 - air_height * 0.045, 0.10, 0.48)
-	_shadow_mat.albedo_color = Color(0.02, 0.04, 0.07, alpha)
-
-	var ref_right := Vector3.RIGHT
-	var z_axis: Vector3 = ref_right.cross(normal).normalized()
-	if z_axis.length_squared() < 0.001:
-		z_axis = Vector3.BACK
-	var x_axis: Vector3 = normal.cross(z_axis).normalized()
-	var basis := Basis(x_axis, normal, z_axis).scaled(Vector3(scale_factor, 1.0, scale_factor))
-	_shadow_mesh.global_transform = Transform3D(basis, Vector3(global_position.x, ground_y + SHADOW_HOVER_Y, global_position.z))
+	# Retired: player shadow is now updated in main.gd via BlobShadowLayer slot 0.
+	pass
 
 
 func _apply_camera_transform(dt: float) -> void:
@@ -1242,11 +1207,9 @@ func _apply_camera_transform(dt: float) -> void:
 	var momentum_t: float = clampf((speed_ratio - 1.0) / maxf(MOMENTUM_SOFT_CAP_MULT - 1.0, 0.01), 0.0, 1.0)
 	cam_distance = lerpf(CAM_DISTANCE, CAM_BOOST_DISTANCE, momentum_t)
 
-	# Subtle over-shoulder pivot offset (y + 2.00m), trimmed if shoulder point sits inside a cliff wall.
+	# Keep SpringArm3D pivot centered inside player horizontal footprint (0.0, shoulder_y, 0.0) with zero lateral/back offset.
 	var base_pivot: Vector3 = global_position + Vector3(0.0, CAM_PIVOT_HEIGHT, 0.0)
-	var shoulder_pos: Vector3 = base_pivot + cam_right * CAM_SHOULDER_OFFSET_X
-	if TerrainMath.get_height_at(shoulder_pos.x, shoulder_pos.z) > shoulder_pos.y - 0.35:
-		shoulder_pos = base_pivot
+	var shoulder_pos: Vector3 = base_pivot
 
 	# Subtle horizontal/vertical spring follow lag so Gladius shifts slightly off dead-center on sharp cuts.
 	if not _cam_look_target_init:
@@ -1326,6 +1289,24 @@ func _apply_camera_transform(dt: float) -> void:
 		# Apply minimum safe pullback + shake cleanly on Camera3D without changing SpringArm3D pitch.
 		_camera.position = Vector3(shake_offset.x, shake_offset.y, min_pull_extra + shake_offset.z)
 		_camera.rotation = Vector3(0.0, 0.0, _cam_current_roll)
+
+		# Raycast fallback against terrain/wall colliders (hit_from_inside catches hugging cliffs / inside-prism starts).
+		var world_3d: World3D = get_world_3d()
+		if is_inside_tree() and world_3d != null and world_3d.direct_space_state != null:
+			var ray_origin: Vector3 = _cam_pivot.global_position
+			var ray_target: Vector3 = _camera.global_position
+			var ray_vec: Vector3 = ray_target - ray_origin
+			var ray_len: float = ray_vec.length()
+			if ray_len > 0.001:
+				var ray_query := PhysicsRayQueryParameters3D.create(ray_origin, ray_target, _spring_arm.collision_mask)
+				ray_query.hit_from_inside = true
+				var hit: Dictionary = world_3d.direct_space_state.intersect_ray(ray_query)
+				if not hit.is_empty():
+					var hit_pos: Vector3 = hit["position"] as Vector3
+					var hit_dist: float = (hit_pos - ray_origin).length()
+					var clamped_dist: float = maxf(hit_dist - 0.28, 0.0)
+					var ray_dir: Vector3 = ray_vec / ray_len
+					_camera.global_position = ray_origin + ray_dir * clamped_dist
 
 		# Gentle floor clearance guard against final world Y so grass/cliff lips never bury the lens.
 		var cam_world: Vector3 = _camera.global_position

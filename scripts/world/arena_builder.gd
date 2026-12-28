@@ -242,49 +242,15 @@ func get_playable_bounds() -> Rect2:
 # ==============================================================================
 
 func _build_environment() -> void:
-	var sky_mat := ProceduralSkyMaterial.new()
-	sky_mat.sky_top_color = Color.html("#4D9EDB")
-	sky_mat.sky_horizon_color = Color.html("#7EC2E3")
-	sky_mat.sky_curve = 0.16
-	sky_mat.ground_horizon_color = Color.html("#6CABCC")
-	sky_mat.ground_bottom_color = Color.html("#4682A5")
-	sky_mat.ground_curve = 0.25
-	sky_mat.sun_angle_max = 32.0
-	sky_mat.sun_curve = 0.16
-
-	var sky := Sky.new()
-	sky.sky_material = sky_mat
-
-	var env := Environment.new()
-	env.background_mode = Environment.BG_SKY
-	env.sky = sky
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
-	env.ambient_light_color = Color.html("#96C8DE")
-	env.ambient_light_sky_contribution = 0.56
-	env.ambient_light_energy = 0.96
-	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = false
-	env.adjustment_enabled = false
-	env.fog_enabled = true
-	env.fog_mode = Environment.FOG_MODE_DEPTH
-	env.fog_light_color = Color.html("#6CABCC")
-	env.fog_depth_begin = 52.0
-	env.fog_depth_end = 235.0
-	env.fog_depth_curve = 1.10
-	env.fog_sky_affect = 0.0
-
 	var world_env := WorldEnvironment.new()
 	world_env.name = "WorldEnvironment"
-	world_env.environment = env
 	add_child(world_env)
 
 	var sun := DirectionalLight3D.new()
 	sun.name = "SunLight"
-	sun.shadow_enabled = false
-	sun.light_color = Color.html("#FFF4DE")
-	sun.light_energy = 1.06
-	sun.rotation_degrees = Vector3(-44.0, -34.0, 0.0)
 	add_child(sun)
+
+	EnvironmentRig.apply_daylight_preset(sun, world_env)
 
 
 # ==============================================================================
@@ -419,11 +385,40 @@ func _build_terrain() -> void:
 	var outer_max: int = gs + RIM_RING_COUNT - 1
 
 	var uv2_grass: Vector2 = AtlasCells.get_uv2(AtlasCells.GRASS_TOP)
-	var uv2_ramp: Vector2 = AtlasCells.get_uv2(AtlasCells.RAMP_STONE)
 	var uv2_cliff: Vector2 = AtlasCells.get_uv2(AtlasCells.CLIFF_ROCK)
 	var uv2_mossy_rim: Vector2 = AtlasCells.get_uv2(AtlasCells.MOSSY_CLIFF_RIM)
 	_bad_wall_normal_count = 0
 
+	# Pass 1: bucket cliff-base / ramp-crease segments per tile for O(1) 3x3 neighborhood AO queries.
+	var wall_seg_starts: Dictionary = {}
+	var wall_seg_ends: Dictionary = {}
+	for gz: int in range(outer_min, outer_max + 1):
+		var z0: float = TerrainMath.tile_min_z(gz)
+		var z1: float = z0 + ts
+		for gx: int in range(outer_min, outer_max + 1):
+			var x0: float = TerrainMath.tile_min_x(gx)
+			var x1: float = x0 + ts
+			var c_h: Vector4 = _get_cell_corners_with_rim(gx, gz, gs)
+			var seg_s := PackedVector3Array()
+			var seg_e := PackedVector3Array()
+			if gx + 1 <= outer_max:
+				var e_nc: Vector4 = _get_cell_corners_with_rim(gx + 1, gz, gs)
+				_collect_wall_base_seg(seg_s, seg_e, x1, z1, c_h.w, e_nc.z, x1, z0, c_h.y, e_nc.x)
+			if gx - 1 >= outer_min:
+				var w_nc: Vector4 = _get_cell_corners_with_rim(gx - 1, gz, gs)
+				_collect_wall_base_seg(seg_s, seg_e, x0, z0, c_h.x, w_nc.y, x0, z1, c_h.z, w_nc.w)
+			if gz + 1 <= outer_max:
+				var s_nc: Vector4 = _get_cell_corners_with_rim(gx, gz + 1, gs)
+				_collect_wall_base_seg(seg_s, seg_e, x0, z1, c_h.z, s_nc.x, x1, z1, c_h.w, s_nc.y)
+			if gz - 1 >= outer_min:
+				var n_nc: Vector4 = _get_cell_corners_with_rim(gx, gz - 1, gs)
+				_collect_wall_base_seg(seg_s, seg_e, x1, z0, c_h.y, n_nc.w, x0, z0, c_h.x, n_nc.z)
+			if seg_s.size() > 0:
+				var key := Vector2i(gx, gz)
+				wall_seg_starts[key] = seg_s
+				wall_seg_ends[key] = seg_e
+
+	# Pass 2: emit terrain tops (Option 1 natural grass ramps with hypotenuse UVs) + cliff walls with baked AO.
 	for gz: int in range(outer_min, outer_max + 1):
 		var z0: float = TerrainMath.tile_min_z(gz)
 		var z1: float = z0 + ts
@@ -444,7 +439,7 @@ func _build_terrain() -> void:
 			var p_sw := Vector3(x0, h_sw, z1)
 
 			var ramp_dir: int = TerrainMath.get_ramp_dir(gx, gz) if is_playable else TerrainMath.RAMP_FLAT
-			var top_uv2: Vector2 = uv2_ramp if ramp_dir != TerrainMath.RAMP_FLAT else uv2_grass
+			var top_uv2: Vector2 = uv2_grass
 			var uv_nw: Vector2
 			var uv_ne: Vector2
 			var uv_se: Vector2
@@ -466,13 +461,35 @@ func _build_terrain() -> void:
 				uv_se = Vector2(u_x1, v_z1)
 				uv_sw = Vector2(u_x0, v_z1)
 
-			# Surface 0: unified 16 PPM terrain tops, hypotenuse-scaled ramps, and canyon rim crests.
-			_add_uv_quad(
+			var local_starts := PackedVector3Array()
+			var local_ends := PackedVector3Array()
+			for dz: int in range(-1, 2):
+				for dx: int in range(-1, 2):
+					var nkey := Vector2i(gx + dx, gz + dz)
+					if wall_seg_starts.has(nkey):
+						local_starts.append_array(wall_seg_starts[nkey] as PackedVector3Array)
+						local_ends.append_array(wall_seg_ends[nkey] as PackedVector3Array)
+
+			var base_ao_nw: float = _corner_top_ao(gx, gz, 0, 0, h_nw) if is_playable else 1.0
+			var base_ao_ne: float = _corner_top_ao(gx, gz, 1, 0, h_ne) if is_playable else 1.0
+			var base_ao_se: float = _corner_top_ao(gx, gz, 1, 1, h_se) if is_playable else 1.0
+			var base_ao_sw: float = _corner_top_ao(gx, gz, 0, 1, h_sw) if is_playable else 1.0
+
+			var n_q0: Vector3 = (p_se - p_nw).cross(p_ne - p_nw).normalized()
+			var n_q1: Vector3 = (p_sw - p_nw).cross(p_se - p_nw).normalized()
+			var n_avg: Vector3 = (n_q0 + n_q1).normalized()
+			var col_nw: Color = VertexAOBaker.compute_ao_color(p_nw, n_avg, base_ao_nw, 0.0, 0.0, local_starts, local_ends)
+			var col_ne: Color = VertexAOBaker.compute_ao_color(p_ne, n_q0, base_ao_ne, 0.0, 0.0, local_starts, local_ends)
+			var col_se: Color = VertexAOBaker.compute_ao_color(p_se, n_avg, base_ao_se, 0.0, 0.0, local_starts, local_ends)
+			var col_sw: Color = VertexAOBaker.compute_ao_color(p_sw, n_q1, base_ao_sw, 0.0, 0.0, local_starts, local_ends)
+
+			# Surface 0: unified 16 PPM terrain tops, hypotenuse-scaled grass ramps, and canyon rim crests.
+			_add_uv_quad_colored(
 				st_terrain,
 				p_nw, p_ne, p_se, p_sw,
 				uv_nw, uv_ne, uv_se, uv_sw,
 				top_uv2,
-				Color.WHITE
+				col_nw, col_ne, col_se, col_sw
 			)
 
 			# Vertical cliff walls & ramp side wedges into the same opaque surface.
@@ -538,6 +555,44 @@ func _build_terrain() -> void:
 	add_child(terrain)
 
 
+func _collect_wall_base_seg(
+	seg_starts: PackedVector3Array,
+	seg_ends: PackedVector3Array,
+	x0: float, z0: float, h0: float, nh0: float,
+	x1: float, z1: float, h1: float, nh1: float
+) -> void:
+	var d0: float = h0 - nh0
+	var d1: float = h1 - nh1
+	if d0 <= WALL_EPS and d1 <= WALL_EPS:
+		return
+
+	var sx0: float = x0
+	var sz0: float = z0
+	var snh0: float = nh0
+	var sx1: float = x1
+	var sz1: float = z1
+	var snh1: float = nh1
+
+	if d0 > WALL_EPS and d1 < -WALL_EPS:
+		var t: float = clampf(d0 / (d0 - d1), 0.0, 1.0)
+		sx1 = lerpf(x0, x1, t)
+		sz1 = lerpf(z0, z1, t)
+		snh1 = lerpf(h0, h1, t)
+	elif d0 < -WALL_EPS and d1 > WALL_EPS:
+		var t: float = clampf(-d0 / (d1 - d0), 0.0, 1.0)
+		sx0 = lerpf(x0, x1, t)
+		sz0 = lerpf(z0, z1, t)
+		snh0 = lerpf(h0, h1, t)
+	else:
+		if d0 <= WALL_EPS:
+			snh0 = maxf(h0, nh0)
+		if d1 <= WALL_EPS:
+			snh1 = maxf(h1, nh1)
+
+	seg_starts.append(Vector3(sx0, snh0, sz0))
+	seg_ends.append(Vector3(sx1, snh1, sz1))
+
+
 func _clip_poly_y(poly: Array[Vector3], y_plane: float, keep_above: bool) -> Array[Vector3]:
 	var out: Array[Vector3] = []
 	var count: int = poly.size()
@@ -565,13 +620,24 @@ func _emit_wall_poly(
 	normal: Vector3,
 	uv2: Vector2,
 	v_origin_y: float,
-	clamp_rim_v: bool
+	clamp_rim_v: bool,
+	seg_start_xz: Vector2 = Vector2.ZERO,
+	seg_end_xz: Vector2 = Vector2.ZERO,
+	base_y0: float = 0.0,
+	base_y1: float = 0.0,
+	top_y0: float = 0.0,
+	top_y1: float = 0.0
 ) -> void:
 	if poly.size() < 3:
 		return
 	var use_z: bool = absf(normal.x) > 0.5
 	var uvs: Array[Vector2] = []
+	var cols: Array[Color] = []
 	uvs.resize(poly.size())
+	cols.resize(poly.size())
+	var seg_dx: float = seg_end_xz.x - seg_start_xz.x
+	var seg_dz: float = seg_end_xz.y - seg_start_xz.y
+	var seg_len_sq: float = seg_dx * seg_dx + seg_dz * seg_dz
 	for i: int in range(poly.size()):
 		var p: Vector3 = poly[i]
 		var u: float = (p.z if use_z else p.x) / TERRAIN_TILE_METERS
@@ -579,14 +645,22 @@ func _emit_wall_poly(
 		if clamp_rim_v:
 			v = clampf(v, 0.0, 0.9995)
 		uvs[i] = Vector2(u, v)
+		var t_seg: float = 0.0
+		if seg_len_sq > 1e-8:
+			t_seg = clampf(((p.x - seg_start_xz.x) * seg_dx + (p.z - seg_start_xz.y) * seg_dz) / seg_len_sq, 0.0, 1.0)
+		var base_y_at_p: float = lerpf(base_y0, base_y1, t_seg)
+		var top_y_at_p: float = lerpf(top_y0, top_y1, t_seg)
+		var local_h: float = maxf(p.y - base_y_at_p, 0.0)
+		var local_step: float = maxf(top_y_at_p - base_y_at_p, 0.0)
+		cols[i] = VertexAOBaker.cliff_wall_color(local_h, local_step)
 	for i: int in range(1, poly.size() - 1):
-		_add_wall_tri(
+		_add_wall_tri_colored(
 			st,
 			poly[0], poly[i], poly[i + 1],
 			normal,
 			uvs[0], uvs[i], uvs[i + 1],
 			uv2,
-			Color.WHITE
+			cols[0], cols[i], cols[i + 1]
 		)
 
 
@@ -652,6 +726,9 @@ func _emit_wall(
 	else:
 		poly = [a, b, c]
 
+	var seg_start_xz := Vector2(sx0, sz0)
+	var seg_end_xz := Vector2(sx1, sz1)
+
 	# Flat-top cliff faces get a crisp 4.0m mossy rim band at the top edge and seamless cliff rock below.
 	# Sloped ramp side-wedges use continuous planar cliff rock UVs at strict 16 PPM.
 	var is_flat_top: bool = absf(sh0 - sh1) <= 0.05
@@ -660,10 +737,10 @@ func _emit_wall(
 		var y_split: float = y_top - MOSSY_RIM_HEIGHT
 		var upper: Array[Vector3] = _clip_poly_y(poly, y_split, true)
 		var lower: Array[Vector3] = _clip_poly_y(poly, y_split, false)
-		_emit_wall_poly(st_terrain, upper, normal, uv2_mossy_rim, y_top, true)
-		_emit_wall_poly(st_terrain, lower, normal, uv2_cliff, y_split, false)
+		_emit_wall_poly(st_terrain, upper, normal, uv2_mossy_rim, y_top, true, seg_start_xz, seg_end_xz, snh0, snh1, sh0, sh1)
+		_emit_wall_poly(st_terrain, lower, normal, uv2_cliff, y_split, false, seg_start_xz, seg_end_xz, snh0, snh1, sh0, sh1)
 	else:
-		_emit_wall_poly(st_terrain, poly, normal, uv2_cliff, 0.0, false)
+		_emit_wall_poly(st_terrain, poly, normal, uv2_cliff, 0.0, false, seg_start_xz, seg_end_xz, snh0, snh1, sh0, sh1)
 
 
 func _add_wall_tri(
@@ -674,6 +751,17 @@ func _add_wall_tri(
 	uv2: Vector2,
 	col: Color
 ) -> void:
+	_add_wall_tri_colored(st, a, b, c, normal, uv_a, uv_b, uv_c, uv2, col, col, col)
+
+
+func _add_wall_tri_colored(
+	st: SurfaceTool,
+	a: Vector3, b: Vector3, c: Vector3,
+	normal: Vector3,
+	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2,
+	uv2: Vector2,
+	col_a: Color, col_b: Color, col_c: Color
+) -> void:
 	var geo: Vector3 = (c - a).cross(b - a)
 	if geo.length_squared() < 1e-10:
 		return
@@ -681,30 +769,34 @@ func _add_wall_tri(
 	var vc: Vector3 = c
 	var uvb: Vector2 = uv_b
 	var uvc: Vector2 = uv_c
+	var cb: Color = col_b
+	var cc: Color = col_c
 	if geo.dot(normal) < 0.0:
 		vb = c
 		vc = b
 		uvb = uv_c
 		uvc = uv_b
+		cb = col_c
+		cc = col_b
 	if (vc - a).cross(vb - a).dot(normal) <= 0.0:
 		_bad_wall_normal_count += 1
 
 	st.set_normal(normal)
 	st.set_uv(uv_a)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_a)
 	st.add_vertex(a)
 
 	st.set_normal(normal)
 	st.set_uv(uvb)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(cb)
 	st.add_vertex(vb)
 
 	st.set_normal(normal)
 	st.set_uv(uvc)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(cc)
 	st.add_vertex(vc)
 
 
@@ -715,43 +807,53 @@ func _add_uv_quad(
 	uv2: Vector2,
 	col: Color
 ) -> void:
+	_add_uv_quad_colored(st, a, b, c, d, uv_a, uv_b, uv_c, uv_d, uv2, col, col, col, col)
+
+
+func _add_uv_quad_colored(
+	st: SurfaceTool,
+	a: Vector3, b: Vector3, c: Vector3, d: Vector3,
+	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2, uv_d: Vector2,
+	uv2: Vector2,
+	col_a: Color, col_b: Color, col_c: Color, col_d: Color
+) -> void:
 	# Strictly coplanar flat or cardinal ramp quad -> exact match to TerrainMath.get_height_at and solid prisms.
 	var n0: Vector3 = (c - a).cross(b - a).normalized()
 	st.set_normal(n0)
 	st.set_uv(uv_a)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_a)
 	st.add_vertex(a)
 
 	st.set_normal(n0)
 	st.set_uv(uv_b)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_b)
 	st.add_vertex(b)
 
 	st.set_normal(n0)
 	st.set_uv(uv_c)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_c)
 	st.add_vertex(c)
 
 	var n1: Vector3 = (d - a).cross(c - a).normalized()
 	st.set_normal(n1)
 	st.set_uv(uv_a)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_a)
 	st.add_vertex(a)
 
 	st.set_normal(n1)
 	st.set_uv(uv_c)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_c)
 	st.add_vertex(c)
 
 	st.set_normal(n1)
 	st.set_uv(uv_d)
 	st.set_uv2(uv2)
-	st.set_color(col)
+	st.set_color(col_d)
 	st.add_vertex(d)
 
 

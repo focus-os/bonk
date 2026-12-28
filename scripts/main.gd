@@ -39,12 +39,19 @@ var _warmup_fade_timer: float = 0.0
 const WARMUP_FADE_DURATION: float = 0.25
 
 
+var blob_shadow_layer: BlobShadowLayer
+
+
 func _ready() -> void:
 	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
 	arena.name = "ArenaBuilder"
 	arena.defer_props = true
 	add_child(arena)
+
+	blob_shadow_layer = BlobShadowLayer.new()
+	blob_shadow_layer.name = "BlobShadowLayer"
+	add_child(blob_shadow_layer)
 
 	map_objectives = MapObjectives.new()
 	map_objectives.name = "MapObjectives"
@@ -216,6 +223,14 @@ func _physics_process(delta: float) -> void:
 			chest_2d.append(Vector2(cp.x, cp.z))
 		arena.set_objective_exclusions(shrine_portal_2d, chest_2d)
 		arena.populate_props()
+	if blob_shadow_layer != null and player != null:
+		var p_pos: Vector3 = player.global_position
+		var g_y: float = TerrainMath.get_height_at(p_pos.x, p_pos.z)
+		var g_n: Vector3 = TerrainMath.get_normal(p_pos.x, p_pos.z)
+		var air_h: float = maxf(p_pos.y - g_y, 0.0)
+		var scale_f: float = clampf(1.0 - air_h * 0.09, 0.42, 1.0)
+		var sh_opacity: float = clampf(0.48 - air_h * 0.045, 0.10, 0.48)
+		blob_shadow_layer.set_dynamic_shadow(0, Vector3(p_pos.x, g_y, p_pos.z), g_n, 1.25 * scale_f, sh_opacity)
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	var dt: float = minf(delta, 0.05)
@@ -518,6 +533,8 @@ func restart_game() -> void:
 	projectile_pool.reset_pool()
 	pickup_pool.reset_pool()
 	vfx_pool.reset_pool()
+	if blob_shadow_layer != null:
+		blob_shadow_layer.clear_dynamic_shadows()
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
 	_objectives_spawn_pending = true
