@@ -27,17 +27,14 @@ const SHRINE_EXCLUSION_RADIUS: float = 11.0
 const CHEST_EXCLUSION_RADIUS: float = 5.0
 const CLUTTER_VIS_RANGE_END: float = 85.0
 const CLUTTER_VIS_RANGE_MARGIN: float = 10.0
-const LIP_OUTWARD_OFFSET: float = 0.08
-const LIP_MAX_DEPTH: float = 1.6
-const GRASS_UV_METERS: float = 6.0
-const CLIFF_UV_METERS_U: float = 6.0
-const CLIFF_UV_METERS_V: float = 6.0
-const LIP_UV_METERS_U: float = 6.0
 const WALL_EPS: float = 0.005
 const RIM_RING_COUNT: int = 2
 const PERIMETER_WALL_THICKNESS: float = 4.0
 const PERIMETER_WALL_TOP_PAD: float = 72.0
+const TERRAIN_TILE_METERS: float = AtlasCells.WORLD_TILE_METERS # 4.0m per 64px tile (16 PPM = 6.25 cm/px)
+const MOSSY_RIM_HEIGHT: float = TERRAIN_TILE_METERS
 
+const PS1_ATLAS_SHADER_PATH: String = "res://shaders/ps1_atlas_opaque.gdshader"
 const TREE_DITHER_SHADER_PATH: String = "res://scripts/shaders/tree_dither.gdshader"
 const LANDMARK_DITHER_SHADER_PATH: String = "res://scripts/shaders/landmark_dither.gdshader"
 const LANDMARK_CLIFF_DROP_MARGIN: float = 6.0
@@ -45,9 +42,7 @@ const LANDMARK_RAMP_CLEARANCE: float = 8.0
 
 var defer_props: bool = false
 
-var _grass_mat: StandardMaterial3D
-var _cliff_mat: StandardMaterial3D
-var _lip_mat: StandardMaterial3D
+var _terrain_mat: ShaderMaterial
 var _tree_mat: ShaderMaterial
 var _landmark_dither_mat: ShaderMaterial
 var _terrain_mesh: ArrayMesh
@@ -163,20 +158,8 @@ func _count_static_draw_calls() -> void:
 # Public API / Getters (compatibility + validation diagnostics)
 # ==============================================================================
 
-func get_terrain_material() -> StandardMaterial3D:
-	return _grass_mat
-
-
-func get_grass_material() -> StandardMaterial3D:
-	return _grass_mat
-
-
-func get_cliff_material() -> StandardMaterial3D:
-	return _cliff_mat
-
-
-func get_lip_material() -> StandardMaterial3D:
-	return _lip_mat
+func get_terrain_material() -> ShaderMaterial:
+	return _terrain_mat
 
 
 func get_tree_material() -> ShaderMaterial:
@@ -375,27 +358,70 @@ func _grass_corner_tint(h: float, low_y: float, span_y: float, is_ramp: bool) ->
 	return c
 
 
+func _compute_ramp_uvs(
+	gx: int, gz: int,
+	x0: float, x1: float, z0: float, z1: float,
+	h_nw: float, h_ne: float, h_sw: float, h_se: float,
+	ramp_dir: int
+) -> Array[Vector2]:
+	var ts: float = TerrainMath.TILE_SIZE
+	var tier: int = TerrainMath.get_tier(gx, gz)
+	var dy: float
+	var hyp: float
+	var v_lo: float
+	var v_hi: float
+	var u0: float
+	var u1: float
+
+	if ramp_dir == TerrainMath.RAMP_N:
+		dy = absf(h_nw - h_sw)
+		hyp = sqrt(ts * ts + dy * dy)
+		v_lo = float(tier) * hyp / TERRAIN_TILE_METERS
+		v_hi = v_lo + hyp / TERRAIN_TILE_METERS
+		u0 = x0 / TERRAIN_TILE_METERS
+		u1 = x1 / TERRAIN_TILE_METERS
+		return [Vector2(u0, v_hi), Vector2(u1, v_hi), Vector2(u1, v_lo), Vector2(u0, v_lo)]
+	elif ramp_dir == TerrainMath.RAMP_S:
+		dy = absf(h_sw - h_nw)
+		hyp = sqrt(ts * ts + dy * dy)
+		v_lo = float(tier) * hyp / TERRAIN_TILE_METERS
+		v_hi = v_lo + hyp / TERRAIN_TILE_METERS
+		u0 = x0 / TERRAIN_TILE_METERS
+		u1 = x1 / TERRAIN_TILE_METERS
+		return [Vector2(u0, v_lo), Vector2(u1, v_lo), Vector2(u1, v_hi), Vector2(u0, v_hi)]
+	elif ramp_dir == TerrainMath.RAMP_E:
+		dy = absf(h_ne - h_nw)
+		hyp = sqrt(ts * ts + dy * dy)
+		v_lo = float(tier) * hyp / TERRAIN_TILE_METERS
+		v_hi = v_lo + hyp / TERRAIN_TILE_METERS
+		u0 = z0 / TERRAIN_TILE_METERS
+		u1 = z1 / TERRAIN_TILE_METERS
+		return [Vector2(u0, v_lo), Vector2(u0, v_hi), Vector2(u1, v_hi), Vector2(u1, v_lo)]
+	else:
+		# TerrainMath.RAMP_W
+		dy = absf(h_nw - h_ne)
+		hyp = sqrt(ts * ts + dy * dy)
+		v_lo = float(tier) * hyp / TERRAIN_TILE_METERS
+		v_hi = v_lo + hyp / TERRAIN_TILE_METERS
+		u0 = z0 / TERRAIN_TILE_METERS
+		u1 = z1 / TERRAIN_TILE_METERS
+		return [Vector2(u0, v_hi), Vector2(u0, v_lo), Vector2(u1, v_lo), Vector2(u1, v_hi)]
+
+
 func _build_terrain() -> void:
-	var st_top := SurfaceTool.new()
-	st_top.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var st_wall := SurfaceTool.new()
-	st_wall.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var st_lip := SurfaceTool.new()
-	st_lip.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_terrain := SurfaceTool.new()
+	st_terrain.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var gs: int = TerrainMath.GRID_SIZE
 	var ts: float = TerrainMath.TILE_SIZE
 	var skirt_y: float = TerrainMath.get_skirt_y()
-	var low_y: float = TerrainMath.get_lowest_y()
-	var span_y: float = maxf(TerrainMath.get_highest_y() - low_y, 1.0)
 	var outer_min: int = -RIM_RING_COUNT
 	var outer_max: int = gs + RIM_RING_COUNT - 1
 
-	var wall_top_tint := Color(1.04, 1.00, 0.94)
-	var wall_bot_tint := Color(0.74, 0.68, 0.64)
-	var rim_top_tint := Color(0.78, 0.87, 0.78, 1.0)
+	var uv2_grass: Vector2 = AtlasCells.get_uv2(AtlasCells.GRASS_TOP)
+	var uv2_ramp: Vector2 = AtlasCells.get_uv2(AtlasCells.RAMP_STONE)
+	var uv2_cliff: Vector2 = AtlasCells.get_uv2(AtlasCells.CLIFF_ROCK)
+	var uv2_mossy_rim: Vector2 = AtlasCells.get_uv2(AtlasCells.MOSSY_CLIFF_RIM)
 	_bad_wall_normal_count = 0
 
 	for gz: int in range(outer_min, outer_max + 1):
@@ -417,129 +443,93 @@ func _build_terrain() -> void:
 			var p_se := Vector3(x1, h_se, z1)
 			var p_sw := Vector3(x0, h_sw, z1)
 
-			var col_nw: Color
-			var col_ne: Color
-			var col_se: Color
-			var col_sw: Color
+			var ramp_dir: int = TerrainMath.get_ramp_dir(gx, gz) if is_playable else TerrainMath.RAMP_FLAT
+			var top_uv2: Vector2 = uv2_ramp if ramp_dir != TerrainMath.RAMP_FLAT else uv2_grass
+			var uv_nw: Vector2
+			var uv_ne: Vector2
+			var uv_se: Vector2
+			var uv_sw: Vector2
 
-			if is_playable:
-				var is_ramp: bool = TerrainMath.is_ramp_tile(gx, gz)
-				col_nw = _grass_corner_tint(h_nw, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 0, 0, h_nw)
-				col_ne = _grass_corner_tint(h_ne, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 1, 0, h_ne)
-				col_se = _grass_corner_tint(h_se, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 1, 1, h_se)
-				col_sw = _grass_corner_tint(h_sw, low_y, span_y, is_ramp) * _corner_top_ao(gx, gz, 0, 1, h_sw)
+			if ramp_dir != TerrainMath.RAMP_FLAT:
+				var ruvs: Array[Vector2] = _compute_ramp_uvs(gx, gz, x0, x1, z0, z1, h_nw, h_ne, h_sw, h_se, ramp_dir)
+				uv_nw = ruvs[0]
+				uv_ne = ruvs[1]
+				uv_se = ruvs[2]
+				uv_sw = ruvs[3]
 			else:
-				var rim_shade: float = lerpf(0.86, 1.06, _rim_hash01(gx + 19, gz - 11))
-				var rc := Color(rim_top_tint.r * rim_shade, rim_top_tint.g * rim_shade, rim_top_tint.b * rim_shade, 1.0)
-				col_nw = rc
-				col_ne = rc
-				col_se = rc
-				col_sw = rc
-			col_nw.a = 1.0
-			col_ne.a = 1.0
-			col_se.a = 1.0
-			col_sw.a = 1.0
+				var u_x0: float = x0 / TERRAIN_TILE_METERS
+				var u_x1: float = x1 / TERRAIN_TILE_METERS
+				var v_z0: float = z0 / TERRAIN_TILE_METERS
+				var v_z1: float = z1 / TERRAIN_TILE_METERS
+				uv_nw = Vector2(u_x0, v_z0)
+				uv_ne = Vector2(u_x1, v_z0)
+				uv_se = Vector2(u_x1, v_z1)
+				uv_sw = Vector2(u_x0, v_z1)
 
-			# Surface 0: world-meter UV tiled grass top / slideable ramp deck / canyon rim crest.
-			var u_x0: float = x0 / GRASS_UV_METERS
-			var u_x1: float = x1 / GRASS_UV_METERS
-			var v_z0: float = z0 / GRASS_UV_METERS
-			var v_z1: float = z1 / GRASS_UV_METERS
+			# Surface 0: unified 16 PPM terrain tops, hypotenuse-scaled ramps, and canyon rim crests.
 			_add_uv_quad(
-				st_top,
+				st_terrain,
 				p_nw, p_ne, p_se, p_sw,
-				Vector2(u_x0, v_z0), Vector2(u_x1, v_z0), Vector2(u_x1, v_z1), Vector2(u_x0, v_z1),
-				col_nw, col_ne, col_se, col_sw
+				uv_nw, uv_ne, uv_se, uv_sw,
+				top_uv2,
+				Color.WHITE
 			)
 
-			# Surface 1 (vertical cliff walls & ramp side wedges) + Surface 2 (hanging grass overhang lips).
+			# Vertical cliff walls & ramp side wedges into the same opaque surface.
 			# +X edge (East neighbor gx+1, gz)
 			var e_in: bool = (gx + 1 <= outer_max)
 			var e_nc: Vector4 = _get_cell_corners_with_rim(gx + 1, gz, gs) if e_in else Vector4(skirt_y, skirt_y, skirt_y, skirt_y)
-			_emit_wall_and_lip(
-				st_wall, st_lip,
+			_emit_wall(
+				st_terrain,
 				x1, z1, h_se, e_nc.z,
 				x1, z0, h_ne, e_nc.x,
-				z1, z0,
 				Vector3.RIGHT,
-				wall_top_tint, wall_bot_tint
+				uv2_cliff, uv2_mossy_rim
 			)
 
 			# -X edge (West neighbor gx-1, gz)
 			var w_in: bool = (gx - 1 >= outer_min)
 			var w_nc: Vector4 = _get_cell_corners_with_rim(gx - 1, gz, gs) if w_in else Vector4(skirt_y, skirt_y, skirt_y, skirt_y)
-			_emit_wall_and_lip(
-				st_wall, st_lip,
+			_emit_wall(
+				st_terrain,
 				x0, z0, h_nw, w_nc.y,
 				x0, z1, h_sw, w_nc.w,
-				z0, z1,
 				Vector3.LEFT,
-				wall_top_tint, wall_bot_tint
+				uv2_cliff, uv2_mossy_rim
 			)
 
 			# +Z edge (South neighbor gx, gz+1)
 			var s_in: bool = (gz + 1 <= outer_max)
 			var s_nc: Vector4 = _get_cell_corners_with_rim(gx, gz + 1, gs) if s_in else Vector4(skirt_y, skirt_y, skirt_y, skirt_y)
-			_emit_wall_and_lip(
-				st_wall, st_lip,
+			_emit_wall(
+				st_terrain,
 				x0, z1, h_sw, s_nc.x,
 				x1, z1, h_se, s_nc.y,
-				x0, x1,
 				Vector3.BACK,
-				wall_top_tint, wall_bot_tint
+				uv2_cliff, uv2_mossy_rim
 			)
 
 			# -Z edge (North neighbor gx, gz-1)
 			var n_in: bool = (gz - 1 >= outer_min)
 			var n_nc: Vector4 = _get_cell_corners_with_rim(gx, gz - 1, gs) if n_in else Vector4(skirt_y, skirt_y, skirt_y, skirt_y)
-			_emit_wall_and_lip(
-				st_wall, st_lip,
+			_emit_wall(
+				st_terrain,
 				x1, z0, h_ne, n_nc.w,
 				x0, z0, h_nw, n_nc.z,
-				x1, x0,
 				Vector3.FORWARD,
-				wall_top_tint, wall_bot_tint
+				uv2_cliff, uv2_mossy_rim
 			)
 
-	st_top.index()
-	st_wall.index()
-	st_lip.index()
+	st_terrain.index()
 
-	# Single batched ArrayMesh with 3 surfaces (3 draw calls total for entire world + canyon rim).
-	_terrain_mesh = st_top.commit()
-	st_wall.commit(_terrain_mesh)
-	st_lip.commit(_terrain_mesh)
+	# Single batched ArrayMesh with 1 opaque surface (1 draw call for entire world + canyon rim).
+	_terrain_mesh = st_terrain.commit()
 
-	_grass_mat = StandardMaterial3D.new()
-	_grass_mat.albedo_texture = RetroTextures.get_grass_texture()
-	_grass_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
-	_grass_mat.vertex_color_use_as_albedo = true
-	_grass_mat.roughness = 1.0
-	_grass_mat.metallic = 0.0
-	_grass_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-
-	_cliff_mat = StandardMaterial3D.new()
-	_cliff_mat.albedo_texture = RetroTextures.get_cliff_texture()
-	_cliff_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
-	_cliff_mat.vertex_color_use_as_albedo = true
-	_cliff_mat.roughness = 1.0
-	_cliff_mat.metallic = 0.0
-	_cliff_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-
-	_lip_mat = StandardMaterial3D.new()
-	_lip_mat.albedo_texture = RetroTextures.get_grass_lip_texture()
-	_lip_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
-	_lip_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
-	_lip_mat.alpha_scissor_threshold = 0.5
-	_lip_mat.vertex_color_use_as_albedo = true
-	_lip_mat.roughness = 1.0
-	_lip_mat.metallic = 0.0
-	_lip_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	_lip_mat.cull_mode = BaseMaterial3D.CULL_BACK
-
-	_terrain_mesh.surface_set_material(0, _grass_mat)
-	_terrain_mesh.surface_set_material(1, _cliff_mat)
-	_terrain_mesh.surface_set_material(2, _lip_mat)
+	_terrain_mat = ShaderMaterial.new()
+	_terrain_mat.shader = load(PS1_ATLAS_SHADER_PATH) as Shader
+	_terrain_mat.set_shader_parameter("atlas_tex", load(AtlasCells.ATLAS_PATH) as Texture2D)
+	_terrain_mat.set_shader_parameter("quantize_steps", 0.0)
+	_terrain_mesh.surface_set_material(0, _terrain_mat)
 
 	var terrain := MeshInstance3D.new()
 	terrain.name = "TerrainMesh"
@@ -548,25 +538,65 @@ func _build_terrain() -> void:
 	add_child(terrain)
 
 
-func _cardinal_face_shade(normal: Vector3) -> float:
-	if normal.z > 0.5:
-		return 1.00 # +Z South (sun-facing)
-	if normal.x < -0.5:
-		return 0.94 # -X West (sun-glancing)
-	if normal.x > 0.5:
-		return 0.91 # +X East (cool sky fill)
-	return 0.88 # -Z North (cool sky fill, never pitch-black)
+func _clip_poly_y(poly: Array[Vector3], y_plane: float, keep_above: bool) -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	var count: int = poly.size()
+	if count == 0:
+		return out
+	for i: int in range(count):
+		var curr: Vector3 = poly[i]
+		var prev: Vector3 = poly[(i + count - 1) % count]
+		var curr_in: bool = (curr.y >= y_plane) if keep_above else (curr.y <= y_plane)
+		var prev_in: bool = (prev.y >= y_plane) if keep_above else (prev.y <= y_plane)
+		if curr_in != prev_in:
+			var dy: float = curr.y - prev.y
+			var t: float = clampf((y_plane - prev.y) / dy, 0.0, 1.0) if absf(dy) > 1e-6 else 0.0
+			var hit: Vector3 = prev.lerp(curr, t)
+			hit.y = y_plane
+			out.append(hit)
+		if curr_in:
+			out.append(curr)
+	return out
 
 
-func _emit_wall_and_lip(
-	st_wall: SurfaceTool,
-	st_lip: SurfaceTool,
+func _emit_wall_poly(
+	st: SurfaceTool,
+	poly: Array[Vector3],
+	normal: Vector3,
+	uv2: Vector2,
+	v_origin_y: float,
+	clamp_rim_v: bool
+) -> void:
+	if poly.size() < 3:
+		return
+	var use_z: bool = absf(normal.x) > 0.5
+	var uvs: Array[Vector2] = []
+	uvs.resize(poly.size())
+	for i: int in range(poly.size()):
+		var p: Vector3 = poly[i]
+		var u: float = (p.z if use_z else p.x) / TERRAIN_TILE_METERS
+		var v: float = (v_origin_y - p.y) / TERRAIN_TILE_METERS
+		if clamp_rim_v:
+			v = clampf(v, 0.0, 0.9995)
+		uvs[i] = Vector2(u, v)
+	for i: int in range(1, poly.size() - 1):
+		_add_wall_tri(
+			st,
+			poly[0], poly[i], poly[i + 1],
+			normal,
+			uvs[0], uvs[i], uvs[i + 1],
+			uv2,
+			Color.WHITE
+		)
+
+
+func _emit_wall(
+	st_terrain: SurfaceTool,
 	x0: float, z0: float, h0: float, nh0: float,
 	x1: float, z1: float, h1: float, nh1: float,
-	edge_coord0: float, edge_coord1: float,
 	normal: Vector3,
-	top_tint: Color,
-	bot_tint: Color
+	uv2_cliff: Vector2,
+	uv2_mossy_rim: Vector2
 ) -> void:
 	var d0: float = h0 - nh0
 	var d1: float = h1 - nh1
@@ -577,12 +607,10 @@ func _emit_wall_and_lip(
 	var sz0: float = z0
 	var sh0: float = h0
 	var snh0: float = nh0
-	var ec0: float = edge_coord0
 	var sx1: float = x1
 	var sz1: float = z1
 	var sh1: float = h1
 	var snh1: float = nh1
-	var ec1: float = edge_coord1
 
 	if d0 > WALL_EPS and d1 < -WALL_EPS:
 		var t: float = clampf(d0 / (d0 - d1), 0.0, 1.0)
@@ -590,7 +618,6 @@ func _emit_wall_and_lip(
 		sz1 = lerpf(z0, z1, t)
 		sh1 = lerpf(h0, h1, t)
 		snh1 = sh1
-		ec1 = lerpf(edge_coord0, edge_coord1, t)
 		d1 = 0.0
 	elif d0 < -WALL_EPS and d1 > WALL_EPS:
 		var t: float = clampf(-d0 / (d1 - d0), 0.0, 1.0)
@@ -598,7 +625,6 @@ func _emit_wall_and_lip(
 		sz0 = lerpf(z0, z1, t)
 		sh0 = lerpf(h0, h1, t)
 		snh0 = sh0
-		ec0 = lerpf(edge_coord0, edge_coord1, t)
 		d0 = 0.0
 
 	if d0 <= WALL_EPS:
@@ -613,53 +639,31 @@ func _emit_wall_and_lip(
 	if d0 <= WALL_EPS and d1 <= WALL_EPS:
 		return
 
-	var face_shade: float = _cardinal_face_shade(normal)
-	var tc := Color(top_tint.r * face_shade, top_tint.g * face_shade, top_tint.b * face_shade, 1.0)
-	var bc := Color(bot_tint.r * face_shade, bot_tint.g * face_shade, bot_tint.b * face_shade, 1.0)
-
 	var a := Vector3(sx0, sh0, sz0)
 	var b := Vector3(sx1, sh1, sz1)
 	var c := Vector3(sx1, snh1, sz1)
 	var d := Vector3(sx0, snh0, sz0)
 
-	var u0: float = ec0 / CLIFF_UV_METERS_U
-	var u1: float = ec1 / CLIFF_UV_METERS_U
-	var uv_a := Vector2(u0, -sh0 / CLIFF_UV_METERS_V)
-	var uv_b := Vector2(u1, -sh1 / CLIFF_UV_METERS_V)
-	var uv_c := Vector2(u1, -snh1 / CLIFF_UV_METERS_V)
-	var uv_d := Vector2(u0, -snh0 / CLIFF_UV_METERS_V)
-
+	var poly: Array[Vector3]
 	if d0 > WALL_EPS and d1 > WALL_EPS:
-		_add_wall_tri(st_wall, a, b, c, normal, uv_a, uv_b, uv_c, tc, tc, bc)
-		_add_wall_tri(st_wall, a, c, d, normal, uv_a, uv_c, uv_d, tc, bc, bc)
+		poly = [a, b, c, d]
 	elif d0 > WALL_EPS:
-		_add_wall_tri(st_wall, a, b, d, normal, uv_a, uv_b, uv_d, tc, tc, bc)
+		poly = [a, b, d]
 	else:
-		_add_wall_tri(st_wall, a, b, c, normal, uv_a, uv_b, uv_c, tc, tc, bc)
+		poly = [a, b, c]
 
-	# Surface 2: hanging pixel-art grass rim lip slightly offset outward along cliff normal.
-	if d0 > 0.12 or d1 > 0.12:
-		var lip_d0: float = minf(d0, LIP_MAX_DEPTH)
-		var lip_d1: float = minf(d1, LIP_MAX_DEPTH)
-		var off: Vector3 = normal * LIP_OUTWARD_OFFSET
-		var la := a + off + Vector3(0.0, 0.015, 0.0)
-		var lb := b + off + Vector3(0.0, 0.015, 0.0)
-		var lc := b + off - Vector3(0.0, lip_d1, 0.0)
-		var ld := a + off - Vector3(0.0, lip_d0, 0.0)
-		var lip_col := Color(face_shade, face_shade, face_shade, 1.0)
-		var lu0: float = ec0 / LIP_UV_METERS_U
-		var lu1: float = ec1 / LIP_UV_METERS_U
-		var luv_a := Vector2(lu0, 0.0)
-		var luv_b := Vector2(lu1, 0.0)
-		var luv_c := Vector2(lu1, clampf(lip_d1 / LIP_MAX_DEPTH, 0.0, 1.0))
-		var luv_d := Vector2(lu0, clampf(lip_d0 / LIP_MAX_DEPTH, 0.0, 1.0))
-		if lip_d0 > 0.01 and lip_d1 > 0.01:
-			_add_wall_tri(st_lip, la, lb, lc, normal, luv_a, luv_b, luv_c, lip_col, lip_col, lip_col)
-			_add_wall_tri(st_lip, la, lc, ld, normal, luv_a, luv_c, luv_d, lip_col, lip_col, lip_col)
-		elif lip_d0 > 0.01:
-			_add_wall_tri(st_lip, la, lb, ld, normal, luv_a, luv_b, luv_d, lip_col, lip_col, lip_col)
-		elif lip_d1 > 0.01:
-			_add_wall_tri(st_lip, la, lb, lc, normal, luv_a, luv_b, luv_c, lip_col, lip_col, lip_col)
+	# Flat-top cliff faces get a crisp 4.0m mossy rim band at the top edge and seamless cliff rock below.
+	# Sloped ramp side-wedges use continuous planar cliff rock UVs at strict 16 PPM.
+	var is_flat_top: bool = absf(sh0 - sh1) <= 0.05
+	if is_flat_top and maxf(d0, d1) > 0.12:
+		var y_top: float = maxf(sh0, sh1)
+		var y_split: float = y_top - MOSSY_RIM_HEIGHT
+		var upper: Array[Vector3] = _clip_poly_y(poly, y_split, true)
+		var lower: Array[Vector3] = _clip_poly_y(poly, y_split, false)
+		_emit_wall_poly(st_terrain, upper, normal, uv2_mossy_rim, y_top, true)
+		_emit_wall_poly(st_terrain, lower, normal, uv2_cliff, y_split, false)
+	else:
+		_emit_wall_poly(st_terrain, poly, normal, uv2_cliff, 0.0, false)
 
 
 func _add_wall_tri(
@@ -667,7 +671,8 @@ func _add_wall_tri(
 	a: Vector3, b: Vector3, c: Vector3,
 	normal: Vector3,
 	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2,
-	col_a: Color, col_b: Color, col_c: Color
+	uv2: Vector2,
+	col: Color
 ) -> void:
 	var geo: Vector3 = (c - a).cross(b - a)
 	if geo.length_squared() < 1e-10:
@@ -676,31 +681,30 @@ func _add_wall_tri(
 	var vc: Vector3 = c
 	var uvb: Vector2 = uv_b
 	var uvc: Vector2 = uv_c
-	var cb: Color = col_b
-	var cc: Color = col_c
 	if geo.dot(normal) < 0.0:
 		vb = c
 		vc = b
 		uvb = uv_c
 		uvc = uv_b
-		cb = col_c
-		cc = col_b
 	if (vc - a).cross(vb - a).dot(normal) <= 0.0:
 		_bad_wall_normal_count += 1
 
 	st.set_normal(normal)
 	st.set_uv(uv_a)
-	st.set_color(col_a)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(a)
 
 	st.set_normal(normal)
 	st.set_uv(uvb)
-	st.set_color(cb)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(vb)
 
 	st.set_normal(normal)
 	st.set_uv(uvc)
-	st.set_color(cc)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(vc)
 
 
@@ -708,39 +712,46 @@ func _add_uv_quad(
 	st: SurfaceTool,
 	a: Vector3, b: Vector3, c: Vector3, d: Vector3,
 	uv_a: Vector2, uv_b: Vector2, uv_c: Vector2, uv_d: Vector2,
-	col_a: Color, col_b: Color, col_c: Color, col_d: Color
+	uv2: Vector2,
+	col: Color
 ) -> void:
 	# Strictly coplanar flat or cardinal ramp quad -> exact match to TerrainMath.get_height_at and solid prisms.
 	var n0: Vector3 = (c - a).cross(b - a).normalized()
 	st.set_normal(n0)
 	st.set_uv(uv_a)
-	st.set_color(col_a)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(a)
 
 	st.set_normal(n0)
 	st.set_uv(uv_b)
-	st.set_color(col_b)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(b)
 
 	st.set_normal(n0)
 	st.set_uv(uv_c)
-	st.set_color(col_c)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(c)
 
 	var n1: Vector3 = (d - a).cross(c - a).normalized()
 	st.set_normal(n1)
 	st.set_uv(uv_a)
-	st.set_color(col_a)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(a)
 
 	st.set_normal(n1)
 	st.set_uv(uv_c)
-	st.set_color(col_c)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(c)
 
 	st.set_normal(n1)
 	st.set_uv(uv_d)
-	st.set_color(col_d)
+	st.set_uv2(uv2)
+	st.set_color(col)
 	st.add_vertex(d)
 
 
