@@ -1,0 +1,31 @@
+{
+	"bbox_min": [
+		-0.872103691101074,
+		-0.00676601054146886,
+		-0.807481646537781
+	],
+	"bbox_size": [
+		1.68093228340149,
+		1.76878321170807,
+		1.90317666530609
+	],
+	"chosen_source": "res://assets/source/human skeleton 3d model.glb",
+	"clip_lengths": [
+		12,
+		12,
+		12
+	],
+	"clip_starts": [
+		0,
+		12,
+		24
+	],
+	"clips": [
+		"Zombie_Run",
+		"Climb_Ladder",
+		"Zombie_Scratch"
+	],
+	"frame_count": 36,
+	"tri_count": 500,
+	"vert_count": 658
+}

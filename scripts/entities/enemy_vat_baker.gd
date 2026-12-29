@@ -24,10 +24,10 @@ const B_EXTRA: int = 7
 # Shared 16-entry palette LUT tinting the grayscale PS1 detail swatch.
 static func get_palette_lut() -> PackedColorArray:
 	return PackedColorArray([
-		Color.html("#EDE5D0"), # 0: bone ivory swarmer
-		Color.html("#C7C2B2"), # 1: weathered ash skeleton
-		Color.html("#88A85B"), # 2: moss goblin
-		Color.html("#C99E72"), # 3: desert raider bone
+		Color(1.00, 1.00, 1.00), # 0: pure painted skeleton albedo
+		Color(0.95, 0.90, 0.80), # 1: subtle aged ivory
+		Color(0.84, 0.92, 0.78), # 2: subtle mossy bone
+		Color(0.68, 0.64, 0.60), # 3: subtle charred bone
 		Color.html("#5666B8"), # 4: indigo mage
 		Color.html("#B0485A"), # 5: crimson mage
 		Color.html("#6E7782"), # 6: slate basalt brute
@@ -65,10 +65,51 @@ static func bake_all() -> Dictionary:
 		var data: Dictionary = _bake_archetype(arch)
 		archetypes.append(data)
 		total_vat_bytes += int(data["vat_bytes"])
+	var swarmer_lod0: Dictionary = _load_swarmer_lod0()
+	if not swarmer_lod0.is_empty():
+		total_vat_bytes += int(swarmer_lod0["vat_bytes"])
 	return {
 		"albedo_tex": albedo_tex,
 		"archetypes": archetypes,
+		"swarmer_lod0": swarmer_lod0,
 		"total_vat_bytes": total_vat_bytes,
+	}
+
+
+static func _load_swarmer_lod0() -> Dictionary:
+	const BASE_DIR: String = "res://assets/enemies/skeleton"
+	var mesh_path: String = BASE_DIR + "/skeleton_lod0.res"
+	var vat_path: String = BASE_DIR + "/skeleton_vat.png"
+	var albedo_path: String = BASE_DIR + "/skeleton_albedo.png"
+	var meta_path: String = BASE_DIR + "/skeleton_vat_meta.json"
+	if not (FileAccess.file_exists(meta_path) and ResourceLoader.exists(mesh_path) and ResourceLoader.exists(vat_path) and ResourceLoader.exists(albedo_path)):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(meta_path))
+	if not (parsed is Dictionary):
+		return {}
+	var meta: Dictionary = parsed as Dictionary
+	var mesh: ArrayMesh = load(mesh_path) as ArrayMesh
+	var vat_tex: Texture2D = load(vat_path) as Texture2D
+	var albedo_tex: Texture2D = load(albedo_path) as Texture2D
+	if mesh == null or vat_tex == null or albedo_tex == null:
+		return {}
+	var bmin_arr: Array = meta.get("bbox_min", [-1.0, 0.0, -1.0])
+	var bsize_arr: Array = meta.get("bbox_size", [2.0, 2.0, 2.0])
+	var bbox_min := Vector3(float(bmin_arr[0]), float(bmin_arr[1]), float(bmin_arr[2]))
+	var bbox_size := Vector3(float(bsize_arr[0]), float(bsize_arr[1]), float(bsize_arr[2]))
+	var vert_count: int = int(meta.get("vert_count", 0))
+	var frame_count: int = int(meta.get("frame_count", 0))
+	var tri_count: int = int(meta.get("tri_count", 0))
+	return {
+		"mesh": mesh,
+		"vat_tex": vat_tex,
+		"albedo_tex": albedo_tex,
+		"bbox_min": bbox_min,
+		"bbox_size": bbox_size,
+		"vert_count": vert_count,
+		"tri_count": tri_count,
+		"frame_count": frame_count,
+		"vat_bytes": vert_count * frame_count * 4,
 	}
 
 
