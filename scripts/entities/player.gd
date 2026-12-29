@@ -214,6 +214,19 @@ var _cam_mount: Node3D
 var _camera: Camera3D
 
 
+const CAM_RIG_MIN_PITCH_DEG: float = -58.0
+const CAM_RIG_MAX_PITCH_DEG: float = 72.0
+const CLOSE_FADE_START: float = 0.75
+const CLOSE_FADE_HIDE: float = 0.45
+
+var _cam_rig: VerticalCameraRig = null
+var _cam_juice: CameraJuice = null
+var _gladius_meshes: Array[GeometryInstance3D] = []
+var _gladius_meshes_collected: bool = false
+var _prev_gladius_transp: float = -1.0
+var _prev_gladius_vis: bool = true
+
+
 func _ready() -> void:
 	_shake_rng.seed = 77193
 	_build_visuals()
@@ -222,6 +235,7 @@ func _ready() -> void:
 
 	var start_y: float = TerrainMath.get_height(global_position.x, global_position.z)
 	global_position = Vector3(global_position.x, start_y, global_position.z)
+	reset_physics_interpolation()
 	_grounded = true
 	_jumps_remaining = max_jumps
 	_coyote_timer = COYOTE_TIME
@@ -267,8 +281,8 @@ func add_look_delta(delta_yaw: float, delta_pitch: float) -> void:
 	cam_yaw = wrapf(cam_yaw + delta_yaw, -PI, PI)
 	cam_pitch = clampf(
 		cam_pitch + delta_pitch,
-		deg_to_rad(CAM_MIN_PITCH_DEG),
-		deg_to_rad(CAM_MAX_PITCH_DEG)
+		deg_to_rad(CAM_RIG_MIN_PITCH_DEG),
+		deg_to_rad(CAM_RIG_MAX_PITCH_DEG)
 	)
 	_apply_camera_transform(0.0)
 
@@ -290,6 +304,8 @@ func get_bhop_chain_count() -> int:
 
 
 func get_camera_roll_deg() -> float:
+	if _cam_juice != null:
+		return _cam_juice.get_roll_deg()
 	return rad_to_deg(_cam_current_roll)
 
 
@@ -321,6 +337,14 @@ func get_spring_arm() -> SpringArm3D:
 	return _spring_arm
 
 
+func get_camera_rig() -> VerticalCameraRig:
+	return _cam_rig
+
+
+func get_camera_juice() -> CameraJuice:
+	return _cam_juice
+
+
 func get_hero_instance() -> Node3D:
 	return _hero_instance
 
@@ -345,6 +369,14 @@ func get_horizontal_speed() -> float:
 	return _horiz_vel.length()
 
 
+func get_velocity_y() -> float:
+	return _velocity.y
+
+
+func get_lateral_speed_rel_look() -> float:
+	return _horiz_vel.x * cos(cam_yaw) - _horiz_vel.y * sin(cam_yaw)
+
+
 func get_camera_relative_direction(stick_input: Vector2) -> Vector3:
 	var cam_fwd := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
 	var cam_right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
@@ -356,6 +388,8 @@ func _get_camera_relative_move() -> Vector3:
 
 
 func get_camera() -> Camera3D:
+	if _cam_rig != null:
+		return _cam_rig.get_camera()
 	return _camera
 
 
@@ -415,6 +449,7 @@ func take_damage(amount: float) -> bool:
 func reset_player() -> void:
 	var start_y: float = TerrainMath.get_height(0.0, 0.0)
 	global_position = Vector3(0.0, start_y, 0.0)
+	reset_physics_interpolation()
 	_move_input = Vector2.ZERO
 	_horiz_vel = Vector2.ZERO
 	_velocity = Vector3.ZERO
@@ -472,7 +507,7 @@ func reset_player() -> void:
 
 func reset_camera() -> void:
 	cam_yaw = CAM_DEFAULT_YAW
-	cam_pitch = deg_to_rad(CAM_DEFAULT_PITCH_DEG)
+	cam_pitch = clampf(deg_to_rad(CAM_DEFAULT_PITCH_DEG), deg_to_rad(CAM_RIG_MIN_PITCH_DEG), deg_to_rad(CAM_RIG_MAX_PITCH_DEG))
 	cam_distance = CAM_DISTANCE
 	_cam_current_dist = CAM_DISTANCE
 	_cam_current_y_lift = 0.0
@@ -483,10 +518,16 @@ func reset_camera() -> void:
 	_cam_yaw_rate = 0.0
 	_cam_look_target_init = false
 	manual_look_cooldown = 0.0
-	if _camera == null:
-		return
-	_camera.fov = CAM_FOV
-	_apply_camera_transform(0.0)
+	if _cam_rig != null:
+		_cam_rig.set_angles(cam_yaw, -cam_pitch)
+		_cam_rig.snap_after_teleport()
+		_camera = _cam_rig.get_camera()
+	if _cam_juice != null:
+		_cam_juice.reset(_camera)
+	if _camera != null:
+		_camera.position = Vector3.ZERO
+	_prev_gladius_transp = -1.0
+	_update_gladius_close_fade()
 
 
 func _build_visuals() -> void:
@@ -626,8 +667,74 @@ func _step_anim_12fps(state_key: String, dt: float, rate: float) -> void:
 
 
 func _process(delta: float) -> void:
+	var dt: float = minf(delta, 0.05)
 	if _is_dead:
-		_step_anim_12fps("death", minf(delta, 0.05), 1.0)
+		_step_anim_12fps("death", dt, 1.0)
+	if _cam_rig != null:
+		_camera = _cam_rig.get_camera()
+	if _cam_juice != null and _camera != null:
+		_cam_juice.step_juice(
+			dt,
+			_camera,
+			get_horizontal_speed(),
+			get_lateral_speed_rel_look(),
+			_cam_yaw_rate
+		)
+	if _camera != null:
+		if _shake_timer > 0.0:
+			_shake_timer = maxf(_shake_timer - dt, 0.0)
+			var decay: float = _shake_timer / maxf(_shake_duration, 0.001)
+			var amp: float = _shake_intensity * decay * decay
+			_camera.position.x = _shake_rng.randf_range(-amp, amp)
+			_camera.position.y += _shake_rng.randf_range(-amp * 0.7, amp * 0.7)
+			_camera.position.z = _shake_rng.randf_range(-amp, amp)
+		else:
+			_camera.position.x = 0.0
+			_camera.position.z = 0.0
+	_update_gladius_close_fade()
+
+
+func _ensure_gladius_meshes() -> void:
+	if _gladius_meshes_collected:
+		return
+	_gladius_meshes_collected = true
+	_gladius_meshes.clear()
+	if _hero_instance != null:
+		_collect_geometry_instances(_hero_instance)
+	if _sword_attachment != null and (_hero_instance == null or not _hero_instance.is_ancestor_of(_sword_attachment)):
+		_collect_geometry_instances(_sword_attachment)
+
+
+func _collect_geometry_instances(node: Node) -> void:
+	if node is GeometryInstance3D:
+		_gladius_meshes.append(node as GeometryInstance3D)
+	for child: Node in node.get_children():
+		_collect_geometry_instances(child)
+
+
+func _update_gladius_close_fade() -> void:
+	if _cam_rig == null:
+		return
+	_ensure_gladius_meshes()
+	if _gladius_meshes.is_empty():
+		return
+	var boom: float = _cam_rig.get_current_boom()
+	var transp: float = 0.0
+	var vis: bool = true
+	if boom < CLOSE_FADE_HIDE:
+		transp = 1.0
+		vis = false
+	elif boom < CLOSE_FADE_START:
+		transp = clampf((CLOSE_FADE_START - boom) / (CLOSE_FADE_START - CLOSE_FADE_HIDE), 0.0, 1.0)
+		vis = true
+	if absf(transp - _prev_gladius_transp) <= 0.005 and vis == _prev_gladius_vis:
+		return
+	_prev_gladius_transp = transp
+	_prev_gladius_vis = vis
+	for gi: GeometryInstance3D in _gladius_meshes:
+		if gi != null:
+			gi.transparency = transp
+			gi.visible = vis
 
 
 func _build_shadow() -> void:
@@ -636,37 +743,20 @@ func _build_shadow() -> void:
 
 
 func _build_camera() -> void:
-	_cam_pivot = Node3D.new()
-	_cam_pivot.name = "CameraPivot"
-	_cam_pivot.top_level = true
-	add_child(_cam_pivot)
+	var cam_mask: int = (ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT) & ~ChunkColliderBuilder.CLUTTER_COLLISION_LAYER_BIT
+	_cam_rig = VerticalCameraRig.new()
+	_cam_rig.name = "VerticalCameraRig"
+	add_child(_cam_rig)
+	_cam_rig.setup(self, cam_mask)
+	_camera = _cam_rig.get_camera()
+	_cam_pivot = _cam_rig
+	_spring_arm = null
+	_cam_mount = null
 
-	_spring_arm = SpringArm3D.new()
-	_spring_arm.name = "CameraSpringArm"
-	_spring_arm.position = Vector3.ZERO
-	_spring_arm.spring_length = CAM_DISTANCE
-	_spring_arm.collision_mask = (ObjectiveConfig.GROUND_COLLISION_LAYER_BIT | ObjectiveConfig.OBSTACLE_COLLISION_LAYER_BIT) & ~ChunkColliderBuilder.CLUTTER_COLLISION_LAYER_BIT
-	_spring_arm.margin = 0.22
-	var sphere := SphereShape3D.new()
-	# Strictly smaller than Gladius's PLAYER_RADIUS (1.32m) so wall contact cannot push sphere origin inside geometry.
-	sphere.radius = 0.24
-	_spring_arm.shape = sphere
-	_cam_pivot.add_child(_spring_arm)
-
-	# Dummy Node3D mount between SpringArm3D and Camera3D for clean shake/roll/min-pullback separation.
-	_cam_mount = Node3D.new()
-	_cam_mount.name = "CameraMount"
-	_cam_mount.position = Vector3.ZERO
-	_spring_arm.add_child(_cam_mount)
-
-	_camera = Camera3D.new()
-	_camera.name = "FollowCamera"
-	_camera.fov = CAM_FOV
-	_camera.near = 0.20
-	_camera.far = 260.0
-	_camera.current = true
-	_camera.position = Vector3.ZERO
-	_cam_mount.add_child(_camera)
+	_cam_juice = CameraJuice.new()
+	_cam_juice.name = "CameraJuice"
+	add_child(_cam_juice)
+	_cam_juice.reset(_camera)
 
 
 func _physics_process(delta: float) -> void:
@@ -876,6 +966,8 @@ func _physics_process(delta: float) -> void:
 			_velocity.y = JUMP_IMPULSE * jump_power_mult * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
 			if is_bhop:
 				_bhop_chain_count += 1
+				if _cam_juice != null:
+					_cam_juice.trigger_bhop_kick()
 				var cur_spd: float = _horiz_vel.length()
 				var base_hop_spd: float = maxf(cur_spd, effective_base_speed)
 				var boosted_spd: float = base_hop_spd * BHOP_BOOST_MULT
@@ -1039,6 +1131,8 @@ func _physics_process(delta: float) -> void:
 			_just_jumped = false
 			_bhop_grace_timer = BHOP_GRACE_TIME
 			land_impact_speed = maxf(impact_speed, 0.0)
+			if _cam_juice != null and land_impact_speed > 1.5 and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
+				_cam_juice.trigger_landing_dip(land_impact_speed)
 			if _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
 				if impact_speed > 2.5:
 					var amount: float = clampf(impact_speed / 22.0, 0.08, 0.28)
@@ -1062,16 +1156,17 @@ func _physics_process(delta: float) -> void:
 	next_pos = _apply_terrain_ceiling_guard(next_pos)
 	global_position = next_pos
 
-	# Emit lightweight cyan wind/speed streaks & high-speed bhop landing dust above 1.35x BASE_SPEED.
+	# Emit lightweight cyan wind/speed streaks & high-speed bhop landing dust above 1.35x BASE_SPEED, sliding, or > 28 u/s.
 	var speed_ratio: float = final_horiz_spd / maxf(effective_base_speed, 0.01)
-	if speed_ratio > SPEED_VFX_THRESHOLD_MULT:
+	var wants_streak: bool = speed_ratio > SPEED_VFX_THRESHOLD_MULT or final_horiz_spd > 28.0 or (_is_sliding and final_horiz_spd > 2.5)
+	if wants_streak:
 		var move_unit_3d: Vector3 = horiz_vel_3d / maxf(final_horiz_spd, 0.001)
 		_speed_streak_timer -= dt
 		if _speed_streak_timer <= 0.0:
 			var t_spd: float = clampf((speed_ratio - SPEED_VFX_THRESHOLD_MULT) / 1.45, 0.0, 1.0)
 			_speed_streak_timer = lerpf(SPEED_STREAK_INTERVAL_BASE, SPEED_STREAK_INTERVAL_MIN, t_spd)
-			speed_streak_requested.emit(global_position, move_unit_3d, speed_ratio)
-		if did_land and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
+			speed_streak_requested.emit(global_position, move_unit_3d, maxf(speed_ratio, 1.0))
+		if did_land and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME and speed_ratio > SPEED_VFX_THRESHOLD_MULT:
 			bhop_dust_requested.emit(global_position, move_unit_3d, speed_ratio)
 	else:
 		_speed_streak_timer = 0.0
@@ -1221,130 +1316,20 @@ func _update_shadow() -> void:
 	pass
 
 
-func _apply_camera_transform(dt: float) -> void:
-	if _camera == null:
+func _apply_camera_transform(_dt: float) -> void:
+	if _cam_rig == null:
 		return
-
-	var cam_fwd := Vector3(-sin(cam_yaw), 0.0, -cos(cam_yaw))
-	var cam_right := Vector3(cos(cam_yaw), 0.0, -sin(cam_yaw))
-	var horiz_vel_3d := Vector3(_horiz_vel.x, 0.0, _horiz_vel.y)
 	var horiz_spd: float = _horiz_vel.length()
 	var base_spd: float = maxf(BASE_MOVE_SPEED * move_speed_mult, 0.01)
 	var speed_ratio: float = horiz_spd / base_spd
-	# Normalized momentum ratio: 0.0 at/below calm jog (1.0x BASE_MOVE_SPEED), 1.0 at peak surf (2.60x).
 	var momentum_t: float = clampf((speed_ratio - 1.0) / maxf(MOMENTUM_SOFT_CAP_MULT - 1.0, 0.01), 0.0, 1.0)
 	cam_distance = lerpf(CAM_DISTANCE, CAM_BOOST_DISTANCE, momentum_t)
+	_cam_current_dist = _cam_rig.get_current_boom()
 
-	# Keep SpringArm3D pivot centered inside player horizontal footprint (0.0, shoulder_y, 0.0) with zero lateral/back offset.
-	var base_pivot: Vector3 = global_position + Vector3(0.0, CAM_PIVOT_HEIGHT, 0.0)
-	var shoulder_pos: Vector3 = base_pivot
-
-	# Subtle horizontal/vertical spring follow lag so Gladius shifts slightly off dead-center on sharp cuts.
-	if not _cam_look_target_init:
-		_cam_look_target = shoulder_pos
-		_cam_look_target_init = true
-	elif dt > 0.0:
-		var lag_xz_alpha: float = 1.0 - exp(-CAM_LAG_XZ_SPEED * dt)
-		var lag_y_alpha: float = 1.0 - exp(-CAM_LAG_Y_SPEED * dt)
-		_cam_look_target.x = lerpf(_cam_look_target.x, shoulder_pos.x, lag_xz_alpha)
-		_cam_look_target.z = lerpf(_cam_look_target.z, shoulder_pos.z, lag_xz_alpha)
-		_cam_look_target.y = lerpf(_cam_look_target.y, shoulder_pos.y, lag_y_alpha)
-
-		var diff_xz := Vector2(_cam_look_target.x - shoulder_pos.x, _cam_look_target.z - shoulder_pos.z)
-		if diff_xz.length() > CAM_MAX_LAG_XZ:
-			diff_xz = diff_xz.normalized() * CAM_MAX_LAG_XZ
-			_cam_look_target.x = shoulder_pos.x + diff_xz.x
-			_cam_look_target.z = shoulder_pos.z + diff_xz.y
-		_cam_look_target.y = clampf(_cam_look_target.y, shoulder_pos.y - CAM_MAX_LAG_Y, shoulder_pos.y + CAM_MAX_LAG_Y)
-
-	# Slope-reactive pitch bias (+/- 5 deg): look deeper into valleys when diving/sliding downhill,
-	# lift slightly when climbing uphill or launching upward.
-	var vy_bias: float = clampf(-_velocity.y / 14.0, -1.0, 1.0)
-	var terrain_n: Vector3 = TerrainMath.get_normal(global_position.x, global_position.z)
-	var down_slope := Vector3(terrain_n.x, 0.0, terrain_n.z)
-	var move_unit: Vector3 = (horiz_vel_3d / horiz_spd) if horiz_spd > 0.5 else cam_fwd
-	var slope_bias: float = clampf(down_slope.dot(move_unit) * 3.0, -1.0, 1.0)
-	var target_pitch_bias: float = deg_to_rad(CAM_PITCH_BIAS_MAX_DEG) * clampf(vy_bias * 0.65 + slope_bias * 0.55, -1.0, 1.0)
-	if dt > 0.0:
-		_cam_pitch_bias = lerpf(_cam_pitch_bias, target_pitch_bias, 1.0 - exp(-CAM_PITCH_BIAS_LERP_SPEED * dt))
-
-	var effective_pitch: float = clampf(
-		cam_pitch + _cam_pitch_bias,
-		deg_to_rad(CAM_MIN_PITCH_DEG),
-		deg_to_rad(CAM_MAX_PITCH_DEG)
+	var clamped_pitch: float = clampf(
+		cam_pitch,
+		deg_to_rad(CAM_RIG_MIN_PITCH_DEG),
+		deg_to_rad(CAM_RIG_MAX_PITCH_DEG)
 	)
-
-	var shake_offset := Vector3.ZERO
-	if dt > 0.0 and _shake_timer > 0.0:
-		_shake_timer = maxf(_shake_timer - dt, 0.0)
-		var decay: float = _shake_timer / maxf(_shake_duration, 0.001)
-		var amp: float = _shake_intensity * decay * decay
-		shake_offset = Vector3(
-			_shake_rng.randf_range(-amp, amp),
-			_shake_rng.randf_range(-amp * 0.7, amp * 0.7),
-			_shake_rng.randf_range(-amp, amp)
-		)
-
-	# Dynamic perspective FOV expansion (75 deg -> 90 deg) scaled strictly to normalized momentum.
-	var target_fov: float = lerpf(CAM_FOV, CAM_BOOST_FOV, momentum_t)
-	if dt > 0.0:
-		_cam_current_fov = lerpf(_cam_current_fov, target_fov, 1.0 - exp(-CAM_FOV_LERP_SPEED * dt))
-	_camera.fov = _cam_current_fov
-
-	# Dynamic Dutch-angle Z-roll (+/-2.5 deg jogging -> +/-5.5 deg peak surfing) scaled strictly to momentum.
-	var lat_speed: float = horiz_vel_3d.dot(cam_right)
-	var lat_ratio: float = clampf(lat_speed / base_spd, -1.8, 1.8)
-	var turn_ratio: float = clampf(-_cam_yaw_rate / 2.2, -1.0, 1.0)
-	var bank_signal: float = clampf(lat_ratio * 0.72 + _move_input.x * 0.38 + turn_ratio * 0.45, -1.0, 1.0)
-	var max_roll_deg: float = lerpf(CAM_ROLL_NORMAL_DEG, CAM_ROLL_MAX_DEG, momentum_t)
-	var max_roll_rad: float = deg_to_rad(CAM_ROLL_MAX_DEG)
-	var target_roll: float = clampf(-bank_signal * deg_to_rad(max_roll_deg), -max_roll_rad, max_roll_rad)
-	if dt > 0.0:
-		_cam_current_roll = lerpf(_cam_current_roll, target_roll, 1.0 - exp(-CAM_ROLL_LERP_SPEED * dt))
-
-	# Drive shoulder-height pivot -> SpringArm3D (local 0,0,0) -> dummy CameraMount -> Camera3D.
-	# Positive effective_pitch elevates the arm behind Gladius (pivot.rotation.x = -effective_pitch).
-	if _cam_pivot != null and _spring_arm != null:
-		_cam_pivot.global_position = _cam_look_target
-		_cam_pivot.rotation = Vector3(-effective_pitch, cam_yaw, 0.0)
-		_spring_arm.spring_length = cam_distance
-
-		var hit_len: float = _spring_arm.get_hit_length()
-		var arm_dist: float = hit_len if (is_inside_tree() and hit_len > 0.001) else cam_distance
-		var min_pull_extra: float = maxf(CAM_MIN_DISTANCE - arm_dist, 0.0)
-		_cam_current_dist = maxf(arm_dist, CAM_MIN_DISTANCE)
-
-		# Apply minimum safe pullback + shake cleanly on Camera3D without changing SpringArm3D pitch.
-		_camera.position = Vector3(shake_offset.x, shake_offset.y, min_pull_extra + shake_offset.z)
-		_camera.rotation = Vector3(0.0, 0.0, _cam_current_roll)
-
-		# Raycast fallback against terrain/wall colliders (hit_from_inside catches hugging cliffs / inside-prism starts).
-		var world_3d: World3D = get_world_3d()
-		if is_inside_tree() and world_3d != null and world_3d.direct_space_state != null:
-			var ray_origin: Vector3 = _cam_pivot.global_position
-			var ray_target: Vector3 = _camera.global_position
-			var ray_vec: Vector3 = ray_target - ray_origin
-			var ray_len: float = ray_vec.length()
-			if ray_len > 0.001:
-				var cam_mask: int = _spring_arm.collision_mask & ~ChunkColliderBuilder.CLUTTER_COLLISION_LAYER_BIT
-				var ray_query := PhysicsRayQueryParameters3D.create(ray_origin, ray_target, cam_mask)
-				ray_query.hit_from_inside = true
-				var hit: Dictionary = world_3d.direct_space_state.intersect_ray(ray_query)
-				if not hit.is_empty():
-					var hit_pos: Vector3 = hit["position"] as Vector3
-					var hit_dist: float = (hit_pos - ray_origin).length()
-					var clamped_dist: float = maxf(hit_dist - 0.28, 0.0)
-					var ray_dir: Vector3 = ray_vec / ray_len
-					_camera.global_position = ray_origin + ray_dir * clamped_dist
-
-		# Gentle floor clearance guard against final world Y so grass/cliff lips never bury the lens.
-		var cam_world: Vector3 = _camera.global_position
-		var strict_min_y: float = maxf(
-			TerrainMath.get_height_at(cam_world.x, cam_world.z) + CAM_TERRAIN_CLEARANCE,
-			global_position.y + CAM_PLAYER_MIN_Y_OFFSET
-		)
-		if cam_world.y < strict_min_y:
-			_camera.global_position = Vector3(cam_world.x, strict_min_y, cam_world.z)
-	else:
-		_camera.global_position = _cam_look_target + Vector3(sin(cam_yaw), sin(effective_pitch), cos(cam_yaw)) * cam_distance
-		_camera.look_at(_cam_look_target, Vector3.UP)
+	_cam_rig.set_angles(cam_yaw, -clamped_pitch)
+	_camera = _cam_rig.get_camera()

@@ -113,6 +113,8 @@ func _build_multimesh() -> void:
 	var streak_mat := StandardMaterial3D.new()
 	streak_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	streak_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	streak_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	streak_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 	streak_mat.vertex_color_use_as_albedo = true
 	streak_mat.albedo_color = Color.WHITE
 	streak_mat.roughness = 1.0
@@ -197,8 +199,8 @@ func _build_streak_mesh() -> ArrayMesh:
 	var w: float = 0.048
 	var tip_f := Vector3(0.0, 0.0, half_l)
 	var tip_b := Vector3(0.0, 0.0, -half_l)
-	var col_core := Color(0.75, 0.99, 1.0, 0.95)
-	var col_tail := Color(0.22, 0.90, 1.0, 0.15)
+	var col_core := Color(0.88, 1.0, 1.0, 1.0)
+	var col_tail := Color(0.28, 0.92, 1.0, 0.22)
 	# Horizontal ribbon
 	st.set_color(col_core); st.add_vertex(tip_f)
 	st.set_color(col_core); st.add_vertex(Vector3(w, 0.0, 0.0))
@@ -392,22 +394,22 @@ func spawn_speed_streak(world_pos: Vector3, move_dir: Vector3, speed_ratio: floa
 		dir_xz = dir_xz.normalized()
 	var side_x: float = -dir_xz.y
 	var side_z: float = dir_xz.x
-	var side_off: float = _rng.randf_range(-2.35, 2.35)
-	if absf(side_off) < 0.72:
-		side_off = 0.72 if side_off >= 0.0 else -0.72
-	var fwd_off: float = _rng.randf_range(0.5, 2.4)
-	var p := Vector3(
-		world_pos.x + dir_xz.x * fwd_off + side_x * side_off,
-		world_pos.y + _rng.randf_range(0.45, 2.35),
-		world_pos.z + dir_xz.y * fwd_off + side_z * side_off
-	)
+	var side_off: float = _rng.randf_range(-1.95, 1.95)
+	if absf(side_off) < 0.58:
+		side_off = 0.58 if side_off >= 0.0 else -0.58
+	var fwd_off: float = _rng.randf_range(0.35, 2.0)
+	var px: float = world_pos.x + dir_xz.x * fwd_off + side_x * side_off
+	var pz: float = world_pos.z + dir_xz.y * fwd_off + side_z * side_off
+	var ground_y: float = TerrainMath.get_height_at(px, pz)
+	var py: float = maxf(world_pos.y + _rng.randf_range(0.16, 1.35), ground_y + 0.14)
+	var p := Vector3(px, py, pz)
 	var streak_spd: float = _rng.randf_range(10.0, 18.0) * clampf(speed_ratio * 0.65, 0.85, 1.8)
 	var idx: int = _alloc_streak_slot()
 	streak_x[idx] = p.x
 	streak_y[idx] = p.y
 	streak_z[idx] = p.z
 	streak_vx[idx] = -dir_xz.x * streak_spd
-	streak_vy[idx] = _rng.randf_range(-0.35, 0.35)
+	streak_vy[idx] = _rng.randf_range(0.05, 0.42)
 	streak_vz[idx] = -dir_xz.y * streak_spd
 	streak_dx[idx] = dir_xz.x
 	streak_dz[idx] = dir_xz.y
@@ -525,6 +527,6 @@ func step_vfx(dt: float) -> void:
 				var basis := Basis(x_axis, Vector3.UP, z_axis).scaled(Vector3(w_scale, w_scale, l_scale))
 				_streak_mm.set_instance_transform(k, Transform3D(basis, Vector3(streak_x[k], streak_y[k], streak_z[k])))
 				var base_col: Color = COLOR_STREAK_WHITE if streak_is_alt[k] == 1 else COLOR_STREAK_CYAN
-				_streak_mm.set_instance_color(k, Color(base_col.r, base_col.g, base_col.b, base_col.a * fade))
+				_streak_mm.set_instance_color(k, Color(base_col.r * fade, base_col.g * fade, base_col.b * fade, base_col.a * fade))
 
 	_sync_multimesh_count()

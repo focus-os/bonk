@@ -189,10 +189,33 @@ class _GearIcon extends Control:
 		draw_circle(c, hole_r, hole_col)
 
 
+const SPD_TIER_CYAN: int = 18
+const SPD_TIER_GOLD: int = 30
+const SPD_TIER_MAG: int = 42
+const SPD_POP_SCALE: float = 1.22
+const SPD_POP_DECAY_RATE: float = 14.0
+const SPD_COL_WHITE := Color(0.95, 0.97, 1.0, 0.98)
+const SPD_COL_CYAN := Color(0.32, 0.95, 1.0, 1.0)
+const SPD_COL_GOLD := Color(1.0, 0.84, 0.24, 1.0)
+const SPD_COL_MAG := Color(1.0, 0.36, 0.72, 1.0)
+
+var _speedline_ring: SpeedlineRing = null
+var _spd_label: Label = null
+var _last_spd_int: int = -1
+var _spd_tier: int = 0
+var _spd_pop_scale: float = 1.0
+var _cached_horiz_spd: float = 0.0
+
+
 func _ready() -> void:
 	layer = 10
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	load_settings()
+
+	_speedline_ring = SpeedlineRing.new()
+	_speedline_ring.name = "SpeedlineRing"
+	add_child(_speedline_ring)
+	move_child(_speedline_ring, 0)
 
 	_overlay = _ControlsOverlay.new()
 	_overlay.name = "TouchOverlay"
@@ -679,12 +702,34 @@ func _build_stats_badge() -> void:
 	style.set_border_width_all(1)
 	_stats_panel.add_theme_stylebox_override("panel", style)
 
+	var row := HBoxContainer.new()
+	row.name = "StatsRow"
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_theme_constant_override("separation", 10)
+	_stats_panel.add_child(row)
+
 	_stats_label = Label.new()
 	_stats_label.name = "StatsLabel"
 	_stats_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_stats_label.add_theme_font_size_override("font_size", 16)
 	_stats_label.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0, 0.95))
-	_stats_panel.add_child(_stats_label)
+	row.add_child(_stats_label)
+
+	_spd_label = Label.new()
+	_spd_label.name = "SpdLabel"
+	_spd_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_spd_label.custom_minimum_size = Vector2(74.0, 22.0)
+	_spd_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_spd_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_spd_label.clip_text = true
+	_spd_label.resize_font_to_fit = true
+	_spd_label.minimum_font_size = 11
+	_spd_label.maximum_font_size = 18
+	_spd_label.add_theme_font_size_override("font_size", 16)
+	_spd_label.add_theme_color_override("font_color", SPD_COL_WHITE)
+	_spd_label.pivot_offset = Vector2(37.0, 11.0)
+	_spd_label.text = "SPD 0"
+	row.add_child(_spd_label)
 
 	add_child(_stats_panel)
 
@@ -1717,6 +1762,15 @@ func _process(delta: float) -> void:
 			_toast_timer = maxf(_toast_timer - delta, 0.0)
 			if _toast_timer <= 0.0 and _toast_panel != null:
 				_toast_panel.visible = false
+	elif _speedline_ring != null and _speedline_ring.visible:
+		_speedline_ring.visible = false
+
+	if _spd_label != null and _spd_pop_scale > 1.001:
+		var dt: float = minf(delta, 0.05)
+		_spd_pop_scale = lerpf(_spd_pop_scale, 1.0, 1.0 - exp(-SPD_POP_DECAY_RATE * dt))
+		if _spd_pop_scale <= 1.001:
+			_spd_pop_scale = 1.0
+		_spd_label.scale = Vector2(_spd_pop_scale, _spd_pop_scale)
 
 	if needs_redraw and _overlay != null:
 		_overlay.queue_redraw()
@@ -1763,10 +1817,36 @@ func _trigger_jump_visual() -> void:
 
 
 func _compute_spd_tenths() -> int:
-	var spd: float = 0.0
+	var spd: float = _cached_horiz_spd
 	if _tracked_player != null and _tracked_player.has_method("get_horizontal_speed"):
 		spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
 	return int(round(spd * 10.0))
+
+
+func set_speed_visuals(horiz_spd: float) -> void:
+	var safe_spd: float = maxf(horiz_spd, 0.0)
+	_cached_horiz_spd = safe_spd
+	if _speedline_ring != null:
+		if _settings_open or _game_over_active or _level_up_active:
+			_speedline_ring.visible = false
+		else:
+			_speedline_ring.set_speed(safe_spd)
+	_update_spd_text(false)
+
+
+func reset_speed_hud() -> void:
+	_cached_horiz_spd = 0.0
+	_last_spd_int = -1
+	_last_spd_tenths = -1
+	_spd_tier = 0
+	_spd_pop_scale = 1.0
+	if _speedline_ring != null:
+		_speedline_ring.set_speed(0.0)
+	if _spd_label != null:
+		_spd_label.scale = Vector2.ONE
+		_spd_label.add_theme_color_override("font_color", SPD_COL_WHITE)
+		_spd_label.text = "SPD 0"
+	_update_spd_text(true)
 
 
 func _update_stats_text() -> void:
@@ -1774,18 +1854,44 @@ func _update_stats_text() -> void:
 		return
 	var fps: int = int(Engine.get_frames_per_second())
 	var draws: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
-	var tenths: int = _compute_spd_tenths()
-	_last_spd_tenths = tenths
-	_stats_label.text = "%d FPS  |  %d Draws  |  %d Enemies  |  SPD %.1f" % [fps, draws, _enemy_count, float(tenths) * 0.1]
+	_stats_label.text = "%d FPS  |  %d Draws  |  %d Enemies" % [fps, draws, _enemy_count]
+	_update_spd_text(false)
 	if _stats_panel != null:
 		_stats_panel.size = _stats_panel.get_combined_minimum_size()
 
 
 func _update_spd_text(force: bool) -> void:
-	var tenths: int = _compute_spd_tenths()
-	if not force and tenths == _last_spd_tenths:
+	if _spd_label == null:
 		return
-	_update_stats_text()
+	var spd: float = _cached_horiz_spd
+	if _tracked_player != null and _tracked_player.has_method("get_horizontal_speed"):
+		spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
+	var spd_int: int = int(round(spd))
+	if not force and spd_int == _last_spd_int:
+		return
+	_last_spd_int = spd_int
+	_last_spd_tenths = spd_int * 10
+	_spd_label.text = "SPD %d" % spd_int
+
+	var new_tier: int = 0
+	var tier_col: Color = SPD_COL_WHITE
+	if spd_int >= SPD_TIER_MAG:
+		new_tier = 3
+		tier_col = SPD_COL_MAG
+	elif spd_int >= SPD_TIER_GOLD:
+		new_tier = 2
+		tier_col = SPD_COL_GOLD
+	elif spd_int >= SPD_TIER_CYAN:
+		new_tier = 1
+		tier_col = SPD_COL_CYAN
+
+	if new_tier != _spd_tier or force:
+		_spd_label.add_theme_color_override("font_color", tier_col)
+		if new_tier > _spd_tier and not force:
+			_spd_pop_scale = SPD_POP_SCALE
+			_spd_label.pivot_offset = _spd_label.size * 0.5
+			_spd_label.scale = Vector2(_spd_pop_scale, _spd_pop_scale)
+		_spd_tier = new_tier
 
 
 func _update_health_visual() -> void:

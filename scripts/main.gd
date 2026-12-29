@@ -185,6 +185,14 @@ func _begin_shader_warmup() -> void:
 func _process(delta: float) -> void:
 	if arena != null and player != null:
 		arena.set_player_chest_position(player.get_chest_position())
+	if player != null:
+		var paused_ui: bool = _game_over or _level_up_paused or _shrine_modal_paused
+		var speed_for_fx: float = 0.0 if paused_ui else player.get_horizontal_speed()
+		var grounded_slide: bool = (not paused_ui) and player.is_grounded() and player.is_sliding()
+		if sfx != null:
+			sfx.step_speed_audio(delta, speed_for_fx, grounded_slide)
+		if controls != null:
+			controls.set_speed_visuals(speed_for_fx)
 	if _warmup_layer == null or _warmup_frames_left == 0:
 		if projectile_pool != null and player != null:
 			projectile_pool.sync_kill_aura_visual(player.global_position, player.is_grounded(), delta)
@@ -309,6 +317,10 @@ func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
 		vfx_pool.spawn_ring(world_pos, 9, 0.56, 4.2, 1.08)
 	else:
 		vfx_pool.spawn_ring(world_pos, 7, 0.42, 3.0, 0.88)
+		if sfx != null and player != null:
+			var chain: int = player.get_bhop_chain_count()
+			if chain > 0:
+				sfx.play_bhop_cue(chain)
 
 
 func _on_player_mantled(world_pos: Vector3) -> void:
@@ -561,6 +573,8 @@ func restart_game() -> void:
 	projectile_pool.reset_pool()
 	pickup_pool.reset_pool()
 	vfx_pool.reset_pool()
+	if sfx != null:
+		sfx.reset_speed_audio()
 	if blob_shadow_layer != null:
 		blob_shadow_layer.clear_dynamic_shadows()
 		blob_shadow_layer.set_static_shadows([])
@@ -570,6 +584,7 @@ func restart_game() -> void:
 
 	controls.hide_level_up()
 	controls.hide_game_over()
+	controls.reset_speed_hud()
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(0, 0)

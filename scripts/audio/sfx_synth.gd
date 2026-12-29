@@ -36,10 +36,27 @@ var _xp_combo: int = 0
 var _baked: bool = false
 
 
+const WIND_BUS_NAME: String = "Wind"
+const WIND_BASE_CUTOFF_HZ: float = 350.0
+const WIND_CUTOFF_RATIO: float = 12.0
+const WIND_MAX_VOL_LINEAR: float = 0.42
+const SLIDE_MAX_VOL_LINEAR: float = 0.30
+const BHOP_MAX_POLYPHONY: int = 4
+
+var _wind_player: AudioStreamPlayer = null
+var _slide_player: AudioStreamPlayer = null
+var _bhop_player: AudioStreamPlayer = null
+var _wind_lp: AudioEffectLowPassFilter = null
+var _smooth_wt: float = 0.0
+var _smooth_slide: float = 0.0
+
+
 func _ready() -> void:
 	_rng.seed = 314159
+	_ensure_wind_bus()
 	_ensure_baked()
 	_build_player_pool()
+	_build_speed_audio_players()
 
 
 func _process(delta: float) -> void:
@@ -51,7 +68,37 @@ func _exit_tree() -> void:
 		if p != null:
 			p.stop()
 			p.stream = null
+	if _wind_player != null:
+		_wind_player.stop()
+		_wind_player.stream = null
+	if _slide_player != null:
+		_slide_player.stop()
+		_slide_player.stream = null
+	if _bhop_player != null:
+		_bhop_player.stop()
+		_bhop_player.stream = null
+	_wind_lp = null
 	_clips.clear()
+
+
+func _ensure_wind_bus() -> void:
+	var bus_idx: int = AudioServer.get_bus_index(WIND_BUS_NAME)
+	if bus_idx == -1:
+		bus_idx = AudioServer.bus_count
+		AudioServer.add_bus(bus_idx)
+		AudioServer.set_bus_name(bus_idx, WIND_BUS_NAME)
+		AudioServer.set_bus_send(bus_idx, "Master")
+	_wind_lp = null
+	for i: int in range(AudioServer.get_bus_effect_count(bus_idx)):
+		var fx: AudioEffect = AudioServer.get_bus_effect(bus_idx, i)
+		if fx is AudioEffectLowPassFilter:
+			_wind_lp = fx as AudioEffectLowPassFilter
+			break
+	if _wind_lp == null:
+		_wind_lp = AudioEffectLowPassFilter.new()
+		_wind_lp.cutoff_hz = WIND_BASE_CUTOFF_HZ
+		_wind_lp.resonance = 0.65
+		AudioServer.add_bus_effect(bus_idx, _wind_lp)
 
 
 func _ensure_baked() -> void:
@@ -67,6 +114,9 @@ func _ensure_baked() -> void:
 	_clips["gold_pickup"] = _bake_gold_pickup()
 	_clips["shrine_complete"] = _bake_shrine_complete()
 	_clips["chest_open"] = _bake_chest_open()
+	_clips["wind_loop"] = _bake_wind_loop()
+	_clips["slide_loop"] = _bake_slide_loop()
+	_clips["bhop_cue"] = _bake_bhop_cue()
 
 
 func _build_player_pool() -> void:
@@ -81,16 +131,163 @@ func _build_player_pool() -> void:
 		_players.append(p)
 
 
+func _build_speed_audio_players() -> void:
+	if _wind_player != null:
+		return
+	_wind_player = AudioStreamPlayer.new()
+	_wind_player.name = "WindLoopPlayer"
+	_wind_player.bus = WIND_BUS_NAME
+	_wind_player.stream = _clips.get("wind_loop", null)
+	_wind_player.volume_linear = 0.0
+	add_child(_wind_player)
+	if _wind_player.stream != null and not _muted:
+		_wind_player.play()
+
+	_slide_player = AudioStreamPlayer.new()
+	_slide_player.name = "SlideLoopPlayer"
+	_slide_player.bus = "Master"
+	_slide_player.stream = _clips.get("slide_loop", null)
+	_slide_player.volume_linear = 0.0
+	add_child(_slide_player)
+	if _slide_player.stream != null and not _muted:
+		_slide_player.play()
+
+	_bhop_player = AudioStreamPlayer.new()
+	_bhop_player.name = "BhopCuePlayer"
+	_bhop_player.bus = "Master"
+	_bhop_player.max_polyphony = BHOP_MAX_POLYPHONY
+	_bhop_player.stream = _clips.get("bhop_cue", null)
+	_bhop_player.volume_linear = 0.50
+	add_child(_bhop_player)
+
+
 func set_muted(muted: bool) -> void:
 	_muted = muted
 	if _muted:
 		for p: AudioStreamPlayer in _players:
 			if p.playing:
 				p.stop()
+		_smooth_wt = 0.0
+		_smooth_slide = 0.0
+		if _wind_player != null:
+			_wind_player.volume_linear = 0.0
+		if _slide_player != null:
+			_slide_player.volume_linear = 0.0
+		if _bhop_player != null and _bhop_player.playing:
+			_bhop_player.stop()
 
 
 func is_muted() -> bool:
 	return _muted
+
+
+func step_speed_audio(delta: float, horiz_spd: float, grounded_slide: bool) -> void:
+	if _wind_player == null or _slide_player == null:
+		return
+	if _muted:
+		_wind_player.volume_linear = 0.0
+		_slide_player.volume_linear = 0.0
+		return
+	if _wind_player.stream != null and not _wind_player.playing:
+		_wind_player.play()
+	if _slide_player.stream != null and not _slide_player.playing:
+		_slide_player.play()
+
+	var dt: float = minf(delta, 0.05)
+	var target_wt: float = clampf((horiz_spd - 10.0) / 36.0, 0.0, 1.0)
+	_smooth_wt = lerpf(_smooth_wt, target_wt, 1.0 - exp(-6.0 * dt))
+	_wind_player.volume_linear = _smooth_wt * _smooth_wt * WIND_MAX_VOL_LINEAR
+	_wind_player.pitch_scale = lerpf(0.80, 1.55, _smooth_wt)
+	if _wind_lp != null:
+		_wind_lp.cutoff_hz = WIND_BASE_CUTOFF_HZ * pow(WIND_CUTOFF_RATIO, _smooth_wt)
+
+	var slide_spd_t: float = clampf((horiz_spd - 4.0) / 28.0, 0.0, 1.0)
+	var target_slide: float = slide_spd_t if grounded_slide else 0.0
+	var slide_rate: float = 12.0 if grounded_slide else 25.0
+	_smooth_slide = lerpf(_smooth_slide, target_slide, 1.0 - exp(-slide_rate * dt))
+	_slide_player.volume_linear = _smooth_slide * SLIDE_MAX_VOL_LINEAR
+	_slide_player.pitch_scale = lerpf(0.82, 1.42, slide_spd_t)
+
+
+func play_bhop_cue(chain_count: int) -> void:
+	if _muted or _bhop_player == null or _bhop_player.stream == null:
+		return
+	_bhop_player.pitch_scale = minf(1.0 + float(chain_count) * 0.04, 1.24)
+	_bhop_player.play()
+
+
+func reset_speed_audio() -> void:
+	_smooth_wt = 0.0
+	_smooth_slide = 0.0
+	if _wind_player != null:
+		_wind_player.volume_linear = 0.0
+		_wind_player.pitch_scale = 0.80
+	if _slide_player != null:
+		_slide_player.volume_linear = 0.0
+		_slide_player.pitch_scale = 0.82
+	if _wind_lp != null:
+		_wind_lp.cutoff_hz = WIND_BASE_CUTOFF_HZ
+
+
+func _bake_wind_loop() -> AudioStreamWAV:
+	var n: int = int(float(MIX_RATE) * 1.5)
+	var raw := PackedFloat32Array()
+	raw.resize(n)
+	var b0: float = 0.0
+	var b1: float = 0.0
+	for i: int in range(n):
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		b0 = 0.96 * b0 + white * 0.04
+		b1 = 0.84 * b1 + (white - b0) * 0.16
+		var phase: float = float(i) / float(n)
+		var breathe: float = 0.92 + 0.08 * sin(TAU * 2.0 * phase)
+		raw[i] = clampf((b0 * 2.8 + b1 * 1.1) * breathe, -1.0, 1.0)
+	_apply_loop_crossfade(raw, int(float(n) * 0.10))
+	return _make_wav(raw, true)
+
+
+func _bake_slide_loop() -> AudioStreamWAV:
+	var n: int = int(float(MIX_RATE) * 1.0)
+	var raw := PackedFloat32Array()
+	raw.resize(n)
+	var prev: float = 0.0
+	var lp: float = 0.0
+	for i: int in range(n):
+		var white: float = _rng.randf_range(-1.0, 1.0)
+		var hp: float = white - prev
+		prev = white
+		lp = lp * 0.55 + hp * 0.45
+		var phase: float = float(i) / float(n)
+		var grit: float = 0.82 + 0.18 * sin(TAU * 13.0 * phase)
+		raw[i] = clampf(lp * 0.42 * grit, -1.0, 1.0)
+	_apply_loop_crossfade(raw, int(float(n) * 0.10))
+	return _make_wav(raw, true)
+
+
+func _bake_bhop_cue() -> AudioStreamWAV:
+	var n: int = int(float(MIX_RATE) * 0.11)
+	var samples := PackedFloat32Array()
+	samples.resize(n)
+	var phase: float = 0.0
+	for i: int in range(n):
+		var t: float = float(i) / float(MIX_RATE)
+		var env: float = exp(-t * 28.0)
+		var freq: float = lerpf(260.0, 560.0, clampf(t / 0.08, 0.0, 1.0))
+		phase += TAU * freq / float(MIX_RATE)
+		var snap: float = _rng.randf_range(-1.0, 1.0) * exp(-t * 75.0) * 0.35
+		var tone: float = sin(phase) * env * 0.52
+		samples[i] = clampf(tone + snap, -1.0, 1.0)
+	return _make_wav(samples, false)
+
+
+func _apply_loop_crossfade(buf: PackedFloat32Array, fade_len: int) -> void:
+	var n: int = buf.size()
+	var fl: int = mini(fade_len, n / 4)
+	for i: int in range(fl):
+		var alpha: float = float(i) / float(max(fl, 1))
+		var tail_idx: int = n - fl + i
+		buf[tail_idx] = lerpf(buf[tail_idx], buf[i], alpha)
+
 
 
 func get_clip(clip_name: String) -> AudioStreamWAV:
@@ -174,7 +371,7 @@ func play_chest_open() -> void:
 	_play_clip("chest_open", 1.0, 2.0)
 
 
-func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+func _make_wav(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
 	var byte_data := PackedByteArray()
 	byte_data.resize(samples.size() * 2)
 	for i: int in range(samples.size()):
@@ -186,7 +383,12 @@ func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
 	wav.format = AudioStreamWAV.FORMAT_16_BITS
 	wav.mix_rate = MIX_RATE
 	wav.stereo = false
-	wav.loop_mode = AudioStreamWAV.LOOP_DISABLED
+	if loop:
+		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+		wav.loop_begin = 0
+		wav.loop_end = samples.size()
+	else:
+		wav.loop_mode = AudioStreamWAV.LOOP_DISABLED
 	wav.data = byte_data
 	return wav
 
