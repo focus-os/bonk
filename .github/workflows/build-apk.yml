@@ -58,7 +58,7 @@ jobs:
       - name: Pre-heat project imports
         run: |
           set -euo pipefail
-          godot --headless --path . --import
+          timeout 180 godot --headless --path . --import
 
       - name: Auto-increment Android version code (CI only)
         run: |
