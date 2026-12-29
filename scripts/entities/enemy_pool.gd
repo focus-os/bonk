@@ -1,7 +1,53 @@
 class_name EnemyPool
 extends Node3D
 
-# Paced local enemy budget (smoothly scales from spacious early game to denser late waves).
+const MAX_ENEMIES: int = 550
+
+# Archetype pool indices (matches EnemyVatBaker).
+const ARCH_SWARMER: int = EnemyVatBaker.ARCH_SWARMER
+const ARCH_MAGE: int = EnemyVatBaker.ARCH_MAGE
+const ARCH_BRUTE: int = EnemyVatBaker.ARCH_BRUTE
+const ARCH_ELITE: int = EnemyVatBaker.ARCH_ELITE
+const ARCH_GHOST: int = EnemyVatBaker.ARCH_GHOST
+const ARCH_COUNT: int = EnemyVatBaker.ARCH_COUNT
+const ARCH_CAPS: Array[int] = [360, 80, 60, 20, 400]
+
+# Analytical 3-state vertical brain.
+const STATE_CHASE: int = 0
+const STATE_CLIMB: int = 1
+const STATE_DROP: int = 2
+const STATE_ATTACK: int = 3
+
+# Distance-staggered physics & rendering thresholds.
+const NEAR_DIST_SQ: float = 45.0 * 45.0 # 2025.0 (stride 1, 60 Hz)
+const MID_DIST_SQ: float = 110.0 * 110.0 # 12100.0 (stride 2, 30 Hz)
+const FAR_DIST_SQ: float = 140.0 * 140.0 # 19600.0 (stride 4, 15 Hz; >140m silent forward-flank teleport)
+const CULL_DIST_SQ: float = 195.0 * 195.0 # 38025.0
+const SHADOW_DIST_SQ: float = 130.0 * 130.0 # 16900.0
+const TELEPORT_MIN_DIST: float = 45.0
+const TELEPORT_MAX_DIST: float = 85.0
+const TELEPORT_MAX_DY: float = 22.0
+const TELEPORT_CLIFF_MARGIN: float = 2.2
+
+# Vertical physics constants (zero Jolt ground raycasts).
+const CLIMB_TRIGGER_DY: float = 0.85
+const DROP_TRIGGER_DY: float = 1.50
+const MANTLE_MARGIN_Y: float = 0.15
+const MANTLE_STEP_FORWARD: float = 0.60
+const CLIMB_SPEED_MULT: float = 0.92
+const CLIMB_HORIZ_MULT: float = 0.25
+const DROP_GRAVITY: float = 28.0
+const GHOST_HOVER_OFFSET: float = 1.20
+const FLANK_OFFSET_MAX_RAD: float = deg_to_rad(22.0)
+
+# Separation / pile-up hop tuning.
+const SEP_MAX_NEIGHBORS: int = 8
+const SEP_VERTICAL_TOL: float = 1.2
+const SEP_RADIUS_RATIO: float = 0.72
+const PILEUP_NEIGHBOR_COUNT: int = 4
+const PILEUP_HOP_VY: float = 4.5
+
+# Paced local enemy budget (Stage 1 wave pacing).
 const BUDGET_MIN1_START: float = 22.0
 const BUDGET_MIN1_END: float = 28.0
 const BUDGET_MIN2_TARGET: float = 38.0
@@ -10,7 +56,7 @@ const BUDGET_LATE_5MIN: float = 66.0
 const BUDGET_MAX_CAP: float = 105.0
 const MAX_REGULAR_SPAWNS_PER_SEC: int = 8
 
-# Trickle distance-tether recycling & horizon-crest forward spawning.
+# Forward/flank spawn director tuning.
 const TETHER_SCAN_INTERVAL: float = 0.35
 const TETHER_MAX_DIST: float = 60.0
 const TETHER_RELOCATE_PER_TICK: int = 3
@@ -24,33 +70,34 @@ const MAX_SPAWN_SLOPE_DEG: float = 32.0
 const SPAWN_MIN_CLEAR_DIST: float = 24.0
 const PLAYER_MOVING_SPEED_THRESH: float = 1.2
 
-# Natural slope traversal & uphill scramble impulse.
-const FLOOR_MAX_ANGLE_DEG: float = 48.0
 const HIT_FLASH_DURATION: float = 0.08
 const PLAYER_CONTACT_RADIUS: float = 0.55
 const VERTICAL_HIT_TOLERANCE: float = 2.4
-const CLIMB_STEP_UP: float = 0.95
-const CLIMB_SPEED: float = 6.8
-const CLIMB_HORIZ_MULT: float = 0.42
-const STUCK_SCRAMBLE_DELAY: float = 1.2
-const SCRAMBLE_DURATION: float = 0.42
-const SCRAMBLE_IMPULSE_Y: float = 7.8
-const SCRAMBLE_GRAVITY: float = 16.0
-const FALL_SPEED: float = 18.0
-const FALL_SNAP_THRESHOLD: float = 0.15
+const FLOOR_MAX_ANGLE_DEG: float = 48.0
 
-const SKELETON_MESH_PATH: String = "res://assets/kaykit/skeleton_horde_mesh.res"
-const SKELETON_SHADER_PATH: String = "res://scripts/shaders/skeleton_horde.gdshader"
-# Raw baked skeleton_horde_mesh.res height is 1.735m -> scale Y = 1.33 gives ~2.31m (~108.6% of Gladius's 2.125m).
-# Slightly leaner XZ ratio (~0.93x of Y) keeps the classic towering, lanky PS1 skeleton silhouette.
-const SKELETON_SCALE_Y: float = 1.33
-const SKELETON_SCALE_XZ: float = 1.24
-const SKELETON_SHADOW_RADIUS: float = 0.84
-const SKELETON_SHADOW_HOVER_Y: float = 0.04
-const SKELETON_HIP_Y: float = 0.56
-const SKELETON_SHOULDER_X: float = 0.24
-const SKELETON_ARM_TOP_Y: float = 1.24
+const VAT_SHADER_PATH: String = "res://shaders/enemy_vat_ps1.gdshader"
+const MULTIMESH_CUSTOM_AABB := AABB(Vector3(-320.0, -40.0, -320.0), Vector3(640.0, 200.0, 640.0))
 
+# Canonical 550-enemy zero-node SoA buffers.
+var e_pos: PackedVector3Array = PackedVector3Array()
+var e_prev_pos: PackedVector3Array = PackedVector3Array()
+var e_vel: PackedVector3Array = PackedVector3Array()
+var e_hp: PackedFloat32Array = PackedFloat32Array()
+var e_max_hp: PackedFloat32Array = PackedFloat32Array()
+var e_speed: PackedFloat32Array = PackedFloat32Array()
+var e_kb_res: PackedFloat32Array = PackedFloat32Array()
+var e_hit_flash: PackedFloat32Array = PackedFloat32Array()
+var e_anim_t: PackedFloat32Array = PackedFloat32Array()
+var e_yaw: PackedFloat32Array = PackedFloat32Array()
+var e_scale: PackedFloat32Array = PackedFloat32Array()
+var e_rim_pulse: PackedFloat32Array = PackedFloat32Array()
+var e_arch: PackedByteArray = PackedByteArray()
+var e_state: PackedByteArray = PackedByteArray()
+var e_flags: PackedByteArray = PackedByteArray() # bits 0..3 = tint_id, bits 4..6 = elite_mod
+var e_last_tick: PackedInt32Array = PackedInt32Array()
+var e_tick_stride: PackedInt32Array = PackedInt32Array()
+
+# Preserved public SoA fields consumed by projectile_pool.gd and legacy helpers.
 var pos_x: PackedFloat32Array = PackedFloat32Array()
 var pos_y: PackedFloat32Array = PackedFloat32Array()
 var pos_z: PackedFloat32Array = PackedFloat32Array()
@@ -66,11 +113,13 @@ var stuck_timer: PackedFloat32Array = PackedFloat32Array()
 var scramble_timer: PackedFloat32Array = PackedFloat32Array()
 var scramble_vy: PackedFloat32Array = PackedFloat32Array()
 var enemy_uid: PackedInt32Array = PackedInt32Array()
+
 var active_count: int = 0
 var elapsed_time: float = 0.0
+var sim_tick: int = 0
 var _next_uid: int = 1
 
-# Director telemetry (read-only useful for headless validation).
+# Director telemetry.
 var last_relocate_count: int = 0
 var total_relocated_count: int = 0
 var total_forward_placements: int = 0
@@ -79,14 +128,16 @@ var total_scramble_triggers: int = 0
 
 var spatial_grid: SpatialGrid
 
-var _enemy_mmi: MultiMeshInstance3D
-var _enemy_mm: MultiMesh
-var _enemy_mat: ShaderMaterial
-var _shadow_mmi: MultiMeshInstance3D
-var _shadow_mm: MultiMesh
+var _arch_mmis: Array[MultiMeshInstance3D] = []
+var _arch_mms: Array[MultiMesh] = []
+var _arch_mats: Array[ShaderMaterial] = []
+var _arch_meshes: Array[ArrayMesh] = []
+var _mm_bufs: Array[PackedFloat32Array] = []
+var _vis_counts: PackedInt32Array = PackedInt32Array()
+var _vat_bytes_total: int = 0
+var _warmup_bufs: Array[PackedFloat32Array] = []
 
-var _neighbor_buf: Array[int] = []
-var _active_positions_buf: PackedVector3Array = PackedVector3Array()
+var _sep_buf: PackedInt32Array = PackedInt32Array()
 var _rng := RandomNumberGenerator.new()
 var _spawn_timer: float = 0.0
 var _tether_timer: float = TETHER_SCAN_INTERVAL
@@ -116,7 +167,25 @@ func _ready() -> void:
 
 
 func _allocate() -> void:
-	var cap: int = CombatConfig.MAX_ENEMIES
+	var cap: int = MAX_ENEMIES
+	e_pos.resize(cap)
+	e_prev_pos.resize(cap)
+	e_vel.resize(cap)
+	e_hp.resize(cap)
+	e_max_hp.resize(cap)
+	e_speed.resize(cap)
+	e_kb_res.resize(cap)
+	e_hit_flash.resize(cap)
+	e_anim_t.resize(cap)
+	e_yaw.resize(cap)
+	e_scale.resize(cap)
+	e_rim_pulse.resize(cap)
+	e_arch.resize(cap)
+	e_state.resize(cap)
+	e_flags.resize(cap)
+	e_last_tick.resize(cap)
+	e_tick_stride.resize(cap)
+
 	pos_x.resize(cap)
 	pos_y.resize(cap)
 	pos_z.resize(cap)
@@ -132,7 +201,10 @@ func _allocate() -> void:
 	scramble_timer.resize(cap)
 	scramble_vy.resize(cap)
 	enemy_uid.resize(cap)
-	_active_positions_buf.resize(cap)
+
+	_sep_buf.resize(32)
+	_vis_counts.resize(ARCH_COUNT)
+	_vis_counts.fill(0)
 	active_count = 0
 	spatial_grid = SpatialGrid.new(cap)
 
@@ -142,171 +214,96 @@ func get_active_count() -> int:
 
 
 func get_active_positions_ref() -> PackedVector3Array:
-	for i: int in range(active_count):
-		_active_positions_buf[i] = Vector3(pos_x[i], pos_y[i], pos_z[i])
-	return _active_positions_buf
+	return e_pos
+
+
+func get_vat_bytes_total() -> int:
+	return _vat_bytes_total
 
 
 func _build_multimeshes() -> void:
-	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
+	var baked: Dictionary = EnemyVatBaker.bake_all()
+	var albedo_tex: ImageTexture = baked["albedo_tex"] as ImageTexture
+	var archetypes: Array = baked["archetypes"] as Array
+	_vat_bytes_total = int(baked["total_vat_bytes"])
 
-	var skel_mesh: ArrayMesh = load(SKELETON_MESH_PATH)
-	if skel_mesh == null:
-		push_error("Failed to load baked skeleton mesh: " + SKELETON_MESH_PATH)
-	else:
-		skel_mesh = _recolor_skeleton_mesh(skel_mesh)
+	var shader: Shader = load(VAT_SHADER_PATH) as Shader
+	var palette_lut: PackedColorArray = EnemyVatBaker.get_palette_lut()
+	var rim_lut: PackedColorArray = EnemyVatBaker.get_elite_rim_lut()
 
-	var shader: Shader = load(SKELETON_SHADER_PATH)
-	_enemy_mat = ShaderMaterial.new()
-	_enemy_mat.shader = shader
-	_enemy_mat.set_shader_parameter("hip_y", SKELETON_HIP_Y)
-	_enemy_mat.set_shader_parameter("shoulder_x", SKELETON_SHOULDER_X)
-	_enemy_mat.set_shader_parameter("arm_top_y", SKELETON_ARM_TOP_Y)
+	_arch_mmis.clear()
+	_arch_mms.clear()
+	_arch_mats.clear()
+	_arch_meshes.clear()
+	_mm_bufs.clear()
+	_warmup_bufs.clear()
 
-	# Godot gl_compatibility bug #125906 workaround:
-	# use_custom_data=true with use_colors=false forces vertex COLOR.rgb to black (0,0,0) on GLES3.
-	# Both flags must be enabled BEFORE assigning instance_count, and every slot initialized to WHITE.
-	_enemy_mm = MultiMesh.new()
-	_enemy_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_enemy_mm.use_colors = true
-	_enemy_mm.use_custom_data = true
-	_enemy_mm.mesh = skel_mesh
-	_enemy_mm.instance_count = CombatConfig.MAX_ENEMIES
-	for i: int in range(CombatConfig.MAX_ENEMIES):
-		_enemy_mm.set_instance_color(i, Color.WHITE)
-	_enemy_mm.visible_instance_count = 0
+	for arch: int in range(ARCH_COUNT):
+		var data: Dictionary = archetypes[arch] as Dictionary
+		var mesh: ArrayMesh = data["mesh"] as ArrayMesh
+		var vat_tex: ImageTexture = data["vat_tex"] as ImageTexture
+		var cap: int = ARCH_CAPS[arch]
 
-	_enemy_mmi = MultiMeshInstance3D.new()
-	_enemy_mmi.name = "EnemiesMultiMesh"
-	_enemy_mmi.multimesh = _enemy_mm
-	_enemy_mmi.material_override = _enemy_mat
-	_enemy_mmi.custom_aabb = arena_aabb
-	_enemy_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_enemy_mmi)
+		var mat := ShaderMaterial.new()
+		mat.shader = shader
+		mat.set_shader_parameter("vat_tex", vat_tex)
+		mat.set_shader_parameter("albedo_tex", albedo_tex)
+		mat.set_shader_parameter("bbox_min", data["bbox_min"] as Vector3)
+		mat.set_shader_parameter("bbox_size", data["bbox_size"] as Vector3)
+		mat.set_shader_parameter("palette_lut", palette_lut)
+		mat.set_shader_parameter("elite_rim_lut", rim_lut)
 
-	var shadow_disc := CylinderMesh.new()
-	shadow_disc.top_radius = SKELETON_SHADOW_RADIUS
-	shadow_disc.bottom_radius = SKELETON_SHADOW_RADIUS
-	shadow_disc.height = 0.02
-	shadow_disc.radial_segments = 10
-	shadow_disc.rings = 1
+		# 16-float stride: 12 row-major Transform3D + 4 INSTANCE_CUSTOM floats.
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D
+		mm.use_colors = false
+		mm.use_custom_data = true
+		mm.mesh = mesh
+		mm.instance_count = cap
+		mm.visible_instance_count = 0
+		mm.custom_aabb = MULTIMESH_CUSTOM_AABB
 
-	var shadow_mat := StandardMaterial3D.new()
-	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	shadow_mat.albedo_color = Color(0.08, 0.06, 0.04, 0.34)
-	shadow_mat.roughness = 1.0
-	shadow_mat.metallic = 0.0
+		var mmi := MultiMeshInstance3D.new()
+		mmi.name = "EnemyVatMM_%d" % arch
+		mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		mmi.multimesh = mm
+		mmi.material_override = mat
+		mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(mmi)
 
-	_shadow_mm = MultiMesh.new()
-	_shadow_mm.transform_format = MultiMesh.TRANSFORM_3D
-	_shadow_mm.mesh = shadow_disc
-	_shadow_mm.instance_count = CombatConfig.MAX_ENEMIES
-	_shadow_mm.visible_instance_count = 0
+		var buf := PackedFloat32Array()
+		buf.resize(cap * 16)
+		var warm := PackedFloat32Array()
+		warm.resize(cap * 16)
 
-	_shadow_mmi = MultiMeshInstance3D.new()
-	_shadow_mmi.name = "EnemyShadowsMultiMesh"
-	_shadow_mmi.multimesh = _shadow_mm
-	_shadow_mmi.material_override = shadow_mat
-	_shadow_mmi.custom_aabb = arena_aabb
-	_shadow_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	add_child(_shadow_mmi)
-
-
-func _recolor_skeleton_mesh(src_mesh: ArrayMesh) -> ArrayMesh:
-	if src_mesh == null or src_mesh.get_surface_count() == 0:
-		return src_mesh
-	var arrays: Array = src_mesh.surface_get_arrays(0)
-	if arrays.is_empty():
-		return src_mesh
-	var verts_v = arrays[Mesh.ARRAY_VERTEX]
-	var cols_v = arrays[Mesh.ARRAY_COLOR]
-	if verts_v == null or cols_v == null:
-		return src_mesh
-
-	var verts: PackedVector3Array = verts_v
-	var cols: PackedColorArray = cols_v
-	var out_cols := PackedColorArray()
-	out_cols.resize(cols.size())
-
-	var bone_ivory := Color.html("#F2EBD9")
-	var charcoal := Color.html("#1F1A17")
-	var weathered_iron := Color.html("#7A8591")
-	var leather := Color.html("#5C4332")
-
-	for i: int in range(cols.size()):
-		var c: Color = cols[i]
-		var v: Vector3 = verts[i]
-		var lum: float = c.r * 0.299 + c.g * 0.587 + c.b * 0.114
-		var out_c: Color
-
-		# Recessed eye sockets & deepest crevices.
-		if lum < 0.18:
-			out_c = charcoal
-		# Leather belt and sword hilt.
-		elif c.r > c.b + 0.10 and c.r < 0.55:
-			var leather_shade: float = clampf(0.88 + (lum - 0.25) * 0.65, 0.85, 1.08)
-			out_c = Color(
-				clampf(leather.r * leather_shade, 0.0, 1.0),
-				clampf(leather.g * leather_shade, 0.0, 1.0),
-				clampf(leather.b * leather_shade, 0.0, 1.0),
-				1.0
-			)
-		# Cool slate armor, pauldrons, joints, and boots.
-		elif c.b > c.r + 0.02 and lum < 0.55:
-			if v.y < 0.34 or lum < 0.26:
-				out_c = charcoal.lerp(weathered_iron, 0.38)
-			else:
-				var iron_shade: float = clampf(0.84 + (lum - 0.26) * 0.90, 0.82, 1.08)
-				out_c = Color(
-					clampf(weathered_iron.r * iron_shade, 0.0, 1.0),
-					clampf(weathered_iron.g * iron_shade, 0.0, 1.0),
-					clampf(weathered_iron.b * iron_shade, 0.0, 1.0),
-					1.0
-				)
-		# Weathered iron sword blade.
-		elif c.b > c.r + 0.04 and lum >= 0.55:
-			var blade_t: float = clampf((lum - 0.55) / 0.32, 0.0, 1.0)
-			out_c = weathered_iron.lerp(bone_ivory, lerpf(0.18, 0.38, blade_t))
-		# Skull, ribcage, and limbs -> high-contrast warm bone-ivory with facet shading kept crisp.
-		else:
-			var bone_t: float = clampf((lum - 0.52) / 0.38, 0.0, 1.0)
-			var shade: float = lerpf(0.82, 1.0, bone_t)
-			out_c = Color(
-				clampf(bone_ivory.r * shade, 0.0, 1.0),
-				clampf(bone_ivory.g * shade, 0.0, 1.0),
-				clampf(bone_ivory.b * shade, 0.0, 1.0),
-				1.0
-			)
-		out_c.a = 1.0
-		out_cols[i] = out_c
-
-	arrays[Mesh.ARRAY_COLOR] = out_cols
-	var rebuilt := ArrayMesh.new()
-	rebuilt.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	return rebuilt
+		_arch_meshes.append(mesh)
+		_arch_mats.append(mat)
+		_arch_mms.append(mm)
+		_arch_mmis.append(mmi)
+		_mm_bufs.append(buf)
+		_warmup_bufs.append(warm)
 
 
 func get_skeleton_mesh() -> ArrayMesh:
-	if _enemy_mm != null and _enemy_mm.mesh is ArrayMesh:
-		return _enemy_mm.mesh as ArrayMesh
-	return load(SKELETON_MESH_PATH) as ArrayMesh
+	return _arch_meshes[0] if not _arch_meshes.is_empty() else null
 
 
 func get_skeleton_material() -> ShaderMaterial:
-	return _enemy_mat
+	return _arch_mats[0] if not _arch_mats.is_empty() else null
 
 
 func prepare_warmup(front_pos: Vector3) -> void:
-	if _enemy_mm == null or _shadow_mm == null:
-		return
-	var tiny := Basis.IDENTITY.scaled(Vector3.ONE * 0.002)
-	_enemy_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
-	_enemy_mm.set_instance_color(0, Color.WHITE)
-	_enemy_mm.set_instance_custom_data(0, Color(0.0, 0.0, 0.0, 0.0))
-	_enemy_mm.visible_instance_count = maxi(active_count, 1)
-	_shadow_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
-	_shadow_mm.visible_instance_count = maxi(active_count, 1)
+	for arch: int in range(_arch_mms.size()):
+		var mm: MultiMesh = _arch_mms[arch]
+		if mm == null:
+			continue
+		var wb: PackedFloat32Array = _warmup_bufs[arch]
+		wb[0] = 0.002; wb[1] = 0.0; wb[2] = 0.0; wb[3] = front_pos.x
+		wb[4] = 0.0; wb[5] = 0.002; wb[6] = 0.0; wb[7] = front_pos.y
+		wb[8] = 0.0; wb[9] = 0.0; wb[10] = 0.002; wb[11] = front_pos.z
+		wb[12] = 0.0; wb[13] = 0.0; wb[14] = float(arch & 15); wb[15] = 0.0
+		RenderingServer.multimesh_set_buffer(mm.get_rid(), wb)
+		mm.visible_instance_count = 1
 
 
 func finish_warmup() -> void:
@@ -327,10 +324,9 @@ func get_scaled_enemy_speed() -> float:
 
 
 func _sync_multimesh_counts() -> void:
-	if _enemy_mm != null:
-		_enemy_mm.visible_instance_count = active_count
-	if _shadow_mm != null:
-		_shadow_mm.visible_instance_count = active_count
+	for arch: int in range(_arch_mms.size()):
+		if _arch_mms[arch] != null:
+			_arch_mms[arch].visible_instance_count = _vis_counts[arch]
 
 
 func get_desired_enemy_budget(t_sec: float = -1.0) -> int:
@@ -358,6 +354,7 @@ func get_floor_max_angle_deg() -> float:
 func reset_pool() -> void:
 	active_count = 0
 	elapsed_time = 0.0
+	sim_tick = 0
 	_next_uid = 1
 	_spawn_timer = 0.25
 	_tether_timer = TETHER_SCAN_INTERVAL
@@ -373,12 +370,12 @@ func reset_pool() -> void:
 	total_forward_placements = 0
 	total_flank_placements = 0
 	total_scramble_triggers = 0
+	_vis_counts.fill(0)
 	spatial_grid.clear()
 	_sync_multimesh_counts()
 
 
 func on_resume_from_pause() -> void:
-	# Prevent missed menu/pause time from ever triggering a burst spawn or false player velocity spike.
 	_spawn_timer = maxf(_spawn_timer, 0.55)
 	_tether_timer = TETHER_SCAN_INTERVAL
 	_regular_spawn_window_timer = 0.0
@@ -388,81 +385,190 @@ func on_resume_from_pause() -> void:
 
 
 func rebuild_grid() -> void:
-	spatial_grid.clear()
-	for i: int in range(active_count):
-		spatial_grid.insert(i, pos_x[i], pos_z[i])
+	spatial_grid.rebuild(e_pos, active_count)
 
 
-func spawn_at(x: float, z: float) -> int:
-	if active_count >= CombatConfig.MAX_ENEMIES:
+static func _arch_radius(arch: int) -> float:
+	match arch:
+		ARCH_MAGE: return 0.58
+		ARCH_BRUTE: return 0.96
+		ARCH_ELITE: return 0.88
+		ARCH_GHOST: return 0.56
+		_: return 0.56
+
+
+static func _arch_shadow_radius(arch: int) -> float:
+	match arch:
+		ARCH_MAGE: return 0.72
+		ARCH_BRUTE: return 1.24
+		ARCH_ELITE: return 1.15
+		ARCH_GHOST: return 0.68
+		_: return 0.76
+
+
+static func _arch_scale_default(arch: int) -> float:
+	match arch:
+		ARCH_MAGE: return 1.02
+		ARCH_BRUTE: return 1.08
+		ARCH_ELITE: return 1.12
+		ARCH_GHOST: return 1.00
+		_: return 1.24
+
+
+static func _compute_vat_row(arch: int, state: int, anim_t: float) -> int:
+	var frame_f: float = floor(anim_t * EnemyVatBaker.FPS)
+	match arch:
+		ARCH_SWARMER:
+			var fi: int = int(frame_f) % 12
+			if state == STATE_CLIMB: return 12 + fi
+			if state == STATE_ATTACK: return 24 + fi
+			return fi
+		ARCH_MAGE:
+			var fi: int = int(frame_f) % 16
+			if state == STATE_ATTACK: return 32 + fi
+			if state == STATE_CLIMB: return 16 + fi
+			return fi
+		ARCH_BRUTE:
+			var fi: int = int(frame_f) % 16
+			if state == STATE_CLIMB: return 16 + fi
+			if state == STATE_ATTACK: return 32 + fi
+			return fi
+		ARCH_ELITE:
+			var fi: int = int(frame_f) % 20
+			if state == STATE_CLIMB: return 20 + fi
+			if state == STATE_ATTACK: return 40 + fi
+			return fi
+		ARCH_GHOST:
+			var fi: int = int(frame_f) % 12
+			if state == STATE_ATTACK: return 12 + fi
+			return fi
+	return 0
+
+
+func spawn_at(x: float, z: float, arch: int = ARCH_SWARMER) -> int:
+	if active_count >= MAX_ENEMIES:
 		return -1
 	var max_r: float = TerrainMath.ARENA_RADIUS - 3.0
 	var dist_sq: float = x * x + z * z
 	if dist_sq > max_r * max_r:
-		var scale: float = max_r / sqrt(dist_sq)
-		x *= scale
-		z *= scale
+		var sc_clamp: float = max_r / sqrt(dist_sq)
+		x *= sc_clamp
+		z *= sc_clamp
+
+	var clamped_arch: int = clampi(arch, 0, ARCH_COUNT - 1)
+	var gy: float = TerrainMath.get_height(x, z)
+	if clamped_arch == ARCH_GHOST:
+		gy += GHOST_HOVER_OFFSET
 
 	var idx: int = active_count
 	active_count += 1
+	var uid: int = _next_uid
+	_next_uid += 1
+
+	var base_hp: float = get_scaled_enemy_hp()
+	var base_spd: float = get_scaled_enemy_speed()
+	var kb_res: float = 0.0
+	var tint_id: int = uid % 4 # Mixed Stage 1 Swarmer palette entries (0..3).
+	var elite_mod: int = 0
+	var rim_pulse: float = 0.0
+	match clamped_arch:
+		ARCH_MAGE:
+			base_hp *= 0.85
+			base_spd *= 0.92
+			tint_id = 4 + (uid % 2)
+		ARCH_BRUTE:
+			base_hp *= 3.2
+			base_spd *= 0.72
+			kb_res = 0.65
+			tint_id = 6 + (uid % 2)
+		ARCH_ELITE:
+			base_hp *= 6.0
+			base_spd *= 0.96
+			kb_res = 0.75
+			tint_id = 8 + (uid % 2)
+			elite_mod = 7
+			rim_pulse = 0.9
+		ARCH_GHOST:
+			base_hp *= 1.1
+			base_spd *= 1.16
+			kb_res = 0.25
+			tint_id = 10 + (uid % 2)
+			elite_mod = 1
+			rim_pulse = 0.65
+
+	var p := Vector3(x, gy, z)
+	e_pos[idx] = p
+	e_prev_pos[idx] = p
+	e_vel[idx] = Vector3.ZERO
+	e_hp[idx] = base_hp
+	e_max_hp[idx] = base_hp
+	e_speed[idx] = base_spd
+	e_kb_res[idx] = kb_res
+	e_hit_flash[idx] = 0.0
+	e_anim_t[idx] = _rng.randf_range(0.0, 1.0)
+	e_yaw[idx] = 0.0
+	e_scale[idx] = _arch_scale_default(clamped_arch)
+	e_rim_pulse[idx] = rim_pulse
+	e_arch[idx] = clamped_arch
+	e_state[idx] = STATE_CHASE
+	e_flags[idx] = (tint_id & 15) | ((elite_mod & 7) << 4)
+	e_last_tick[idx] = sim_tick
+	e_tick_stride[idx] = 1
+
 	pos_x[idx] = x
-	pos_y[idx] = TerrainMath.get_height_at(x, z)
+	pos_y[idx] = gy
 	pos_z[idx] = z
 	vel_x[idx] = 0.0
 	vel_z[idx] = 0.0
 	kb_x[idx] = 0.0
 	kb_z[idx] = 0.0
-	hp[idx] = get_scaled_enemy_hp()
+	hp[idx] = base_hp
 	flash_timer[idx] = 0.0
-	hop_phase[idx] = _rng.randf_range(0.0, TAU)
+	hop_phase[idx] = e_anim_t[idx] * TAU
 	aura_hit_cd[idx] = 0.0
 	stuck_timer[idx] = 0.0
 	scramble_timer[idx] = 0.0
 	scramble_vy[idx] = 0.0
-	enemy_uid[idx] = _next_uid
-	_next_uid += 1
+	enemy_uid[idx] = uid
 	spatial_grid.insert(idx, x, z)
 	return idx
 
 
-func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool) -> Vector2:
+func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool, min_dist: float = -1.0, max_dist: float = -1.0) -> Vector2:
 	var max_r: float = TerrainMath.ARENA_RADIUS - 3.0
 	var max_r_sq: float = max_r * max_r
-	var min_clear_sq: float = SPAWN_MIN_CLEAR_DIST * SPAWN_MIN_CLEAR_DIST
+	var use_min: float = FLANK_SPAWN_MIN_DIST if min_dist < 0.0 else min_dist
+	var use_max: float = FORWARD_SPAWN_MAX_DIST if max_dist < 0.0 else max_dist
+	var min_clear_sq: float = minf(SPAWN_MIN_CLEAR_DIST, use_min) * minf(SPAWN_MIN_CLEAR_DIST, use_min)
 	var base_angle: float = atan2(fwd_dir.y, fwd_dir.x)
 	var half_arc_rad: float = deg_to_rad(FORWARD_SPAWN_HALF_ARC_DEG)
 
 	var use_forward: bool = is_moving and (_rng.randf() < FORWARD_SPAWN_CHANCE)
 	var best_pos := Vector2(player_pos.x, player_pos.z)
 	var best_score: float = 999999.0
-	var found_valid: bool = false
-	var max_tier_dy: float = TerrainMath.STEP_HEIGHT * 1.15
+	var max_dy: float = TELEPORT_MAX_DY if min_dist >= 0.0 else TerrainMath.STEP_HEIGHT * 1.15
 
 	for attempt: int in range(20):
 		var angle: float
 		var ring_dist: float
 		if attempt < 12 and use_forward:
 			angle = base_angle + _rng.randf_range(-half_arc_rad, half_arc_rad)
-			ring_dist = _rng.randf_range(FORWARD_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
+			ring_dist = _rng.randf_range(maxf(use_min, FORWARD_SPAWN_MIN_DIST), use_max)
 		elif attempt < 12 and is_moving:
-			# Trailing/flanking arc outside the ±80° forward cone.
 			var side_off: float = _rng.randf_range(half_arc_rad, PI)
 			if _rng.randf() < 0.5:
 				side_off = -side_off
 			angle = base_angle + side_off
-			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FLANK_SPAWN_MAX_DIST)
+			ring_dist = _rng.randf_range(use_min, use_max)
 		else:
-			# Stationary fallback or slope/tier-escape fallback across 360°.
 			angle = _rng.randf_range(0.0, TAU)
-			ring_dist = _rng.randf_range(FLANK_SPAWN_MIN_DIST, FORWARD_SPAWN_MAX_DIST)
+			ring_dist = _rng.randf_range(use_min, use_max)
 
 		var sx: float = player_pos.x + cos(angle) * ring_dist
 		var sz: float = player_pos.z + sin(angle) * ring_dist
-		var r_sq: float = sx * sx + sz * sz
-		if r_sq > max_r_sq:
+		if (sx * sx + sz * sz) > max_r_sq:
 			if attempt < 12:
 				continue
-			# Pull back inside arena with radial + angular scatter so clamped spawns never form a rim line.
 			var clamp_ang: float = atan2(sz, sx) + _rng.randf_range(-0.18, 0.18)
 			var clamp_r: float = max_r - _rng.randf_range(4.0, 22.0)
 			sx = cos(clamp_ang) * clamp_r
@@ -474,14 +580,15 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 			continue
 
 		var slope_deg: float = TerrainMath.get_slope_degrees(sx, sz)
-		var cand_y: float = TerrainMath.get_height_at(sx, sz)
+		var cand_y: float = TerrainMath.get_height(sx, sz)
 		var dy: float = absf(cand_y - player_pos.y)
-		var score: float = slope_deg + dy * 1.5
+		var near_seam: bool = TerrainMath.is_near_cliff_seam(sx, sz, TELEPORT_CLIFF_MARGIN)
+		var score: float = slope_deg + dy * 1.5 + (60.0 if near_seam else 0.0)
 		if score < best_score:
 			best_score = score
 			best_pos = Vector2(sx, sz)
 
-		if slope_deg <= MAX_SPAWN_SLOPE_DEG and dy <= max_tier_dy:
+		if (not near_seam) and slope_deg <= MAX_SPAWN_SLOPE_DEG and dy <= max_dy:
 			if is_moving:
 				if use_forward and attempt < 12:
 					total_forward_placements += 1
@@ -489,28 +596,34 @@ func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: 
 					total_flank_placements += 1
 			return Vector2(sx, sz)
 
-	# Guarantee placement inside arena with radial scatter even if every try hit a steep cliff edge or 2+ tier drop.
-	if not found_valid:
-		var jitter_ang: float = _rng.randf_range(0.0, TAU)
-		var jitter_r: float = _rng.randf_range(3.0, 12.0)
-		best_pos += Vector2(cos(jitter_ang) * jitter_r, sin(jitter_ang) * jitter_r)
-		var r_sq_b: float = best_pos.x * best_pos.x + best_pos.y * best_pos.y
-		if r_sq_b > max_r_sq:
-			var clamp_ang_b: float = atan2(best_pos.y, best_pos.x) + _rng.randf_range(-0.18, 0.18)
-			var clamp_r_b: float = max_r - _rng.randf_range(4.0, 22.0)
-			best_pos = Vector2(cos(clamp_ang_b) * clamp_r_b, sin(clamp_ang_b) * clamp_r_b)
-		if is_moving:
-			if use_forward:
-				total_forward_placements += 1
-			else:
-				total_flank_placements += 1
+	if (best_pos.x * best_pos.x + best_pos.y * best_pos.y) > max_r_sq:
+		var clamp_ang_b: float = atan2(best_pos.y, best_pos.x) + _rng.randf_range(-0.18, 0.18)
+		var clamp_r_b: float = max_r - _rng.randf_range(4.0, 22.0)
+		best_pos = Vector2(cos(clamp_ang_b) * clamp_r_b, sin(clamp_ang_b) * clamp_r_b)
+	if is_moving:
+		if use_forward:
+			total_forward_placements += 1
+		else:
+			total_flank_placements += 1
 	return best_pos
 
 
 func _relocate_enemy(idx: int, new_pos: Vector2) -> void:
+	var gy: float = TerrainMath.get_height(new_pos.x, new_pos.y)
+	if e_arch[idx] == ARCH_GHOST:
+		gy += GHOST_HOVER_OFFSET
+	var p := Vector3(new_pos.x, gy, new_pos.y)
+	e_pos[idx] = p
+	e_prev_pos[idx] = p # Prevent cross-map interpolation streaks.
+	e_vel[idx] = Vector3.ZERO
+	e_hit_flash[idx] = 0.0
+	e_state[idx] = STATE_CHASE
+	e_last_tick[idx] = sim_tick
+	e_tick_stride[idx] = 1
+
 	pos_x[idx] = new_pos.x
+	pos_y[idx] = gy
 	pos_z[idx] = new_pos.y
-	pos_y[idx] = TerrainMath.get_height_at(new_pos.x, new_pos.y)
 	vel_x[idx] = 0.0
 	vel_z[idx] = 0.0
 	kb_x[idx] = 0.0
@@ -520,7 +633,6 @@ func _relocate_enemy(idx: int, new_pos: Vector2) -> void:
 	stuck_timer[idx] = 0.0
 	scramble_timer[idx] = 0.0
 	scramble_vy[idx] = 0.0
-	hop_phase[idx] = _rng.randf_range(0.0, TAU)
 
 
 func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool) -> void:
@@ -529,13 +641,13 @@ func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool)
 		return
 
 	var max_dist_sq: float = TETHER_MAX_DIST * TETHER_MAX_DIST
-	# Track up to TETHER_RELOCATE_PER_TICK farthest non-boss enemies exceeding 60m.
 	var pick_idx: Array[int] = []
 	var pick_dist_sq: Array[float] = []
 
 	for i: int in range(active_count):
-		var dx: float = pos_x[i] - player_pos.x
-		var dz: float = pos_z[i] - player_pos.z
+		var p: Vector3 = e_pos[i]
+		var dx: float = p.x - player_pos.x
+		var dz: float = p.z - player_pos.z
 		var d_sq: float = dx * dx + dz * dz
 		if d_sq <= max_dist_sq:
 			continue
@@ -543,7 +655,6 @@ func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool)
 			pick_idx.append(i)
 			pick_dist_sq.append(d_sq)
 		else:
-			# Replace the closest entry in our small top-3 list if this enemy is farther.
 			var min_slot: int = 0
 			var min_val: float = pick_dist_sq[0]
 			for k: int in range(1, pick_dist_sq.size()):
@@ -562,10 +673,10 @@ func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool)
 
 
 func spawn_burst(count: int, player_pos: Vector3) -> void:
-	var to_spawn: int = mini(count, CombatConfig.MAX_ENEMIES - active_count)
+	var to_spawn: int = mini(count, MAX_ENEMIES - active_count)
 	for _i: int in range(to_spawn):
 		var pos: Vector2 = _pick_director_spawn_pos(player_pos, _last_player_fwd, _last_player_moving)
-		spawn_at(pos.x, pos.y)
+		spawn_at(pos.x, pos.y, ARCH_SWARMER)
 	_sync_multimesh_counts()
 
 
@@ -573,16 +684,20 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 	if idx < 0 or idx >= active_count:
 		return false
 
-	hp[idx] -= dmg
+	var new_hp: float = e_hp[idx] - dmg
+	e_hp[idx] = new_hp
+	hp[idx] = new_hp
+	e_hit_flash[idx] = HIT_FLASH_DURATION
 	flash_timer[idx] = HIT_FLASH_DURATION
 
+	var eff_kb: float = knockback * (1.0 - e_kb_res[idx])
 	var dir_len_sq: float = dir_x * dir_x + dir_z * dir_z
-	if dir_len_sq > 0.0001:
+	if dir_len_sq > 0.0001 and eff_kb > 0.0:
 		var inv_len: float = 1.0 / sqrt(dir_len_sq)
-		kb_x[idx] += dir_x * inv_len * knockback
-		kb_z[idx] += dir_z * inv_len * knockback
+		kb_x[idx] += dir_x * inv_len * eff_kb
+		kb_z[idx] += dir_z * inv_len * eff_kb
 
-	if hp[idx] <= 0.0:
+	if new_hp <= 0.0:
 		_swap_pop(idx)
 		return true
 	return false
@@ -592,6 +707,24 @@ func _swap_pop(idx: int) -> void:
 	active_count -= 1
 	var last: int = active_count
 	if idx < last:
+		e_pos[idx] = e_pos[last]
+		e_prev_pos[idx] = e_prev_pos[last]
+		e_vel[idx] = e_vel[last]
+		e_hp[idx] = e_hp[last]
+		e_max_hp[idx] = e_max_hp[last]
+		e_speed[idx] = e_speed[last]
+		e_kb_res[idx] = e_kb_res[last]
+		e_hit_flash[idx] = e_hit_flash[last]
+		e_anim_t[idx] = e_anim_t[last]
+		e_yaw[idx] = e_yaw[last]
+		e_scale[idx] = e_scale[last]
+		e_rim_pulse[idx] = e_rim_pulse[last]
+		e_arch[idx] = e_arch[last]
+		e_state[idx] = e_state[last]
+		e_flags[idx] = e_flags[last]
+		e_last_tick[idx] = e_last_tick[last]
+		e_tick_stride[idx] = e_tick_stride[last]
+
 		pos_x[idx] = pos_x[last]
 		pos_y[idx] = pos_y[last]
 		pos_z[idx] = pos_z[last]
@@ -614,14 +747,13 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		return
 	var dt: float = minf(maxf(raw_dt, 0.0), 0.05)
 	var player_pos: Vector3 = player.global_position
+	sim_tick += 1
 
-	# Track player horizontal velocity analytically (works both for physics and direct test traversal).
 	if _has_prev_player_pos and dt > 0.0001:
 		var dp_x: float = player_pos.x - _prev_player_pos.x
 		var dp_z: float = player_pos.z - _prev_player_pos.z
 		var inst_vel := Vector2(dp_x / dt, dp_z / dt)
-		var blend: float = clampf(dt * 14.0, 0.0, 1.0)
-		_smoothed_player_vel_xz = _smoothed_player_vel_xz.lerp(inst_vel, blend)
+		_smoothed_player_vel_xz = _smoothed_player_vel_xz.lerp(inst_vel, clampf(dt * 14.0, 0.0, 1.0))
 	_prev_player_pos = player_pos
 	_has_prev_player_pos = true
 
@@ -631,20 +763,17 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 	_last_player_fwd = fwd_dir
 	_last_player_moving = is_moving
 
-	# Paced local enemy budget (gentle Minute 1: ~22-28, scaling smoothly up to 105).
 	elapsed_time += dt
 	_regular_spawn_window_timer += dt
 	if _regular_spawn_window_timer >= 1.0:
 		_regular_spawn_window_timer = fmod(_regular_spawn_window_timer, 1.0)
 		_regular_spawns_this_window = 0
 
-	var cur_speed: float = get_scaled_enemy_speed()
 	var wave_target: int = get_desired_enemy_budget(elapsed_time)
 	var late_t: float = clampf(elapsed_time / 180.0, 0.0, 1.0)
 	_spawn_timer -= dt
 	if _spawn_timer <= 0.0:
-		var interval: float = lerpf(0.62, 0.40, late_t)
-		_spawn_timer = interval
+		_spawn_timer = lerpf(0.62, 0.40, late_t)
 		var window_left: int = maxi(MAX_REGULAR_SPAWNS_PER_SEC - _regular_spawns_this_window, 0)
 		if active_count < wave_target and window_left > 0:
 			var missing: int = wave_target - active_count
@@ -652,213 +781,315 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 			var batch: int = mini(mini(missing, batch_cap), window_left)
 			for _b: int in range(batch):
 				var spos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
-				if spawn_at(spos.x, spos.y) != -1:
+				if spawn_at(spos.x, spos.y, ARCH_SWARMER) != -1:
 					_regular_spawns_this_window += 1
 
-	# Trickle distance-tether recycling every 0.35s (max 3 stragglers relocated per tick).
 	_tether_timer -= dt
 	if _tether_timer <= 0.0:
 		_tether_timer = TETHER_SCAN_INTERVAL
 		_run_tether_recycle(player_pos, fwd_dir, is_moving)
 
-	# Rebuild spatial grid for O(N) neighbor separation and projectile queries.
 	rebuild_grid()
 
 	var max_arena_r: float = TerrainMath.ARENA_RADIUS - _enemy_radius
 	var max_arena_r_sq: float = max_arena_r * max_arena_r
-	var min_sep: float = _enemy_radius * 1.95
-	var min_sep_sq: float = min_sep * min_sep
-	var sep_query_r: float = _enemy_radius * 2.15
+	var sep_query_r: float = _enemy_radius * 2.8
 	var contact_dist: float = _enemy_radius + PLAYER_CONTACT_RADIUS
 	var contact_dist_sq: float = contact_dist * contact_dist
-	var kb_damp: float = exp(-_knockback_decay * dt)
 
 	for i: int in range(active_count):
-		var start_px: float = pos_x[i]
-		var start_pz: float = pos_z[i]
-		var px: float = start_px
-		var py: float = pos_y[i]
-		var pz: float = start_pz
-
-		if flash_timer[i] > 0.0:
-			flash_timer[i] = maxf(flash_timer[i] - dt, 0.0)
-
-		var to_px: float = player_pos.x - px
-		var to_pz: float = player_pos.z - pz
+		var cur_pos: Vector3 = e_pos[i]
+		var to_px: float = player_pos.x - cur_pos.x
+		var to_pz: float = player_pos.z - cur_pos.z
 		var dist_p_sq: float = to_px * to_px + to_pz * to_pz
+
+		# > 140 m: silent forward-flank teleport to a validated 45-85 m tile (zero streaks).
+		if dist_p_sq > FAR_DIST_SQ:
+			var tp_pos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, TELEPORT_MIN_DIST, TELEPORT_MAX_DIST)
+			_relocate_enemy(i, tp_pos)
+			total_relocated_count += 1
+			continue
+
+		# Distance-staggered physics bucket selection.
+		var stride: int = 1
+		if dist_p_sq >= MID_DIST_SQ:
+			stride = 4
+		elif dist_p_sq >= NEAR_DIST_SQ:
+			stride = 2
+
+		if stride > 1 and ((sim_tick + i) % stride) != 0:
+			continue
+
+		var eff_dt: float = dt * float(stride)
+		e_prev_pos[i] = cur_pos
+		e_last_tick[i] = sim_tick
+		e_tick_stride[i] = stride
+
+		var px: float = cur_pos.x
+		var py: float = cur_pos.y
+		var pz: float = cur_pos.z
+		var vel: Vector3 = e_vel[i]
+		var arch: int = e_arch[i]
+		var base_spd: float = e_speed[i]
+		var r_a: float = _arch_radius(arch)
+
+		if e_hit_flash[i] > 0.0:
+			var nf: float = maxf(e_hit_flash[i] - eff_dt, 0.0)
+			e_hit_flash[i] = nf
+			flash_timer[i] = nf
+
+		e_anim_t[i] += eff_dt * (0.85 + base_spd * 0.05)
+
 		var dist_p: float = sqrt(dist_p_sq) if dist_p_sq > 0.0001 else 0.0
-		var steer_x: float = 0.0
-		var steer_z: float = 0.0
+		var dir_x: float = 0.0
+		var dir_z: float = 0.0
 		if dist_p > 0.01:
 			var inv_dp: float = 1.0 / dist_p
-			steer_x = to_px * inv_dp
-			steer_z = to_pz * inv_dp
+			dir_x = to_px * inv_dp
+			dir_z = to_pz * inv_dp
 
-		# Soft crowd separation from neighboring spatial grid cells.
-		spatial_grid.query_neighbors(px, pz, sep_query_r, _neighbor_buf)
+		# 22-deg flanking wave that fades cleanly as enemy converges onto player.
+		var steer_x: float = dir_x
+		var steer_z: float = dir_z
+		if dist_p > 4.5:
+			var flank_fade: float = clampf((dist_p - 4.5) / 10.0, 0.0, 1.0)
+			var flank_ang: float = sin(float(i) * 1.7 + elapsed_time) * FLANK_OFFSET_MAX_RAD * flank_fade
+			var ca: float = cos(flank_ang)
+			var sa: float = sin(flank_ang)
+			steer_x = dir_x * ca - dir_z * sa
+			steer_z = dir_x * sa + dir_z * ca
+
+		# Soft separation (Near bucket only, capped at 8 neighbors) + Swarmer pile-up hop.
 		var sep_x: float = 0.0
 		var sep_z: float = 0.0
-		for n_idx: int in _neighbor_buf:
-			if n_idx == i or n_idx >= active_count:
-				continue
-			var dx: float = px - pos_x[n_idx]
-			var dz: float = pz - pos_z[n_idx]
-			var d_sq: float = dx * dx + dz * dz
-			if d_sq < min_sep_sq:
-				if d_sq > 0.0001:
-					var d: float = sqrt(d_sq)
-					var push: float = (min_sep - d) / min_sep
-					sep_x += (dx / d) * push * 1.85
-					sep_z += (dz / d) * push * 1.85
-				else:
-					# Deterministic tie-break when two spawns share identical coordinates.
-					var angle: float = float((i * 13 + n_idx * 7) % 16) * (TAU / 16.0)
-					sep_x += cos(angle) * 0.8
-					sep_z += sin(angle) * 0.8
+		var near_compress_count: int = 0
+		if stride == 1:
+			var hit_n: int = spatial_grid.query_radius(cur_pos, sep_query_r, e_pos, _sep_buf)
+			var checked: int = 0
+			for s: int in range(hit_n):
+				var n_idx: int = _sep_buf[s]
+				if n_idx == i or n_idx >= active_count:
+					continue
+				var np: Vector3 = e_pos[n_idx]
+				if absf(np.y - py) >= SEP_VERTICAL_TOL:
+					continue
+				var dx: float = px - np.x
+				var dz: float = pz - np.z
+				var d_sq: float = dx * dx + dz * dz
+				var min_d: float = (r_a + _arch_radius(e_arch[n_idx])) * SEP_RADIUS_RATIO
+				if d_sq < min_d * min_d:
+					near_compress_count += 1
+					if d_sq > 0.0001:
+						var d: float = sqrt(d_sq)
+						var push: float = (min_d - d) / min_d
+						sep_x += (dx / d) * push * 1.85
+						sep_z += (dz / d) * push * 1.85
+					else:
+						var angle: float = float((i * 13 + n_idx * 7) % 16) * (TAU / 16.0)
+						sep_x += cos(angle) * 0.8
+						sep_z += sin(angle) * 0.8
+				checked += 1
+				if checked >= SEP_MAX_NEIGHBORS:
+					break
 
-		var desired_x: float = steer_x + sep_x
-		var desired_z: float = steer_z + sep_z
-		var desired_len_sq: float = desired_x * desired_x + desired_z * desired_z
-		if desired_len_sq > 0.0001:
-			var inv_len: float = cur_speed / sqrt(desired_len_sq)
-			vel_x[i] = desired_x * inv_len
-			vel_z[i] = desired_z * inv_len
+		var des_x: float = steer_x + sep_x
+		var des_z: float = steer_z + sep_z
+		var des_sq: float = des_x * des_x + des_z * des_z
+		if des_sq > 0.0001:
+			var inv_l: float = base_spd / sqrt(des_sq)
+			vel.x = des_x * inv_l
+			vel.z = des_z * inv_l
 		else:
-			vel_x[i] = 0.0
-			vel_z[i] = 0.0
+			vel.x = 0.0
+			vel.z = 0.0
 
-		var cur_kb_x: float = kb_x[i] * kb_damp
-		var cur_kb_z: float = kb_z[i] * kb_damp
-		kb_x[i] = cur_kb_x
-		kb_z[i] = cur_kb_z
+		var kb_damp: float = exp(-_knockback_decay * eff_dt)
+		var ckb_x: float = kb_x[i] * kb_damp
+		var ckb_z: float = kb_z[i] * kb_damp
+		kb_x[i] = ckb_x
+		kb_z[i] = ckb_z
 
-		var step_vx: float = vel_x[i] + cur_kb_x
-		var step_vz: float = vel_z[i] + cur_kb_z
-		var nx: float = px + step_vx * dt
-		var nz: float = pz + step_vz * dt
-
-		# Clamp candidate inside circular arena boundary before sampling terrain height.
-		var nr_sq: float = nx * nx + nz * nz
-		if nr_sq > max_arena_r_sq:
-			var clamp_scale: float = max_arena_r / sqrt(nr_sq)
-			nx *= clamp_scale
-			nz *= clamp_scale
-
-		var here_ground_y: float = TerrainMath.get_height_at(px, pz)
-		var target_ground_y: float = TerrainMath.get_height_at(nx, nz)
-		var ahead_ground_y: float = TerrainMath.get_height_at(nx + steer_x * (_enemy_radius * 0.65), nz + steer_z * (_enemy_radius * 0.65))
-		var target_slope_deg: float = TerrainMath.get_slope_degrees(nx, nz)
-		var climb_target_y: float = maxf(maxf(target_ground_y, ahead_ground_y), here_ground_y)
-		var s_timer: float = scramble_timer[i]
-
-		if s_timer > 0.0:
-			# Short upward scramble impulse lets skeletons hop cleanly onto steep ridge lips.
-			s_timer = maxf(s_timer - dt, 0.0)
-			scramble_timer[i] = s_timer
-			var svy: float = scramble_vy[i] - SCRAMBLE_GRAVITY * dt
-			scramble_vy[i] = svy
-			px = px + (vel_x[i] * 0.85 + cur_kb_x * 0.35) * dt
-			pz = pz + (vel_z[i] * 0.85 + cur_kb_z * 0.35) * dt
-			var sr_sq: float = px * px + pz * pz
-			if sr_sq > max_arena_r_sq:
-				var s_scale: float = max_arena_r / sqrt(sr_sq)
-				px *= s_scale
-				pz *= s_scale
-			var sc_ground: float = TerrainMath.get_height_at(px, pz)
-			py = maxf(py + svy * dt, sc_ground)
-		elif target_slope_deg <= FLOOR_MAX_ANGLE_DEG and (target_ground_y - py) <= 1.25:
-			# Smooth natural uphill stride across rolling hills and moderate outcrops.
-			var uphill_t: float = clampf((target_slope_deg - 16.0) / maxf(FLOOR_MAX_ANGLE_DEG - 16.0, 1.0), 0.0, 1.0)
-			var slope_speed_mult: float = lerpf(1.0, 0.72, uphill_t) if target_ground_y > here_ground_y else 1.0
-			var sx_next: float = px + (vel_x[i] * slope_speed_mult + cur_kb_x) * dt
-			var sz_next: float = pz + (vel_z[i] * slope_speed_mult + cur_kb_z) * dt
-			var sxr_sq: float = sx_next * sx_next + sz_next * sz_next
-			if sxr_sq > max_arena_r_sq:
-				var sx_scale: float = max_arena_r / sqrt(sxr_sq)
-				sx_next *= sx_scale
-				sz_next *= sx_scale
-			px = sx_next
-			pz = sz_next
-			var walk_ground_y: float = TerrainMath.get_height_at(px, pz)
-			if walk_ground_y < py - FALL_SNAP_THRESHOLD:
-				py = maxf(walk_ground_y, py - FALL_SPEED * dt)
-			else:
-				py = walk_ground_y
-		elif climb_target_y > py + CLIMB_STEP_UP:
-			# Steep outcrop (> 48°) climbing: creep forward while scaling straight up.
-			var c_nx: float = px + (vel_x[i] * CLIMB_HORIZ_MULT + cur_kb_x * 0.25) * dt
-			var c_nz: float = pz + (vel_z[i] * CLIMB_HORIZ_MULT + cur_kb_z * 0.25) * dt
-			var cr_sq: float = c_nx * c_nx + c_nz * c_nz
-			if cr_sq > max_arena_r_sq:
-				var c_scale: float = max_arena_r / sqrt(cr_sq)
-				c_nx *= c_scale
-				c_nz *= c_scale
-
-			var resolved_c: Vector2 = TerrainMath.resolve_horizontal_move(
-				px, pz, c_nx, c_nz, py, _enemy_radius * 0.55, CLIMB_STEP_UP
-			)
-			px = resolved_c.x
-			pz = resolved_c.y
-			py = minf(climb_target_y, py + CLIMB_SPEED * dt)
+		if arch == ARCH_GHOST:
+			# Flying hover glide for Final Swarm Ghosts.
+			var nx_g: float = px + (vel.x + ckb_x) * eff_dt
+			var nz_g: float = pz + (vel.z + ckb_z) * eff_dt
+			var r_sq_g: float = nx_g * nx_g + nz_g * nz_g
+			if r_sq_g > max_arena_r_sq:
+				var cg: float = max_arena_r / sqrt(r_sq_g)
+				nx_g *= cg
+				nz_g *= cg
+			var target_y_g: float = maxf(player_pos.y + 1.1, TerrainMath.get_height(nx_g, nz_g) + GHOST_HOVER_OFFSET) \
+				+ sin(e_anim_t[i] * 3.0) * 0.25
+			px = nx_g
+			py = lerpf(py, target_y_g, clampf(eff_dt * 4.0, 0.0, 1.0))
+			pz = nz_g
+			vel.y = 0.0
+			e_state[i] = STATE_CHASE
 		else:
-			px = nx
-			pz = nz
-			if target_ground_y < py - FALL_SNAP_THRESHOLD:
-				py = maxf(target_ground_y, py - FALL_SPEED * dt)
-			else:
-				py = target_ground_y
+			# 3-state analytical vertical brain (zero Jolt ground raycasts).
+			var step_vx: float = vel.x + ckb_x
+			var step_vz: float = vel.z + ckb_z
+			var nx: float = px + step_vx * eff_dt
+			var nz: float = pz + step_vz * eff_dt
+			var nr_sq: float = nx * nx + nz * nz
+			if nr_sq > max_arena_r_sq:
+				var sc_ar: float = max_arena_r / sqrt(nr_sq)
+				nx *= sc_ar
+				nz *= sc_ar
 
-		# Track horizontal blockage while chasing uphill; trigger scramble impulse after > 1.2s.
-		var moved_x: float = px - start_px
-		var moved_z: float = pz - start_pz
-		var moved_dist: float = sqrt(moved_x * moved_x + moved_z * moved_z)
-		var chasing_uphill: bool = (ahead_ground_y > here_ground_y + 0.08) or (player_pos.y > py + 0.35)
-		if scramble_timer[i] <= 0.0 and chasing_uphill and dist_p > (contact_dist + 0.4) and moved_dist < (cur_speed * dt * 0.25):
-			stuck_timer[i] += dt
-			if stuck_timer[i] > STUCK_SCRAMBLE_DELAY:
-				stuck_timer[i] = 0.0
-				scramble_timer[i] = SCRAMBLE_DURATION
-				scramble_vy[i] = SCRAMBLE_IMPULSE_Y
+			var ahead_x: float = nx + dir_x * (r_a * 0.75)
+			var ahead_z: float = nz + dir_z * (r_a * 0.75)
+			var ahead_y: float = TerrainMath.get_height(ahead_x, ahead_z)
+			var ground_y: float = TerrainMath.get_height(nx, nz)
+			var state: int = e_state[i]
+
+			if state == STATE_CLIMB:
+				var cx: float = px + (vel.x * CLIMB_HORIZ_MULT + ckb_x * 0.20) * eff_dt
+				var cz: float = pz + (vel.z * CLIMB_HORIZ_MULT + ckb_z * 0.20) * eff_dt
+				var cr_sq: float = cx * cx + cz * cz
+				if cr_sq > max_arena_r_sq:
+					var cc: float = max_arena_r / sqrt(cr_sq)
+					cx *= cc
+					cz *= cc
+				px = cx
+				pz = cz
+				vel.y = base_spd * CLIMB_SPEED_MULT
+				py += vel.y * eff_dt
+				var climb_top: float = maxf(ahead_y, TerrainMath.get_height(px + dir_x * MANTLE_STEP_FORWARD, pz + dir_z * MANTLE_STEP_FORWARD))
+				if py >= climb_top - MANTLE_MARGIN_Y:
+					# Mantle cleanly 0.6 m onto upper ledge.
+					px += dir_x * MANTLE_STEP_FORWARD
+					pz += dir_z * MANTLE_STEP_FORWARD
+					var mr_sq: float = px * px + pz * pz
+					if mr_sq > max_arena_r_sq:
+						var mc: float = max_arena_r / sqrt(mr_sq)
+						px *= mc
+						pz *= mc
+					py = TerrainMath.get_height(px, pz)
+					vel.y = 0.0
+					e_state[i] = STATE_CHASE
+				elif (ahead_y - py) <= 0.35 and (py - ground_y) <= 0.35:
+					py = ground_y
+					vel.y = 0.0
+					e_state[i] = STATE_CHASE
+			elif (ahead_y - py) > CLIMB_TRIGGER_DY:
+				e_state[i] = STATE_CLIMB
+				vel.y = base_spd * CLIMB_SPEED_MULT
+				py += vel.y * eff_dt
 				total_scramble_triggers += 1
-		else:
-			stuck_timer[i] = maxf(stuck_timer[i] - dt * 2.0, 0.0)
+			elif (py - ahead_y) > DROP_TRIGGER_DY or py > (ground_y + 0.25) or vel.y > 0.1:
+				e_state[i] = STATE_DROP
+				px = nx
+				pz = nz
+				vel.y -= DROP_GRAVITY * eff_dt
+				py += vel.y * eff_dt
+				if py <= ground_y:
+					py = ground_y
+					vel.y = 0.0
+					e_state[i] = STATE_CHASE
+			else:
+				e_state[i] = STATE_CHASE
+				px = nx
+				pz = nz
+				py = ground_y
+				vel.y = 0.0
 
+			# Pile-up hop when >= 4 neighbors compress a Swarmer.
+			if arch == ARCH_SWARMER and near_compress_count >= PILEUP_NEIGHBOR_COUNT and e_state[i] == STATE_CHASE:
+				vel.y = maxf(vel.y, PILEUP_HOP_VY)
+				e_state[i] = STATE_DROP
+
+		var new_p := Vector3(px, py, pz)
+		e_pos[i] = new_p
+		e_vel[i] = vel
+		e_yaw[i] = atan2(dir_x, dir_z)
 		pos_x[i] = px
 		pos_y[i] = py
 		pos_z[i] = pz
+		vel_x[i] = vel.x
+		vel_z[i] = vel.z
 
-		# Contact check against player: require vertical proximity so wall-climbing skeletons
-		# far below a plateau rim cannot hit a player standing safely up top.
+		# Contact check against player with vertical proximity gate.
 		var cdx: float = player_pos.x - px
 		var cdz: float = player_pos.z - pz
 		if (cdx * cdx + cdz * cdz) <= contact_dist_sq and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
 			if player.take_damage(_contact_damage):
-				# Gentle recoil nudge away from player on contact hit.
 				var push_len: float = maxf(sqrt(cdx * cdx + cdz * cdz), 0.001)
 				kb_x[i] -= (cdx / push_len) * 8.0
 				kb_z[i] -= (cdz / push_len) * 8.0
 
-		var ground_y: float = TerrainMath.get_height_at(px, pz)
-		var shadow_y: float = minf(py, ground_y) + SKELETON_SHADOW_HOVER_Y
-		var phase: float = hop_phase[i]
-		# KayKit Skeleton_Minion faces +Z, so atan2(steer_x, steer_z) aims its front at the player.
-		var yaw: float = atan2(steer_x, steer_z)
 
-		if _enemy_mm != null:
-			var e_basis := Basis(Vector3.UP, yaw) * Basis.from_scale(
-				Vector3(SKELETON_SCALE_XZ, SKELETON_SCALE_Y, SKELETON_SCALE_XZ)
-			)
-			_enemy_mm.set_instance_transform(i, Transform3D(e_basis, Vector3(px, py, pz)))
-			var flash_amount: float = clampf(flash_timer[i] / HIT_FLASH_DURATION, 0.0, 1.0)
-			_enemy_mm.set_instance_custom_data(i, Color(flash_amount, phase, 1.0, 0.0))
+func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> void:
+	var alpha: float = Engine.get_physics_interpolation_fraction()
+	var has_cam: bool = cam != null
+	var cam_pos: Vector3 = cam.global_position if has_cam else Vector3.ZERO
+	var cam_fwd: Vector3 = (-cam.global_transform.basis.z) if has_cam else Vector3.FORWARD
 
-		if _shadow_mm != null:
-			var s_normal: Vector3 = TerrainMath.get_normal_at(px, pz)
-			var s_z: Vector3 = Vector3.RIGHT.cross(s_normal).normalized()
-			if s_z.length_squared() < 0.001:
-				s_z = Vector3.BACK
-			var s_x: Vector3 = s_normal.cross(s_z).normalized()
-			var s_basis := Basis(s_x, s_normal, s_z)
-			_shadow_mm.set_instance_transform(i, Transform3D(s_basis, Vector3(px, shadow_y, pz)))
+	_vis_counts.fill(0)
+	if shadow_layer != null:
+		shadow_layer.set_enemy_shadows_begin()
 
-	_sync_multimesh_counts()
+	for i: int in range(active_count):
+		var stride_f: float = float(maxi(e_tick_stride[i], 1))
+		var t: float = clampf((float(sim_tick - e_last_tick[i]) + alpha) / stride_f, 0.0, 1.0)
+		var rp: Vector3 = e_prev_pos[i].lerp(e_pos[i], t)
+
+		var to_e: Vector3 = rp - cam_pos
+		var d_sq: float = to_e.length_squared()
+		if d_sq > CULL_DIST_SQ:
+			continue
+		if has_cam and d_sq > 36.0 and to_e.dot(cam_fwd) < -3.0:
+			continue
+
+		var arch: int = e_arch[i]
+		var k: int = _vis_counts[arch]
+		if k >= ARCH_CAPS[arch]:
+			continue
+
+		var sc: float = e_scale[i]
+		var yaw: float = e_yaw[i]
+		var cy: float = cos(yaw) * sc
+		var sy: float = sin(yaw) * sc
+		var row: int = _compute_vat_row(arch, e_state[i], e_anim_t[i])
+		var flash_f: float = clampf(e_hit_flash[i] / HIT_FLASH_DURATION, 0.0, 1.0)
+		var flags: int = e_flags[i]
+		var tint_id: int = flags & 15
+		var elite_mod: int = (flags >> 4) & 7
+		var packed_id: float = float(elite_mod * 16 + tint_id)
+
+		var buf: PackedFloat32Array = _mm_bufs[arch]
+		var base: int = k * 16
+		buf[base] = cy
+		buf[base + 1] = 0.0
+		buf[base + 2] = sy
+		buf[base + 3] = rp.x
+		buf[base + 4] = 0.0
+		buf[base + 5] = sc
+		buf[base + 6] = 0.0
+		buf[base + 7] = rp.y
+		buf[base + 8] = -sy
+		buf[base + 9] = 0.0
+		buf[base + 10] = cy
+		buf[base + 11] = rp.z
+		buf[base + 12] = float(row)
+		buf[base + 13] = flash_f
+		buf[base + 14] = packed_id
+		buf[base + 15] = e_rim_pulse[i]
+		_vis_counts[arch] = k + 1
+
+		if shadow_layer != null and d_sq <= SHADOW_DIST_SQ:
+			var g_y: float = TerrainMath.get_height(rp.x, rp.z)
+			var g_n: Vector3 = TerrainMath.get_normal(rp.x, rp.z)
+			shadow_layer.push_enemy_shadow(rp, g_y, g_n, _arch_shadow_radius(arch) * sc)
+
+	for arch: int in range(_arch_mms.size()):
+		var mm: MultiMesh = _arch_mms[arch]
+		if mm == null:
+			continue
+		var count: int = _vis_counts[arch]
+		if count > 0:
+			RenderingServer.multimesh_set_buffer(mm.get_rid(), _mm_bufs[arch])
+		mm.visible_instance_count = count
+
+	if shadow_layer != null:
+		shadow_layer.commit_enemy_shadows()

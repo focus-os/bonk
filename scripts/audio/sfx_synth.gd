@@ -51,11 +51,27 @@ var _smooth_wt: float = 0.0
 var _smooth_slide: float = 0.0
 
 
+const HIT_COOLDOWN_MS: int = 45
+const KILL_COOLDOWN_MS: int = 40
+const XP_COOLDOWN_MS: int = 35
+const XP_COMBO_RESET_MS: int = 350
+
+var _poly_hit_player: AudioStreamPlayer = null
+var _poly_kill_player: AudioStreamPlayer = null
+var _poly_xp_player: AudioStreamPlayer = null
+var _last_bonk_ms: int = -1000
+var _last_kill_ms: int = -1000
+var _last_xp_ms: int = -1000
+var _last_xp_combo_ms: int = -1000
+
+
 func _ready() -> void:
 	_rng.seed = 314159
+	_ensure_master_limiter()
 	_ensure_wind_bus()
 	_ensure_baked()
 	_build_player_pool()
+	_build_poly_players()
 	_build_speed_audio_players()
 
 
@@ -68,6 +84,13 @@ func _exit_tree() -> void:
 		if p != null:
 			p.stop()
 			p.stream = null
+	for pp: AudioStreamPlayer in [_poly_hit_player, _poly_kill_player, _poly_xp_player]:
+		if pp != null:
+			pp.stop()
+			pp.stream = null
+	_poly_hit_player = null
+	_poly_kill_player = null
+	_poly_xp_player = null
 	if _wind_player != null:
 		_wind_player.stop()
 		_wind_player.stream = null
@@ -79,6 +102,20 @@ func _exit_tree() -> void:
 		_bhop_player.stream = null
 	_wind_lp = null
 	_clips.clear()
+
+
+func _ensure_master_limiter() -> void:
+	var master_idx: int = AudioServer.get_bus_index("Master")
+	if master_idx == -1:
+		return
+	for i: int in range(AudioServer.get_bus_effect_count(master_idx)):
+		if AudioServer.get_bus_effect(master_idx, i) is AudioEffectHardLimiter:
+			return
+	var limiter := AudioEffectHardLimiter.new()
+	limiter.ceiling_db = -0.3
+	limiter.pre_gain_db = 0.0
+	limiter.release = 0.1
+	AudioServer.add_bus_effect(master_idx, limiter)
 
 
 func _ensure_wind_bus() -> void:
@@ -131,6 +168,25 @@ func _build_player_pool() -> void:
 		_players.append(p)
 
 
+func _build_poly_players() -> void:
+	_poly_hit_player = _make_poly_player("PolyHitPlayer", 6)
+	_poly_kill_player = _make_poly_player("PolyKillPlayer", 4)
+	_poly_xp_player = _make_poly_player("PolyXpPlayer", 6)
+
+
+func _make_poly_player(node_name: String, max_voices: int) -> AudioStreamPlayer:
+	var p := AudioStreamPlayer.new()
+	p.name = node_name
+	p.volume_db = VOLUME_DB
+	p.bus = "Master"
+	var poly := AudioStreamPolyphonic.new()
+	poly.polyphony = max_voices
+	p.stream = poly
+	add_child(p)
+	p.play()
+	return p
+
+
 func _build_speed_audio_players() -> void:
 	if _wind_player != null:
 		return
@@ -167,6 +223,9 @@ func set_muted(muted: bool) -> void:
 		for p: AudioStreamPlayer in _players:
 			if p.playing:
 				p.stop()
+		for pp: AudioStreamPlayer in [_poly_hit_player, _poly_kill_player, _poly_xp_player]:
+			if pp != null and pp.playing:
+				pp.stop()
 		_smooth_wt = 0.0
 		_smooth_slide = 0.0
 		if _wind_player != null:
@@ -318,30 +377,56 @@ func _play_clip(clip_name: String, pitch: float = 1.0, vol_offset_db: float = 0.
 	p.play()
 
 
-func play_bonk_hit() -> void:
-	if (_now - _last_bonk_time) < BONK_HIT_MIN_GAP:
+func _play_poly(player: AudioStreamPlayer, clip_name: String, pitch: float = 1.0, vol_offset_db: float = 0.0) -> void:
+	if _muted or player == null:
 		return
-	_last_bonk_time = _now
+	_ensure_baked()
+	var stream: AudioStreamWAV = _clips.get(clip_name, null) as AudioStreamWAV
+	if stream == null:
+		return
+	if not player.playing:
+		player.play()
+	var pb: AudioStreamPlaybackPolyphonic = player.get_stream_playback() as AudioStreamPlaybackPolyphonic
+	if pb != null:
+		pb.play_stream(stream, 0.0, vol_offset_db, pitch)
+
+
+func play_bonk_hit() -> void:
+	if _muted:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_bonk_ms) < HIT_COOLDOWN_MS:
+		return
+	_last_bonk_ms = now_ms
 	var pitch: float = _rng.randf_range(0.92, 1.12)
-	_play_clip("bonk_hit", pitch, -1.5)
+	_play_poly(_poly_hit_player, "bonk_hit", pitch, -1.5)
 
 
 func play_enemy_kill() -> void:
-	if (_now - _last_kill_time) < ENEMY_KILL_MIN_GAP:
+	if _muted:
 		return
-	_last_kill_time = _now
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_kill_ms) < KILL_COOLDOWN_MS:
+		return
+	_last_kill_ms = now_ms
 	var pitch: float = _rng.randf_range(0.94, 1.08)
-	_play_clip("enemy_kill", pitch, 0.0)
+	_play_poly(_poly_kill_player, "enemy_kill", pitch, 0.0)
 
 
 func play_xp_pickup() -> void:
-	if (_now - _last_xp_time) <= XP_COMBO_WINDOW:
-		_xp_combo = mini(_xp_combo + 1, 14)
+	if _muted:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_xp_ms) < XP_COOLDOWN_MS:
+		return
+	if (now_ms - _last_xp_combo_ms) <= XP_COMBO_RESET_MS:
+		_xp_combo = mini(_xp_combo + 1, 12)
 	else:
 		_xp_combo = 0
-	_last_xp_time = _now
-	var pitch: float = 1.0 + float(_xp_combo) * 0.065
-	_play_clip("xp_pickup", pitch, -2.0)
+	_last_xp_ms = now_ms
+	_last_xp_combo_ms = now_ms
+	var pitch: float = pow(2.0, float(_xp_combo) / 12.0)
+	_play_poly(_poly_xp_player, "xp_pickup", pitch, -2.0)
 
 
 func play_jump_slam() -> void:

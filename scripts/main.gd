@@ -189,7 +189,7 @@ func _begin_shader_warmup() -> void:
 		front_pos = cam.global_position - cam.global_transform.basis.z * 4.0
 
 	# Keep terrain mesh and cyan-rimmed Gladius rendered behind the curtain during the 2 warm-up
-	# frames so terrain textures, skeleton_horde.gdshader, hero_rim.gdshader, crescent slashes,
+	# frames so terrain textures, enemy_vat_ps1.gdshader (all 5 archetypes), hero_rim.gdshader, crescent slashes,
 	# and dust puffs all compile before gameplay starts.
 	if arena != null:
 		var terrain_node: Node3D = arena.get_node_or_null("TerrainMesh") as Node3D
@@ -221,6 +221,8 @@ func _process(delta: float) -> void:
 			controls.set_speed_visuals(speed_for_fx)
 			_feed_minimap_state(delta, speed_for_fx, paused_ui)
 	if _warmup_layer == null or _warmup_frames_left == 0:
+		if enemy_pool != null and player != null:
+			enemy_pool.pack_visible_multimeshes(player.get_camera(), blob_shadow_layer)
 		if projectile_pool != null and player != null:
 			projectile_pool.sync_kill_aura_visual(
 				player.get_global_transform_interpolated().origin,

@@ -189,6 +189,33 @@ static func get_ramp_dir(gx: int, gz: int) -> int:
 	return _ramp_dir[_tidx(gx, gz)]
 
 
+static func is_near_cliff_seam(wx: float, wz: float, margin: float = 2.2) -> bool:
+	ensure_initialized()
+	var fx: float = (wx + HALF_WORLD) / TILE_SIZE
+	var fz: float = (wz + HALF_WORLD) / TILE_SIZE
+	var gx: int = int(floor(fx))
+	var gz: int = int(floor(fz))
+	if not in_bounds(gx, gz):
+		return true
+	var local_x: float = (fx - float(gx)) * TILE_SIZE
+	var local_z: float = (fz - float(gz)) * TILE_SIZE
+	var my_tier: int = get_tier(gx, gz)
+	var my_ramp: int = get_ramp_dir(gx, gz)
+	if local_x < margin:
+		if get_tier(gx - 1, gz) != my_tier and my_ramp != RAMP_W and get_ramp_dir(gx - 1, gz) != RAMP_E:
+			return true
+	elif local_x > TILE_SIZE - margin:
+		if get_tier(gx + 1, gz) != my_tier and my_ramp != RAMP_E and get_ramp_dir(gx + 1, gz) != RAMP_W:
+			return true
+	if local_z < margin:
+		if get_tier(gx, gz - 1) != my_tier and my_ramp != RAMP_N and get_ramp_dir(gx, gz - 1) != RAMP_S:
+			return true
+	elif local_z > TILE_SIZE - margin:
+		if get_tier(gx, gz + 1) != my_tier and my_ramp != RAMP_S and get_ramp_dir(gx, gz + 1) != RAMP_N:
+			return true
+	return false
+
+
 static func is_flat_tile(gx: int, gz: int) -> bool:
 	ensure_initialized()
 	if not in_bounds(gx, gz):

@@ -53,9 +53,9 @@ float sample_streak(vec2 p, float aspect, float px_dir, float t_step, float inte
 	float half_w = mix(0.48, 0.80, step(0.74, h_ray)) * px_dir;
 	float ray_on = step(arc_dist, half_w) * step(0.18 - inten * 0.10, h_ray);
 
-	// Cluster reach jitters inward with intensity; stays >= 0.805 so 1-px outline clears the 16-seg chord.
+	// Cluster reach jitters inward with intensity; stays >= 0.845 so 1-px outline clears the 16-seg chord.
 	float reach_pull = inten * (0.095 + 0.065 * c_arch);
-	float inner_start = max(0.805, 0.965 - reach_pull + h_len * 0.095 + (h_cl - 0.5) * 0.032);
+	float inner_start = max(0.845, 1.005 - reach_pull + h_len * 0.095 + (h_cl - 0.5) * 0.032);
 	float radial_mask = step(inner_start, r);
 
 	// Trailing pixel-art stipple dots near inward tips.
@@ -84,7 +84,7 @@ void fragment() {
 
 	float r = length(p);
 	float t_step = floor(TIME * ANIM_HZ);
-	float edge_fade = smoothstep(0.792, 0.826, r);
+	float edge_fade = smoothstep(0.832, 0.866, r);
 	float alpha_env = smoothstep(0.0, 0.25, intensity);
 
 	float core = sample_streak(p, aspect, px_dir, t_step, intensity);
