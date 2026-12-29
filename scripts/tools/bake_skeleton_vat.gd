@@ -13,7 +13,8 @@ const CLIP_COUNT := 3
 const TOTAL_FRAMES := FRAMES_PER_CLIP * CLIP_COUNT # 36
 const ALBEDO_SIZE := 128
 
-const RUN_CANDIDATES: Array[String] = ["Zombie_Run", "Zombie_Walk", "Running_A", "Jog", "Sprint", "Run"]
+const RUN_CANDIDATES: Array[String] = ["Run", "Running", "Run_Forward", "Running_A", "Jog", "Sprint"]
+const RUN_EXCLUDED: Array[String] = ["zombie", "carry", "hold", "cast", "fly", "swim", "crouch", "jump", "wall", "polearm", "rifle", "pistol", "_rm"]
 const CLIMB_CANDIDATES: Array[String] = ["Climb_Ladder", "Climb_Wall", "Pipe_Climb", "Ladder_Idle"]
 const ATTACK_CANDIDATES: Array[String] = ["Zombie_Scratch", "Sword_Regular_A", "Punch_Cross", "Punch_Jab", "One_Hand_Slash_Combo"]
 
@@ -445,7 +446,7 @@ func _run() -> bool:
 		w_vals[vid] = wi4
 
 	# 7. Pick 3 clips from Gladius's AnimationPlayer.
-	var run_clip := _pick_clip(g_anim, RUN_CANDIDATES)
+	var run_clip := _pick_clip(g_anim, RUN_CANDIDATES, RUN_EXCLUDED)
 	var climb_clip := _pick_clip(g_anim, CLIMB_CANDIDATES)
 	var attack_clip := _pick_clip(g_anim, ATTACK_CANDIDATES)
 	if run_clip == "" or attack_clip == "":
@@ -487,6 +488,8 @@ func _run() -> bool:
 	var global_max_y := -1e9
 	var max_stretch := 1.0
 	var worst_info := ""
+	var clip0_hand_y_sum := 0.0
+	var clip0_shoulder_y_sum := 0.0
 
 	var pose_global: Array[Transform3D] = []
 	var skin_mats: Array[Transform3D] = []
@@ -539,6 +542,10 @@ func _run() -> bool:
 				pose_global[bi] = g_xf
 				skin_mats[bi] = pose_global[bi] * s_bind_inv[bi]
 
+			if ci == 0:
+				clip0_hand_y_sum += (pose_global[b_l_ha].origin.y + pose_global[b_r_ha].origin.y) * 0.5
+				clip0_shoulder_y_sum += (pose_global[b_l_ar].origin.y + pose_global[b_r_ar].origin.y) * 0.5
+
 			var pose := PackedVector3Array()
 			pose.resize(vert_count)
 			for vid in range(vert_count):
@@ -574,6 +581,15 @@ func _run() -> bool:
 					]
 
 	# 9. Sanity assertions (fail hard on any violation).
+	var clip0_avg_hand_y := clip0_hand_y_sum / float(FRAMES_PER_CLIP)
+	var clip0_avg_shoulder_y := clip0_shoulder_y_sum / float(FRAMES_PER_CLIP)
+	if clip0_avg_hand_y >= clip0_avg_shoulder_y:
+		printerr("ERROR: Clip 0 arms-down check failed! clip=%s avg_hand_y=%.3f >= avg_shoulder_y=%.3f" % [
+			clip_names[0], clip0_avg_hand_y, clip0_avg_shoulder_y
+		])
+		g_root.free()
+		s_root.free()
+		return false
 	if global_min_y < -0.18 or global_max_y > 2.35 or max_stretch > 2.2:
 		printerr("ERROR: Sanity check failed! min_y=%.3f max_y=%.3f max_stretch=%.3f worst=[%s]" % [
 			global_min_y, global_max_y, max_stretch, worst_info
@@ -696,8 +712,8 @@ detect_3d/compress_to=0
 	meta_file.close()
 
 	var vat_kb := float(vert_count * TOTAL_FRAMES * 4) / 1024.0
-	print("[BakeSkeletonVAT] chosen_source=%s clips=%s tris=%d verts=%d vat_kb=%.1f min_y=%.3f max_y=%.3f max_stretch=%.3f" % [
-		chosen_source, str(clip_names), tri_count, vert_count, vat_kb, global_min_y, global_max_y, max_stretch
+	print("[BakeSkeletonVAT] chosen_source=%s clips=%s tris=%d verts=%d vat_kb=%.1f min_y=%.3f max_y=%.3f max_stretch=%.3f clip0_hand_y=%.3f clip0_shoulder_y=%.3f" % [
+		chosen_source, str(clip_names), tri_count, vert_count, vat_kb, global_min_y, global_max_y, max_stretch, clip0_avg_hand_y, clip0_avg_shoulder_y
 	])
 
 	g_root.free()
@@ -705,17 +721,25 @@ detect_3d/compress_to=0
 	return true
 
 
-func _pick_clip(ap: AnimationPlayer, candidates: Array[String]) -> String:
+func _pick_clip(ap: AnimationPlayer, candidates: Array[String], excluded: Array[String] = []) -> String:
 	for c in candidates:
-		if ap.has_animation(c):
+		if ap.has_animation(c) and not _is_excluded(c, excluded):
 			return c
 	var all_list := ap.get_animation_list()
 	for c in candidates:
 		var cl := c.to_lower()
 		for n in all_list:
-			if cl in n.to_lower():
+			if cl in n.to_lower() and not _is_excluded(n, excluded):
 				return n
 	return ""
+
+
+func _is_excluded(name: String, excluded: Array[String]) -> bool:
+	var nl := name.to_lower()
+	for ex in excluded:
+		if ex in nl:
+			return true
+	return false
 
 
 func _slice_avg(verts: PackedVector3Array, min_ax: float, max_ax: float, min_y: float, max_y: float, positive_x_only: bool) -> Vector3:

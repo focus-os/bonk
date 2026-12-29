@@ -461,7 +461,7 @@ static func _arch_radius(arch: int) -> float:
 		ARCH_BRUTE: return 0.96
 		ARCH_ELITE: return 0.88
 		ARCH_GHOST: return 0.56
-		_: return 0.56
+		_: return 0.84
 
 
 static func _arch_shadow_radius(arch: int) -> float:
@@ -470,7 +470,7 @@ static func _arch_shadow_radius(arch: int) -> float:
 		ARCH_BRUTE: return 1.24
 		ARCH_ELITE: return 1.15
 		ARCH_GHOST: return 0.68
-		_: return 0.76
+		_: return 1.14
 
 
 static func _arch_scale_default(arch: int) -> float:
@@ -479,7 +479,7 @@ static func _arch_scale_default(arch: int) -> float:
 		ARCH_BRUTE: return 1.08
 		ARCH_ELITE: return 1.12
 		ARCH_GHOST: return 1.00
-		_: return 1.24
+		_: return 1.82 # ~1.75m skeleton * 1.82 = ~3.19m (1.5x Gladius 2.125m)
 
 
 static func _compute_vat_row(arch: int, state: int, anim_t: float) -> int:

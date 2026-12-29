@@ -2,12 +2,12 @@
 	"bbox_min": [
 		-0.872103691101074,
 		-0.00676601054146886,
-		-0.807481646537781
+		-0.807762503623962
 	],
 	"bbox_size": [
 		1.68093228340149,
 		1.76878321170807,
-		1.90317666530609
+		1.58167040348053
 	],
 	"chosen_source": "res://assets/source/human skeleton 3d model.glb",
 	"clip_lengths": [
@@ -21,7 +21,7 @@
 		24
 	],
 	"clips": [
-		"Zombie_Run",
+		"Jog",
 		"Climb_Ladder",
 		"Zombie_Scratch"
 	],
