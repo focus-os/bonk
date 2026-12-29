@@ -692,10 +692,45 @@ func hide_toast() -> void:
 		_toast_panel.visible = false
 
 
+const REAR_ARC_SEGMENTS: int = 9
+
+var _shield: float = 0.0
+var _max_shield: float = 0.0
+var _shield_bar_fill: ColorRect
+var _rear_threat_angles := PackedFloat32Array()
+var _rear_threat_urgencies := PackedFloat32Array()
+var _rear_threat_count: int = 0
+var _rear_arc_pts := PackedVector2Array()
+
+
 func set_health(current_hp: float, max_hp_value: float) -> void:
 	_hp = maxf(current_hp, 0.0)
 	_max_hp = maxf(max_hp_value, 1.0)
 	_update_health_visual()
+
+
+func set_shield(current: float, max_val: float) -> void:
+	_shield = maxf(current, 0.0)
+	_max_shield = maxf(max_val, 0.0)
+	_update_health_visual()
+
+
+func set_rear_threats(angles: PackedFloat32Array, urgencies: PackedFloat32Array, count: int) -> void:
+	if _rear_threat_angles.size() < 4:
+		_rear_threat_angles.resize(4)
+		_rear_threat_urgencies.resize(4)
+	if _rear_arc_pts.size() < REAR_ARC_SEGMENTS:
+		_rear_arc_pts.resize(REAR_ARC_SEGMENTS)
+	var clamped: int = mini(count, mini(4, mini(angles.size(), urgencies.size())))
+	var changed: bool = clamped != _rear_threat_count
+	_rear_threat_count = clamped
+	for i: int in range(clamped):
+		if absf(_rear_threat_angles[i] - angles[i]) > 0.01 or absf(_rear_threat_urgencies[i] - urgencies[i]) > 0.01:
+			changed = true
+		_rear_threat_angles[i] = angles[i]
+		_rear_threat_urgencies[i] = urgencies[i]
+	if (changed or clamped > 0) and _overlay != null:
+		_overlay.queue_redraw()
 
 
 func set_kills(kills: int) -> void:
@@ -729,6 +764,7 @@ func reset_touch_state() -> void:
 	_slide_key_held = false
 	_joy_output = Vector2.ZERO
 	_jump_flash_timer = 0.0
+	_rear_threat_count = 0
 	_emit_move_if_changed(Vector2.ZERO)
 	_emit_slide_if_changed(false)
 	jump_held_changed.emit(false)
@@ -1023,6 +1059,17 @@ func _build_top_center_hud() -> void:
 	_hp_bar_fill.anchor_right = 1.0
 	_hp_bar_fill.anchor_bottom = 1.0
 	bar_inner.add_child(_hp_bar_fill)
+
+	_shield_bar_fill = ColorRect.new()
+	_shield_bar_fill.name = "ShieldBarFill"
+	_shield_bar_fill.color = Color(0.20, 0.76, 1.0, 0.96)
+	_shield_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_shield_bar_fill.visible = false
+	_shield_bar_fill.anchor_left = 0.0
+	_shield_bar_fill.anchor_top = 0.0
+	_shield_bar_fill.anchor_right = 0.0
+	_shield_bar_fill.anchor_bottom = 0.34
+	bar_inner.add_child(_shield_bar_fill)
 
 	_hp_label = Label.new()
 	_hp_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2453,7 +2500,9 @@ func set_radar_frame_state(
 	portal_active: bool,
 	delta: float,
 	miniboss_pos: Vector3 = Vector3.ZERO,
-	miniboss_active: bool = false
+	miniboss_active: bool = false,
+	super_gem_pos: PackedVector3Array = PackedVector3Array(),
+	super_gem_count: int = 0
 ) -> void:
 	var hide_hud: bool = _settings_open or _game_over_active or _level_up_active
 	if _edge_indicator_overlay != null:
@@ -2492,7 +2541,9 @@ func set_radar_frame_state(
 				portal_active,
 				delta,
 				miniboss_pos,
-				miniboss_active
+				miniboss_active,
+				super_gem_pos,
+				super_gem_count
 			)
 
 
@@ -2551,8 +2602,15 @@ func _update_health_visual() -> void:
 			_hp_bar_fill.color = Color(0.98, 0.72, 0.18, 0.96)
 		else:
 			_hp_bar_fill.color = Color(0.96, 0.24, 0.20, 0.96)
+	if _shield_bar_fill != null:
+		var s_ratio: float = clampf(_shield / _max_shield, 0.0, 1.0) if _max_shield > 0.0 else 0.0
+		_shield_bar_fill.visible = s_ratio > 0.001
+		_shield_bar_fill.anchor_right = s_ratio
 	if _hp_label != null:
-		_hp_label.text = "%d / %d" % [int(ceil(_hp)), int(round(_max_hp))]
+		if _shield >= 0.5:
+			_hp_label.text = "%d / %d  +%d" % [int(ceil(_hp)), int(round(_max_hp)), int(ceil(_shield))]
+		else:
+			_hp_label.text = "%d / %d" % [int(ceil(_hp)), int(round(_max_hp))]
 
 
 func _update_xp_visual() -> void:
@@ -2662,6 +2720,34 @@ func _draw_overlay(canvas: Control) -> void:
 			canvas.draw_rect(bg_rect, Color(0.32, 0.08, 0.10, 0.94))
 			if ratio > 0.0:
 				canvas.draw_rect(fill_rect, fill_col)
+
+	# Rear Threat Arcs on a central ellipse (up to 4, zero center clutter, zero allocations).
+	if not _settings_open and _rear_threat_count > 0 and _rear_arc_pts.size() >= REAR_ARC_SEGMENTS:
+		var ec: Vector2 = vp_size * 0.5
+		var erx: float = minf(vp_size.x * 0.24, 240.0)
+		var ery: float = minf(vp_size.y * 0.28, 180.0)
+		var pulse_wave: float = 0.65 + 0.35 * sin(float(Time.get_ticks_msec()) * 0.022)
+		for ti: int in range(_rear_threat_count):
+			var ang: float = _rear_threat_angles[ti] - PI * 0.5
+			var urg: float = _rear_threat_urgencies[ti]
+			var is_urgent: bool = urg >= 0.8
+			var half_span: float = 0.26 if is_urgent else 0.20
+			var seg_step: float = (half_span * 2.0) / float(REAR_ARC_SEGMENTS - 1)
+			var start_ang: float = ang - half_span
+			for si: int in range(REAR_ARC_SEGMENTS):
+				var sa: float = start_ang + seg_step * float(si)
+				_rear_arc_pts[si] = Vector2(ec.x + cos(sa) * erx, ec.y + sin(sa) * ery)
+			var arc_col: Color
+			var arc_w: float
+			if is_urgent:
+				arc_col = Color(1.0, 0.16, 0.18, 0.94 * pulse_wave)
+				arc_w = 7.5 * ring_scale
+			else:
+				var a_val: float = 0.78 if urg >= 0.4 else 0.48
+				arc_col = Color(1.0, 0.72, 0.16, a_val)
+				arc_w = 5.5 * ring_scale
+			canvas.draw_polyline(_rear_arc_pts, Color(0.04, 0.02, 0.03, 0.52 * arc_col.a), arc_w + 2.5 * ring_scale, true)
+			canvas.draw_polyline(_rear_arc_pts, arc_col, arc_w, true)
 
 	var font: Font = ThemeDB.fallback_font
 	var stick_r: float = get_stick_radius()

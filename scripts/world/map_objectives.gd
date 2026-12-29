@@ -16,6 +16,12 @@ const CHEST_COLOR_LOCKED := Color(1.0, 0.48, 0.42, 1.0)
 const PORTAL_DORMANT_LABEL: String = "Boss Portal — Dormant"
 const PORTAL_ACTIVE_LABEL: String = "Boss Portal — Active"
 
+const SHRINE_DOME_RADIUS: float = 9.0
+const SHRINE_LEAVE_GRACE_SEC: float = 2.5
+const SHRINE_GENTLE_DECAY_RATE: float = 0.15
+const SHRINE_MOMENTUM_SPEED: float = 15.0
+const SHRINE_MOMENTUM_BONUS: float = 1.25
+
 var spawner := ObjectiveSpawner.new()
 var _rng := RandomNumberGenerator.new()
 
@@ -383,6 +389,8 @@ func _spawn_shrine(idx: int, pos: Vector3) -> void:
 	var ring := MeshInstance3D.new()
 	ring.name = "ChargeRing"
 	ring.mesh = _ring_quad_mesh
+	var ring_scale_f: float = SHRINE_DOME_RADIUS / maxf(ObjectiveConfig.SHRINE_RADIUS, 0.1)
+	ring.scale = Vector3(ring_scale_f, 1.0, ring_scale_f)
 	ring.position = Vector3(0.0, 0.08, 0.0)
 	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
@@ -407,6 +415,7 @@ func _spawn_shrine(idx: int, pos: Vector3) -> void:
 		"ring": ring,
 		"ring_mat": ring_mat,
 		"progress": 0.0,
+		"grace_timer": 0.0,
 		"completed": false,
 		"phase": float(idx) * 1.4,
 	})
@@ -517,16 +526,27 @@ func _spawn_boss_portal(pos: Vector3, player_spawn: Vector3) -> void:
 	}
 
 
-func step_objectives(dt: float, player_pos: Vector3, run_gold: int, player_alive: bool = true) -> void:
+func step_objectives(
+	dt: float,
+	player_pos: Vector3,
+	run_gold: int,
+	player_alive: bool = true,
+	player_horiz_speed: float = 0.0
+) -> void:
 	_elapsed += dt
-	_step_shrines(dt, player_pos, player_alive)
+	_step_shrines(dt, player_pos, player_alive, player_horiz_speed)
 	_step_chests(dt, player_pos, run_gold, player_alive)
 	_step_portal(dt, player_pos)
 	_step_bursts(dt)
 
 
-func _step_shrines(dt: float, player_pos: Vector3, player_alive: bool) -> void:
-	var shrine_r_sq: float = ObjectiveConfig.SHRINE_RADIUS * ObjectiveConfig.SHRINE_RADIUS
+func _step_shrines(
+	dt: float,
+	player_pos: Vector3,
+	player_alive: bool,
+	player_horiz_speed: float = 0.0
+) -> void:
+	var shrine_r_sq: float = SHRINE_DOME_RADIUS * SHRINE_DOME_RADIUS
 	var charge_rate: float = 1.0 / ObjectiveConfig.SHRINE_CHARGE_TIME
 	var ui_active: bool = false
 	var ui_progress: float = 0.0
@@ -554,16 +574,22 @@ func _step_shrines(dt: float, player_pos: Vector3, player_alive: bool) -> void:
 		var dx: float = player_pos.x - spos.x
 		var dz: float = player_pos.z - spos.z
 		var dy: float = absf(player_pos.y - spos.y)
-		var inside: bool = player_alive and (dx * dx + dz * dz) <= shrine_r_sq and dy <= 3.2
+		var inside: bool = player_alive and (dx * dx + dz * dz) <= shrine_r_sq and dy <= 5.5
 		var prog: float = float(s["progress"])
 
 		if inside:
-			prog = minf(prog + charge_rate * dt, 1.0)
+			s["grace_timer"] = SHRINE_LEAVE_GRACE_SEC
+			var speed_mult: float = SHRINE_MOMENTUM_BONUS if player_horiz_speed > SHRINE_MOMENTUM_SPEED else 1.0
+			prog = minf(prog + charge_rate * speed_mult * dt, 1.0)
 			ui_active = true
 			ui_progress = maxf(ui_progress, prog)
 			_active_shrine_idx = i
 		elif prog > 0.0:
-			prog = maxf(prog - ObjectiveConfig.SHRINE_DECAY_RATE * dt, 0.0)
+			var grace: float = float(s.get("grace_timer", 0.0))
+			if grace > 0.0:
+				s["grace_timer"] = maxf(grace - dt, 0.0)
+			else:
+				prog = maxf(prog - SHRINE_GENTLE_DECAY_RATE * dt, 0.0)
 			if i == _active_shrine_idx and prog > 0.01:
 				ui_active = true
 				ui_progress = maxf(ui_progress, prog)
@@ -579,7 +605,7 @@ func _step_shrines(dt: float, player_pos: Vector3, player_alive: bool) -> void:
 			var cmat: StandardMaterial3D = s["crystal_mat"] as StandardMaterial3D
 			if cmat != null:
 				cmat.albedo_color = SHRINE_COLOR_CRYSTAL_OFF
-			_spawn_burst_ring(spos, Color(0.32, 0.96, 1.0, 0.90), 5.6)
+			_spawn_burst_ring(spos, Color(0.32, 0.96, 1.0, 0.90), SHRINE_DOME_RADIUS)
 			completed_idx = i
 			completed_pos = spos
 

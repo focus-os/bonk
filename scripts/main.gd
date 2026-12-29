@@ -50,6 +50,14 @@ var _mm_chest_opened := PackedByteArray()
 var _mm_empty_enemies := PackedVector3Array()
 
 
+var _pity_heart_dropped: bool = false
+var _micro_hitstop_token: int = 0
+var _rear_warning_cooldown: float = 0.0
+var _rear_threat_angles := PackedFloat32Array()
+var _rear_threat_urgencies := PackedFloat32Array()
+var _mm_super_gem_pos := PackedVector3Array()
+
+
 func _ready() -> void:
 	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
@@ -137,6 +145,8 @@ func _ready() -> void:
 	controls.settings_closed.connect(enemy_pool.on_resume_from_pause)
 
 	player.hp_changed.connect(controls.set_health)
+	player.shield_changed.connect(controls.set_shield)
+	player.shield_broken.connect(_on_player_shield_broken)
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
 	player.landed.connect(_on_player_landed)
@@ -160,12 +170,14 @@ func _ready() -> void:
 
 	pickup_pool.xp_collected.connect(_on_xp_collected)
 	pickup_pool.gold_collected.connect(_on_gold_collected)
+	pickup_pool.heart_collected.connect(_on_heart_collected)
 
 	map_objectives.shrine_completed.connect(_on_shrine_completed)
 	map_objectives.shrine_progress_changed.connect(controls.set_shrine_progress)
 	map_objectives.chest_opened.connect(_on_chest_opened)
 
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_shield(player.get_shield(), player.get_max_shield())
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 	controls.set_run_timer(_run_time)
@@ -174,6 +186,9 @@ func _ready() -> void:
 	_mm_shrine_done.resize(16)
 	_mm_chest_pos.resize(32)
 	_mm_chest_opened.resize(32)
+	_mm_super_gem_pos.resize(64)
+	_rear_threat_angles.resize(4)
+	_rear_threat_urgencies.resize(4)
 	controls.set_minimap_texture(MinimapBaker.bake_forest_texture(256))
 
 	# Defer objective spawn to first physics tick so static ground/tree colliders are live for raycasts.
@@ -221,6 +236,8 @@ func _begin_shader_warmup() -> void:
 
 
 func _process(delta: float) -> void:
+	if _rear_warning_cooldown > 0.0:
+		_rear_warning_cooldown = maxf(_rear_warning_cooldown - delta, 0.0)
 	if arena != null and player != null:
 		arena.set_player_chest_position(player.get_chest_position())
 	if player != null:
@@ -321,8 +338,15 @@ func _physics_process(delta: float) -> void:
 		player.get_ground_normal(),
 		false
 	)
-	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius)
-	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over)
+	var p_vel: Vector3 = player.velocity
+	var p_horiz_spd: float = player.get_horizontal_speed()
+	var p_vel_xz := Vector2(p_vel.x, p_vel.z)
+	if not _pity_heart_dropped and _run_time < 180.0 and player.hp > 0.0 and player.hp < player.max_hp * 0.5:
+		_pity_heart_dropped = true
+		var drop_dir: Vector3 = player.get_facing_direction()
+		pickup_pool.spawn_heart(player.global_position + Vector3(drop_dir.x, 0.0, drop_dir.z) * 6.5)
+	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius, p_horiz_spd, p_vel_xz)
+	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over, p_horiz_spd)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 
 
@@ -444,13 +468,38 @@ func _on_miniboss_spawned(boss_name: String) -> void:
 		controls.show_toast("MINIBOSS: %s" % boss_name.to_upper(), Color(1.0, 0.28, 0.26), 3.0)
 
 
+func _trigger_micro_hitstop(duration_sec: float) -> void:
+	_micro_hitstop_token += 1
+	var token: int = _micro_hitstop_token
+	Engine.time_scale = 0.08
+	var timer := get_tree().create_timer(duration_sec, true, false, true)
+	timer.timeout.connect(func() -> void:
+		if token == _micro_hitstop_token:
+			Engine.time_scale = 1.0
+	)
+
+
+func _on_player_shield_broken() -> void:
+	if sfx != null:
+		sfx.play_shield_break()
+	_trigger_micro_hitstop(0.045)
+
+
+func _on_heart_collected(heal_fraction: float) -> void:
+	if player != null:
+		player.heal_hp(player.max_hp * heal_fraction)
+	if controls != null:
+		controls.show_toast("HEART! +%d%% HP" % int(round(heal_fraction * 100.0)), Color(1.0, 0.36, 0.48), 1.8)
+
+
 func _on_miniboss_killed(boss_name: String, world_pos: Vector3) -> void:
 	run_gold += 50
 	if controls != null:
 		controls.set_gold(run_gold)
 		controls.show_toast("%s DEFEATED! +50g & FREE UPGRADE" % boss_name.to_upper(), Color(1.0, 0.84, 0.24), 3.4)
 	if pickup_pool != null:
-		pickup_pool.spawn_gold(world_pos.x, world_pos.z, 25)
+		pickup_pool.spawn_gold_arc(world_pos, player.global_position)
+	_trigger_micro_hitstop(0.050)
 	call_deferred("_grant_miniboss_free_upgrade")
 
 
@@ -465,14 +514,19 @@ func _grant_miniboss_free_upgrade() -> void:
 func _on_enemy_killed(world_pos: Vector3) -> void:
 	_kills += 1
 	var xp_val: int = UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)
-	if enemy_pool.last_killed_is_elite or enemy_pool.last_killed_is_miniboss:
+	var is_big_kill: bool = enemy_pool.last_killed_is_elite or enemy_pool.last_killed_is_miniboss
+	if is_big_kill:
 		xp_val *= 10
 	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
 	var gold_val: int = ObjectiveConfig.gold_per_kill(enemy_pool.elapsed_time)
-	pickup_pool.spawn_gold(world_pos.x, world_pos.z, gold_val)
+	run_gold += gold_val
+	controls.set_gold(run_gold)
+	pickup_pool.spawn_gold_arc(world_pos, player.global_position)
 	sfx.play_enemy_kill()
 	player.add_screen_shake(0.20, 0.11)
-	if _hitstop_cooldown <= 0.0:
+	if is_big_kill:
+		_trigger_micro_hitstop(0.050)
+	elif _hitstop_cooldown <= 0.0:
 		_hitstop_timer = 0.022
 		_hitstop_cooldown = 0.14
 	controls.set_kills(_kills)
@@ -588,6 +642,7 @@ func _try_trigger_level_up() -> void:
 			_xp -= _xp_to_next
 			_level += 1
 			_xp_to_next = UpgradeConfig.xp_for_level(_level)
+			player.on_level_up(_level)
 			sfx.play_level_up()
 			controls.set_xp(_level, _xp, _xp_to_next)
 			continue
@@ -595,8 +650,11 @@ func _try_trigger_level_up() -> void:
 		_xp -= _xp_to_next
 		_level += 1
 		_xp_to_next = UpgradeConfig.xp_for_level(_level)
+		player.on_level_up(_level)
 		_level_up_paused = true
 		_hitstop_timer = 0.0
+		_micro_hitstop_token += 1
+		Engine.time_scale = 1.0
 		player.set_physics_process(false)
 		damage_numbers.paused = true
 		controls.reset_touch_state()
@@ -652,6 +710,10 @@ func restart_game() -> void:
 	_hitstop_timer = 0.0
 	_hitstop_cooldown = 0.0
 	_burst_cooldown = 0.0
+	_pity_heart_dropped = false
+	_rear_warning_cooldown = 0.0
+	_micro_hitstop_token += 1
+	Engine.time_scale = 1.0
 
 	player.reset_player()
 	player.set_physics_process(true)
@@ -680,6 +742,8 @@ func restart_game() -> void:
 	controls.set_miniboss_bar(false, "", 0.0, 1.0)
 	controls.reset_speed_hud()
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_shield(player.get_shield(), player.get_max_shield())
+	controls.set_rear_threats(_rear_threat_angles, _rear_threat_urgencies, 0)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(0, 0)
 	controls.set_run_timer(0.0)
@@ -742,6 +806,35 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 	if projectile_pool != null:
 		aura_r = projectile_pool.get_kill_aura_radius()
 
+	var super_gem_count: int = 0
+	if pickup_pool != null and not paused_ui:
+		super_gem_count = pickup_pool.get_super_gem_positions(_mm_super_gem_pos)
+
+	if not paused_ui and enemy_pool != null:
+		var cam: Camera3D = player.get_camera()
+		if cam != null:
+			var cam_basis: Basis = cam.global_transform.basis
+			var cam_fwd_xz := Vector3(-cam_basis.z.x, 0.0, -cam_basis.z.z)
+			var cam_right_xz := Vector3(cam_basis.x.x, 0.0, cam_basis.x.z)
+			var threat_count: int = enemy_pool.get_rear_threats(
+				player.global_position,
+				cam_fwd_xz,
+				cam_right_xz,
+				_rear_threat_angles,
+				_rear_threat_urgencies
+			)
+			controls.set_rear_threats(_rear_threat_angles, _rear_threat_urgencies, threat_count)
+			var has_urgent: bool = false
+			for ti: int in range(threat_count):
+				if _rear_threat_urgencies[ti] >= 0.8:
+					has_urgent = true
+					break
+			if has_urgent and _rear_warning_cooldown <= 0.0 and sfx != null:
+				sfx.play_rear_warning()
+				_rear_warning_cooldown = 0.85
+	else:
+		controls.set_rear_threats(_rear_threat_angles, _rear_threat_urgencies, 0)
+
 	controls.set_radar_frame_state(
 		player.global_position,
 		player.get_camera_yaw(),
@@ -760,5 +853,7 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 		portal_active,
 		delta,
 		mb_pos,
-		mb_active
+		mb_active,
+		_mm_super_gem_pos,
+		super_gem_count
 	)

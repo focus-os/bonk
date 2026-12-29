@@ -57,6 +57,15 @@ var _enemy_positions := PackedVector3Array()
 var _enemy_count: int = 0
 
 
+const SUPER_GEM_COL := Color(0.76, 0.34, 1.0, 0.98)
+const MAX_SUPER_GEMS: int = 64
+
+var _super_gem_pos := PackedVector3Array()
+var _super_gem_count: int = 0
+var _super_gem_poly_out := PackedVector2Array()
+var _super_gem_poly_in := PackedVector2Array()
+
+
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_atlas = MinimapBaker.bake_icon_atlas()
@@ -64,6 +73,9 @@ func _init() -> void:
 	_shrine_done.resize(16)
 	_chest_pos.resize(32)
 	_chest_opened.resize(32)
+	_super_gem_pos.resize(MAX_SUPER_GEMS)
+	_super_gem_poly_out.resize(4)
+	_super_gem_poly_in.resize(4)
 	_mm_buf.resize(MAX_ENEMIES * 12)
 	_setup_bg_and_swarm()
 
@@ -128,7 +140,9 @@ func set_frame_state(
 	portal_active: bool,
 	delta: float,
 	miniboss_pos: Vector3 = Vector3.ZERO,
-	miniboss_active: bool = false
+	miniboss_active: bool = false,
+	super_gem_pos: PackedVector3Array = PackedVector3Array(),
+	super_gem_count: int = 0
 ) -> void:
 	_player_pos = player_pos
 	_cam_yaw = cam_yaw
@@ -147,6 +161,10 @@ func set_frame_state(
 	for i: int in range(_chest_count):
 		_chest_pos[i] = chest_pos[i]
 		_chest_opened[i] = chest_opened[i]
+
+	_super_gem_count = mini(super_gem_count, mini(_super_gem_pos.size(), super_gem_pos.size()))
+	for i: int in range(_super_gem_count):
+		_super_gem_pos[i] = super_gem_pos[i]
 
 	_portal_pos = portal_pos
 	_portal_valid = portal_valid
@@ -308,6 +326,22 @@ func _draw() -> void:
 			continue
 		var cp: Vector2 = center + rel
 		draw_texture_rect_region(_atlas, Rect2(cp.x - 4.5, cp.y - 4.5, 9.0, 9.0), MinimapBaker.RECT_CHEST, CHEST_COL)
+
+	# 2b. Super-Gems (>= 50 XP, rim-clamped violet diamonds).
+	for i: int in range(_super_gem_count):
+		var grel: Vector2 = _world_to_radar(_super_gem_pos[i], px_per_m, c_rot, s_rot)
+		var gcl: Vector2 = clamp_rounded_rim(grel, rim_half, rim_cr)
+		var gp: Vector2 = center + gcl
+		_super_gem_poly_out[0] = gp + Vector2(0.0, -5.5)
+		_super_gem_poly_out[1] = gp + Vector2(5.5, 0.0)
+		_super_gem_poly_out[2] = gp + Vector2(0.0, 5.5)
+		_super_gem_poly_out[3] = gp + Vector2(-5.5, 0.0)
+		_super_gem_poly_in[0] = gp + Vector2(0.0, -3.7)
+		_super_gem_poly_in[1] = gp + Vector2(3.7, 0.0)
+		_super_gem_poly_in[2] = gp + Vector2(0.0, 3.7)
+		_super_gem_poly_in[3] = gp + Vector2(-3.7, 0.0)
+		draw_colored_polygon(_super_gem_poly_out, Color(0.08, 0.02, 0.14, 0.94))
+		draw_colored_polygon(_super_gem_poly_in, SUPER_GEM_COL)
 
 	# 3. Shrines (active shrines clamp to rounded rim; completed show subtle dot).
 	for i: int in range(_shrine_count):

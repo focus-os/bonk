@@ -3,8 +3,9 @@ extends Node3D
 
 signal xp_collected(amount: int)
 signal gold_collected(amount: int)
+signal heart_collected(heal_fraction: float)
 
-const MAX_GEMS: int = 400
+const MAX_GEMS: int = 300
 const MAX_COINS: int = 240
 const GEM_BASE_HEIGHT: float = 0.52
 const COIN_BASE_HEIGHT: float = 0.44
@@ -15,11 +16,42 @@ const POP_DRAG: float = 5.5
 const MAGNET_ACCEL: float = 54.0
 const MAGNET_MIN_SPEED: float = 11.0
 const MAGNET_MAX_SPEED: float = 34.0
-const GOLD_VALUE_THRESHOLD: int = 10
+const GOLD_VALUE_THRESHOLD: int = 25
 
+# High-speed slidehop looting & trailing slipstream constants.
+const SLIPSTREAM_BASE_RADIUS: float = 7.0
+const SLIPSTREAM_SPEED_THRESH: float = 11.0
+const SLIPSTREAM_SPEED_SCALE: float = 0.30
+const SLIPSTREAM_TAIL_LEN: float = 14.0
+const HOMING_MIN_SPEED: float = 24.0
+const HOMING_SPEED_MULT: float = 1.45
+const HOMING_SPEED_BONUS: float = 8.0
+
+# 5-tier spatial gem merge constants (50x50 grid of 12x12 m cells over 600x600 m).
+const MERGE_GRID_DIM: int = 50
+const MERGE_CELL_SIZE: float = 12.0
+const MERGE_HALF_EXTENT: float = 300.0
+const MERGE_CELL_COUNT: int = MERGE_GRID_DIM * MERGE_GRID_DIM
+const MERGE_BUCKETS_PER_CELL: int = 4
+const MERGE_TRIGGER_COUNT: int = 4
+const SAFETY_VALVE_COUNT: int = 270
+const SUPER_GEM_XP_THRESHOLD: int = 50
+
+# Gold-spark arc & pity heart constants.
+const GOLD_ARC_DURATION: float = 0.35
+const HEART_COLLECT_RADIUS: float = 5.0
+const HEART_COLLECT_RADIUS_SQ: float = HEART_COLLECT_RADIUS * HEART_COLLECT_RADIUS
+const HEART_HEAL_FRACTION: float = 0.33
+
+const GEM_COLOR_T0 := Color(0.24, 0.70, 1.0)
+const GEM_COLOR_T1 := Color(0.28, 0.96, 0.46)
+const GEM_COLOR_T2 := Color(1.0, 0.84, 0.24)
+const GEM_COLOR_T3 := Color(1.0, 0.24, 0.28)
+const GEM_COLOR_T4 := Color(0.76, 0.34, 1.0)
 const GEM_COLOR_CYAN := Color(0.20, 0.94, 1.0)
 const GEM_COLOR_GOLD := Color(1.0, 0.835, 0.29)
 const COIN_COLOR := Color(1.0, 0.86, 0.24)
+const HEART_COLOR := Color(1.0, 0.20, 0.36)
 
 var gem_x: PackedFloat32Array = PackedFloat32Array()
 var gem_z: PackedFloat32Array = PackedFloat32Array()
@@ -32,6 +64,7 @@ var gem_phase: PackedFloat32Array = PackedFloat32Array()
 var gem_mag: PackedByteArray = PackedByteArray()
 var gem_mag_speed: PackedFloat32Array = PackedFloat32Array()
 var gem_is_gold: PackedByteArray = PackedByteArray()
+var gem_tier: PackedByteArray = PackedByteArray()
 var active_count: int = 0
 
 var coin_x: PackedFloat32Array = PackedFloat32Array()
@@ -44,7 +77,25 @@ var coin_val: PackedInt32Array = PackedInt32Array()
 var coin_phase: PackedFloat32Array = PackedFloat32Array()
 var coin_mag: PackedByteArray = PackedByteArray()
 var coin_mag_speed: PackedFloat32Array = PackedFloat32Array()
+var coin_arc_sx: PackedFloat32Array = PackedFloat32Array()
+var coin_arc_sy: PackedFloat32Array = PackedFloat32Array()
+var coin_arc_sz: PackedFloat32Array = PackedFloat32Array()
+var coin_arc_t: PackedFloat32Array = PackedFloat32Array()
 var gold_active_count: int = 0
+
+# Preallocated spatial merge buffers (zero per-frame heap allocations).
+var _merge_head: PackedInt32Array = PackedInt32Array()
+var _merge_counts: PackedInt32Array = PackedInt32Array()
+var _merge_dirty_flag: PackedByteArray = PackedByteArray()
+var _merge_dirty_buckets: PackedInt32Array = PackedInt32Array()
+var _merge_next: PackedInt32Array = PackedInt32Array()
+var _merge_pick: PackedInt32Array = PackedInt32Array()
+
+# One-time pity Heart drop state (reuses single hidden-by-default unshaded mesh).
+var _heart_active: bool = false
+var _heart_pos: Vector3 = Vector3.ZERO
+var _heart_phase: float = 0.0
+var _heart_mesh: MeshInstance3D
 
 var _gem_mmi: MultiMeshInstance3D
 var _gem_mm: MultiMesh
@@ -75,6 +126,7 @@ func _allocate() -> void:
 	gem_mag.resize(MAX_GEMS)
 	gem_mag_speed.resize(MAX_GEMS)
 	gem_is_gold.resize(MAX_GEMS)
+	gem_tier.resize(MAX_GEMS)
 	active_count = 0
 
 	coin_x.resize(MAX_COINS)
@@ -87,7 +139,22 @@ func _allocate() -> void:
 	coin_phase.resize(MAX_COINS)
 	coin_mag.resize(MAX_COINS)
 	coin_mag_speed.resize(MAX_COINS)
+	coin_arc_sx.resize(MAX_COINS)
+	coin_arc_sy.resize(MAX_COINS)
+	coin_arc_sz.resize(MAX_COINS)
+	coin_arc_t.resize(MAX_COINS)
 	gold_active_count = 0
+
+	var bucket_total: int = MERGE_CELL_COUNT * MERGE_BUCKETS_PER_CELL
+	_merge_head.resize(bucket_total)
+	_merge_head.fill(-1)
+	_merge_counts.resize(bucket_total)
+	_merge_counts.fill(0)
+	_merge_dirty_flag.resize(bucket_total)
+	_merge_dirty_flag.fill(0)
+	_merge_dirty_buckets.resize(bucket_total)
+	_merge_next.resize(MAX_GEMS)
+	_merge_pick.resize(MERGE_TRIGGER_COUNT)
 
 
 func _build_multimesh() -> void:
@@ -96,7 +163,7 @@ func _build_multimesh() -> void:
 	var gem_mat := StandardMaterial3D.new()
 	gem_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gem_mat.vertex_color_use_as_albedo = true
-	# Slightly above 1.0 gives crisp emissive-style pop for both cyan and gold crystals without cross-tinting.
+	# Slightly above 1.0 gives crisp emissive-style pop for all 5 gem tiers without cross-tinting.
 	gem_mat.albedo_color = Color(1.22, 1.22, 1.22)
 	gem_mat.roughness = 1.0
 	gem_mat.metallic = 0.0
@@ -136,6 +203,84 @@ func _build_multimesh() -> void:
 	_coin_mmi.custom_aabb = arena_aabb
 	_coin_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_coin_mmi)
+
+	var heart_mat := StandardMaterial3D.new()
+	heart_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	heart_mat.albedo_color = HEART_COLOR
+	heart_mat.roughness = 1.0
+	heart_mat.metallic = 0.0
+
+	_heart_mesh = MeshInstance3D.new()
+	_heart_mesh.name = "PityHeartPickup"
+	_heart_mesh.mesh = _build_heart_mesh()
+	_heart_mesh.material_override = heart_mat
+	_heart_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_heart_mesh.visible = false
+	add_child(_heart_mesh)
+
+
+func _build_heart_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var top := Vector3(0.0, 0.56, 0.0)
+	var bot := Vector3(0.0, -0.58, 0.0)
+	var ring: Array[Vector3] = [
+		Vector3(0.0, 0.28, 0.24),
+		Vector3(0.46, 0.22, 0.0),
+		Vector3(0.0, 0.28, -0.24),
+		Vector3(-0.46, 0.22, 0.0),
+	]
+	for k: int in range(4):
+		var a: Vector3 = ring[k]
+		var b: Vector3 = ring[(k + 1) % 4]
+		st.add_vertex(top)
+		st.add_vertex(b)
+		st.add_vertex(a)
+		st.add_vertex(bot)
+		st.add_vertex(a)
+		st.add_vertex(b)
+	st.generate_normals()
+	return st.commit()
+
+
+func _tier_for_xp(val: int) -> int:
+	if val >= 500:
+		return 4
+	if val >= 100:
+		return 3
+	if val >= 25:
+		return 2
+	if val >= 5:
+		return 1
+	return 0
+
+
+func _color_for_tier(tier: int) -> Color:
+	match tier:
+		0:
+			return GEM_COLOR_T0
+		1:
+			return GEM_COLOR_T1
+		2:
+			return GEM_COLOR_T2
+		3:
+			return GEM_COLOR_T3
+		_:
+			return GEM_COLOR_T4
+
+
+func _scale_for_tier(tier: int) -> float:
+	match tier:
+		0:
+			return 0.88
+		1:
+			return 1.00
+		2:
+			return 1.18
+		3:
+			return 1.38
+		_:
+			return 1.64
 
 
 func _build_gem_mesh() -> ArrayMesh:
@@ -233,6 +378,12 @@ func finish_warmup() -> void:
 func reset_pool() -> void:
 	active_count = 0
 	gold_active_count = 0
+	_heart_active = false
+	if _heart_mesh != null:
+		_heart_mesh.visible = false
+	_merge_head.fill(-1)
+	_merge_counts.fill(0)
+	_merge_dirty_flag.fill(0)
 	_sync_multimesh_count()
 
 
@@ -241,18 +392,22 @@ func spawn_gold(x: float, z: float, value: int) -> int:
 		return -1
 
 	if gold_active_count >= MAX_COINS:
-		var best_idx: int = 0
+		var best_idx: int = -1
 		var best_d2: float = INF
 		for i: int in range(gold_active_count):
+			if coin_mag[i] == 2:
+				continue
 			var dx: float = coin_x[i] - x
 			var dz: float = coin_z[i] - z
 			var d2: float = dx * dx + dz * dz
 			if d2 < best_d2:
 				best_d2 = d2
 				best_idx = i
-		coin_val[best_idx] += value
-		coin_pop_vy[best_idx] = maxf(coin_pop_vy[best_idx], 2.4)
-		return best_idx
+		if best_idx >= 0:
+			coin_val[best_idx] += value
+			coin_pop_vy[best_idx] = maxf(coin_pop_vy[best_idx], 2.4)
+			return best_idx
+		return -1
 
 	var idx: int = gold_active_count
 	gold_active_count += 1
@@ -268,8 +423,79 @@ func spawn_gold(x: float, z: float, value: int) -> int:
 	coin_phase[idx] = _rng.randf_range(0.0, TAU)
 	coin_mag[idx] = 0
 	coin_mag_speed[idx] = 0.0
+	coin_arc_sx[idx] = x
+	coin_arc_sy[idx] = 0.42
+	coin_arc_sz[idx] = z
+	coin_arc_t[idx] = 0.0
 	_sync_multimesh_count()
 	return idx
+
+
+func spawn_gold_arc(from_pos: Vector3, _player_pos: Vector3 = Vector3.ZERO) -> int:
+	var idx: int = -1
+	if gold_active_count < MAX_COINS:
+		idx = gold_active_count
+		gold_active_count += 1
+	else:
+		# Reuse oldest visual arc slot if full so real coins are never overwritten.
+		var oldest_t: float = -1.0
+		for i: int in range(gold_active_count):
+			if coin_mag[i] == 2 and coin_arc_t[i] > oldest_t:
+				oldest_t = coin_arc_t[i]
+				idx = i
+		if idx < 0:
+			return -1
+
+	coin_x[idx] = from_pos.x
+	coin_z[idx] = from_pos.z
+	coin_vx[idx] = _rng.randf_range(-1.4, 1.4)
+	coin_vz[idx] = _rng.randf_range(-1.4, 1.4)
+	coin_pop_y[idx] = from_pos.y + 0.65
+	coin_pop_vy[idx] = 0.0
+	coin_val[idx] = 0
+	coin_phase[idx] = _rng.randf_range(0.0, TAU)
+	coin_mag[idx] = 2
+	coin_mag_speed[idx] = _rng.randf_range(1.6, 2.8)
+	coin_arc_sx[idx] = from_pos.x
+	coin_arc_sy[idx] = from_pos.y + 0.65
+	coin_arc_sz[idx] = from_pos.z
+	coin_arc_t[idx] = 0.0
+	_sync_multimesh_count()
+	return idx
+
+
+func spawn_heart(pos: Vector3) -> void:
+	var hx: float = pos.x
+	var hz: float = pos.z
+	var max_r: float = TerrainMath.ARENA_RADIUS - 2.0
+	var r_sq: float = hx * hx + hz * hz
+	if r_sq > max_r * max_r:
+		var s: float = max_r / sqrt(r_sq)
+		hx *= s
+		hz *= s
+	_heart_pos = Vector3(hx, TerrainMath.get_height(hx, hz) + 0.85, hz)
+	_heart_phase = 0.0
+	_heart_active = true
+	if _heart_mesh != null:
+		_heart_mesh.position = _heart_pos
+		_heart_mesh.scale = Vector3.ONE
+		_heart_mesh.visible = true
+
+
+func get_super_gem_positions(out_pos: PackedVector3Array) -> int:
+	var max_out: int = out_pos.size()
+	if max_out <= 0 or active_count <= 0:
+		return 0
+	var count: int = 0
+	for i: int in range(active_count):
+		if gem_val[i] >= SUPER_GEM_XP_THRESHOLD:
+			var gx: float = gem_x[i]
+			var gz: float = gem_z[i]
+			out_pos[count] = Vector3(gx, TerrainMath.get_height(gx, gz), gz)
+			count += 1
+			if count >= max_out:
+				break
+	return count
 
 
 func _swap_pop_coin(idx: int) -> void:
@@ -286,6 +512,10 @@ func _swap_pop_coin(idx: int) -> void:
 		coin_phase[idx] = coin_phase[last]
 		coin_mag[idx] = coin_mag[last]
 		coin_mag_speed[idx] = coin_mag_speed[last]
+		coin_arc_sx[idx] = coin_arc_sx[last]
+		coin_arc_sy[idx] = coin_arc_sy[last]
+		coin_arc_sz[idx] = coin_arc_sz[last]
+		coin_arc_t[idx] = coin_arc_t[last]
 
 
 func spawn_xp(x: float, z: float, value: int) -> int:
@@ -303,8 +533,11 @@ func spawn_xp(x: float, z: float, value: int) -> int:
 			if d2 < best_d2:
 				best_d2 = d2
 				best_idx = i
-		gem_val[best_idx] += value
-		gem_is_gold[best_idx] = 1
+		var merged_val: int = gem_val[best_idx] + value
+		var merged_tier: int = _tier_for_xp(merged_val)
+		gem_val[best_idx] = merged_val
+		gem_tier[best_idx] = merged_tier
+		gem_is_gold[best_idx] = 1 if merged_tier >= 2 else 0
 		gem_pop_vy[best_idx] = maxf(gem_pop_vy[best_idx], 2.6)
 		return best_idx
 
@@ -312,6 +545,7 @@ func spawn_xp(x: float, z: float, value: int) -> int:
 	active_count += 1
 	var angle: float = _rng.randf_range(0.0, TAU)
 	var pop_spd: float = _rng.randf_range(2.2, 4.4)
+	var tier: int = _tier_for_xp(value)
 	gem_x[idx] = x
 	gem_z[idx] = z
 	gem_vx[idx] = cos(angle) * pop_spd
@@ -322,7 +556,8 @@ func spawn_xp(x: float, z: float, value: int) -> int:
 	gem_phase[idx] = _rng.randf_range(0.0, TAU)
 	gem_mag[idx] = 0
 	gem_mag_speed[idx] = 0.0
-	gem_is_gold[idx] = 1 if value >= GOLD_VALUE_THRESHOLD else 0
+	gem_tier[idx] = tier
+	gem_is_gold[idx] = 1 if tier >= 2 else 0
 	_sync_multimesh_count()
 	return idx
 
@@ -342,13 +577,181 @@ func _swap_pop(idx: int) -> void:
 		gem_mag[idx] = gem_mag[last]
 		gem_mag_speed[idx] = gem_mag_speed[last]
 		gem_is_gold[idx] = gem_is_gold[last]
+		gem_tier[idx] = gem_tier[last]
 
 
-func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> void:
+func _run_spatial_gem_merge(player_pos: Vector3) -> void:
+	if active_count < MERGE_TRIGGER_COUNT:
+		return
+
+	var dirty_count: int = 0
+	var tombstones: bool = false
+
+	# Insert non-homing Tier 0..3 gems into 50x50 (12x12 m) buckets; cascade 4-to-1 merges immediately.
+	for i: int in range(active_count):
+		if gem_mag[i] != 0 or gem_val[i] <= 0:
+			continue
+		var cur_idx: int = i
+		var cur_tier: int = int(gem_tier[cur_idx])
+		while cur_tier < MERGE_BUCKETS_PER_CELL:
+			var cx_i: int = clampi(int((gem_x[cur_idx] + MERGE_HALF_EXTENT) / MERGE_CELL_SIZE), 0, MERGE_GRID_DIM - 1)
+			var cz_i: int = clampi(int((gem_z[cur_idx] + MERGE_HALF_EXTENT) / MERGE_CELL_SIZE), 0, MERGE_GRID_DIM - 1)
+			var bucket: int = (cz_i * MERGE_GRID_DIM + cx_i) * MERGE_BUCKETS_PER_CELL + cur_tier
+
+			if _merge_dirty_flag[bucket] == 0:
+				_merge_dirty_flag[bucket] = 1
+				_merge_dirty_buckets[dirty_count] = bucket
+				dirty_count += 1
+
+			_merge_next[cur_idx] = _merge_head[bucket]
+			_merge_head[bucket] = cur_idx
+			var cnt: int = _merge_counts[bucket] + 1
+			_merge_counts[bucket] = cnt
+
+			if cnt < MERGE_TRIGGER_COUNT:
+				break
+
+			# Pop 4 gems from bucket and merge into 1 Tier k+1 gem at centroid with summed XP.
+			var head_idx: int = _merge_head[bucket]
+			var sum_x: float = 0.0
+			var sum_z: float = 0.0
+			var sum_py: float = 0.0
+			var sum_xp: int = 0
+			for p: int in range(MERGE_TRIGGER_COUNT):
+				_merge_pick[p] = head_idx
+				head_idx = _merge_next[head_idx]
+				var gidx: int = _merge_pick[p]
+				sum_x += gem_x[gidx]
+				sum_z += gem_z[gidx]
+				sum_py += gem_pop_y[gidx]
+				sum_xp += gem_val[gidx]
+			_merge_head[bucket] = head_idx
+			_merge_counts[bucket] = cnt - MERGE_TRIGGER_COUNT
+
+			var keep: int = _merge_pick[0]
+			for p: int in range(1, MERGE_TRIGGER_COUNT):
+				gem_val[_merge_pick[p]] = 0
+			tombstones = true
+
+			var new_tier: int = mini(maxi(cur_tier + 1, _tier_for_xp(sum_xp)), MERGE_BUCKETS_PER_CELL)
+			gem_x[keep] = sum_x * 0.25
+			gem_z[keep] = sum_z * 0.25
+			gem_vx[keep] = 0.0
+			gem_vz[keep] = 0.0
+			gem_pop_y[keep] = minf(sum_py * 0.25, 0.35)
+			gem_pop_vy[keep] = 2.8
+			gem_val[keep] = sum_xp
+			gem_tier[keep] = new_tier
+			gem_is_gold[keep] = 1 if new_tier >= 2 else 0
+
+			cur_idx = keep
+			cur_tier = new_tier
+
+	for d: int in range(dirty_count):
+		var b: int = _merge_dirty_buckets[d]
+		_merge_head[b] = -1
+		_merge_counts[b] = 0
+		_merge_dirty_flag[b] = 0
+
+	if tombstones:
+		var ri: int = active_count - 1
+		while ri >= 0:
+			if gem_val[ri] <= 0:
+				_swap_pop(ri)
+			ri -= 1
+
+	# Global safety valve: fold farthest non-homing Tier 0-2 gem into nearest Tier 3/4 gem (0% XP loss).
+	while active_count >= SAFETY_VALVE_COUNT:
+		var far_idx: int = -1
+		var far_d2: float = -1.0
+		for i: int in range(active_count):
+			if gem_mag[i] != 0 or gem_tier[i] >= 3:
+				continue
+			var dx: float = gem_x[i] - player_pos.x
+			var dz: float = gem_z[i] - player_pos.z
+			var d2: float = dx * dx + dz * dz
+			if d2 > far_d2:
+				far_d2 = d2
+				far_idx = i
+		if far_idx < 0:
+			break
+
+		var fx: float = gem_x[far_idx]
+		var fz: float = gem_z[far_idx]
+		var target_idx: int = -1
+		var target_d2: float = INF
+		for j: int in range(active_count):
+			if j == far_idx or gem_tier[j] < 3:
+				continue
+			var tdx: float = gem_x[j] - fx
+			var tdz: float = gem_z[j] - fz
+			var td2: float = tdx * tdx + tdz * tdz
+			if td2 < target_d2:
+				target_d2 = td2
+				target_idx = j
+		if target_idx < 0:
+			# Fallback if no Tier 3/4 gem exists yet: fold into nearest other non-homing gem.
+			for j: int in range(active_count):
+				if j == far_idx or gem_mag[j] != 0:
+					continue
+				var tdx: float = gem_x[j] - fx
+				var tdz: float = gem_z[j] - fz
+				var td2: float = tdx * tdx + tdz * tdz
+				if td2 < target_d2:
+					target_d2 = td2
+					target_idx = j
+		if target_idx < 0:
+			break
+
+		var combined_xp: int = gem_val[target_idx] + gem_val[far_idx]
+		var combined_tier: int = _tier_for_xp(combined_xp)
+		gem_val[target_idx] = combined_xp
+		gem_tier[target_idx] = combined_tier
+		gem_is_gold[target_idx] = 1 if combined_tier >= 2 else 0
+		_swap_pop(far_idx)
+
+
+func step_pickups(
+	delta: float,
+	player_pos: Vector3,
+	pickup_radius: float,
+	horiz_speed: float = 0.0,
+	vel_xz: Vector2 = Vector2.ZERO
+) -> void:
+	if _heart_active:
+		_heart_phase += delta * 4.0
+		var hdx: float = player_pos.x - _heart_pos.x
+		var hdz: float = player_pos.z - _heart_pos.z
+		if (hdx * hdx + hdz * hdz) <= HEART_COLLECT_RADIUS_SQ:
+			_heart_active = false
+			if _heart_mesh != null:
+				_heart_mesh.visible = false
+			heart_collected.emit(HEART_HEAL_FRACTION)
+		elif _heart_mesh != null:
+			var pulse: float = 1.0 + sin(_heart_phase * 1.8) * 0.12
+			_heart_mesh.position = Vector3(_heart_pos.x, _heart_pos.y + sin(_heart_phase) * 0.16, _heart_pos.z)
+			_heart_mesh.rotation.y += delta * 2.4
+			_heart_mesh.scale = Vector3(pulse, pulse, pulse)
+
 	if active_count == 0 and gold_active_count == 0:
 		return
 
-	var pickup_r_sq: float = pickup_radius * pickup_radius
+	var pickup_range_mult: float = maxf(pickup_radius / maxf(UpgradeConfig.BASE_PICKUP_RADIUS, 0.1), 0.25)
+	var r_eff: float = (SLIPSTREAM_BASE_RADIUS + SLIPSTREAM_SPEED_SCALE * maxf(0.0, horiz_speed - SLIPSTREAM_SPEED_THRESH)) * pickup_range_mult
+	var r_eff_sq: float = r_eff * r_eff
+	var v_home: float = maxf(HOMING_MIN_SPEED, HOMING_SPEED_MULT * horiz_speed + HOMING_SPEED_BONUS)
+
+	var vel_sq: float = vel_xz.x * vel_xz.x + vel_xz.y * vel_xz.y
+	var has_tail: bool = vel_sq > 0.01
+	var seg_x: float = 0.0
+	var seg_z: float = 0.0
+	var seg_len_sq: float = 0.0
+	if has_tail:
+		var inv_vel: float = 1.0 / sqrt(vel_sq)
+		seg_x = -vel_xz.x * inv_vel * SLIPSTREAM_TAIL_LEN
+		seg_z = -vel_xz.y * inv_vel * SLIPSTREAM_TAIL_LEN
+		seg_len_sq = seg_x * seg_x + seg_z * seg_z
+
 	var drag_factor: float = exp(-POP_DRAG * delta)
 	var max_arena_r: float = TerrainMath.ARENA_RADIUS - 1.5
 	var max_arena_r_sq: float = max_arena_r * max_arena_r
@@ -361,12 +764,22 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 		var dz: float = player_pos.z - gz
 		var dist_sq: float = dx * dx + dz * dz
 
-		if gem_mag[i] == 0 and dist_sq <= pickup_r_sq:
-			gem_mag[i] = 1
-			gem_mag_speed[i] = MAGNET_MIN_SPEED
+		if gem_mag[i] == 0:
+			var cp_dist_sq: float = dist_sq
+			if has_tail:
+				var ap_x: float = gx - player_pos.x
+				var ap_z: float = gz - player_pos.z
+				var t_seg: float = clampf((ap_x * seg_x + ap_z * seg_z) / seg_len_sq, 0.0, 1.0)
+				var qx: float = player_pos.x + seg_x * t_seg - gx
+				var qz: float = player_pos.z + seg_z * t_seg - gz
+				cp_dist_sq = qx * qx + qz * qz
+			if cp_dist_sq <= r_eff_sq:
+				# Permanently latch sticky homing (never un-latches over cliffs).
+				gem_mag[i] = 1
+				gem_mag_speed[i] = v_home
 
 		if gem_mag[i] == 1:
-			var speed: float = minf(gem_mag_speed[i] + MAGNET_ACCEL * delta, MAGNET_MAX_SPEED)
+			var speed: float = v_home
 			gem_mag_speed[i] = speed
 			var dist: float = sqrt(maxf(dist_sq, 0.0001))
 			var step_dist: float = speed * delta
@@ -378,7 +791,8 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 				continue
 			gx += (dx / dist) * step_dist
 			gz += (dz / dist) * step_dist
-			gem_pop_y[i] = lerpf(gem_pop_y[i], 0.45, 1.0 - exp(-10.0 * delta))
+			var target_py: float = maxf(0.45, player_pos.y - TerrainMath.get_height(gx, gz) + 0.45)
+			gem_pop_y[i] = lerpf(gem_pop_y[i], target_py, 1.0 - exp(-10.0 * delta))
 			gem_pop_vy[i] = 0.0
 		else:
 			var vx: float = gem_vx[i] * drag_factor
@@ -410,33 +824,63 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 		gem_phase[i] += delta * (7.0 if gem_mag[i] == 1 else 3.4)
 		i -= 1
 
+	_run_spatial_gem_merge(player_pos)
+
 	if _gem_mm != null:
 		for gi: int in range(active_count):
 			var px: float = gem_x[gi]
 			var pz: float = gem_z[gi]
 			var ph: float = gem_phase[gi]
-			var is_gold: bool = gem_is_gold[gi] == 1
+			var tier: int = int(gem_tier[gi])
 			var ground_y: float = TerrainMath.get_height(px, pz)
 			var bob: float = sin(ph) * 0.14
-			var scale_val: float = 1.28 if is_gold else 0.94
+			var scale_val: float = _scale_for_tier(tier)
 			var basis := Basis.from_euler(Vector3(0.0, ph * 0.95, 0.16)).scaled(Vector3(scale_val, scale_val, scale_val))
 			_gem_mm.set_instance_transform(gi, Transform3D(basis, Vector3(px, ground_y + GEM_BASE_HEIGHT + gem_pop_y[gi] + bob, pz)))
-			_gem_mm.set_instance_color(gi, GEM_COLOR_GOLD if is_gold else GEM_COLOR_CYAN)
+			_gem_mm.set_instance_color(gi, _color_for_tier(tier))
 
 	var ci: int = gold_active_count - 1
 	while ci >= 0:
+		var cmode: int = int(coin_mag[ci])
+		if cmode == 2:
+			var t_next: float = coin_arc_t[ci] + delta
+			if t_next >= GOLD_ARC_DURATION:
+				_swap_pop_coin(ci)
+				ci -= 1
+				continue
+			coin_arc_t[ci] = t_next
+			var u: float = t_next / GOLD_ARC_DURATION
+			var inv_u: float = 1.0 - u
+			var arc_h: float = coin_mag_speed[ci] * 4.0 * u * inv_u
+			coin_x[ci] = lerpf(coin_arc_sx[ci], player_pos.x, u) + coin_vx[ci] * u * inv_u
+			coin_z[ci] = lerpf(coin_arc_sz[ci], player_pos.z, u) + coin_vz[ci] * u * inv_u
+			coin_pop_y[ci] = lerpf(coin_arc_sy[ci], player_pos.y + 1.1, u) + arc_h
+			coin_phase[ci] += delta * 14.0
+			ci -= 1
+			continue
+
 		var cx: float = coin_x[ci]
 		var cz: float = coin_z[ci]
 		var cdx: float = player_pos.x - cx
 		var cdz: float = player_pos.z - cz
 		var cdist_sq: float = cdx * cdx + cdz * cdz
 
-		if coin_mag[ci] == 0 and cdist_sq <= pickup_r_sq:
-			coin_mag[ci] = 1
-			coin_mag_speed[ci] = MAGNET_MIN_SPEED
+		if cmode == 0:
+			var ccp_dist_sq: float = cdist_sq
+			if has_tail:
+				var cap_x: float = cx - player_pos.x
+				var cap_z: float = cz - player_pos.z
+				var ct_seg: float = clampf((cap_x * seg_x + cap_z * seg_z) / seg_len_sq, 0.0, 1.0)
+				var cqx: float = player_pos.x + seg_x * ct_seg - cx
+				var cqz: float = player_pos.z + seg_z * ct_seg - cz
+				ccp_dist_sq = cqx * cqx + cqz * cqz
+			if ccp_dist_sq <= r_eff_sq:
+				coin_mag[ci] = 1
+				cmode = 1
+				coin_mag_speed[ci] = v_home
 
-		if coin_mag[ci] == 1:
-			var cspeed: float = minf(coin_mag_speed[ci] + MAGNET_ACCEL * delta, MAGNET_MAX_SPEED)
+		if cmode == 1:
+			var cspeed: float = v_home
 			coin_mag_speed[ci] = cspeed
 			var cdist: float = sqrt(maxf(cdist_sq, 0.0001))
 			var cstep: float = cspeed * delta
@@ -448,7 +892,8 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 				continue
 			cx += (cdx / cdist) * cstep
 			cz += (cdz / cdist) * cstep
-			coin_pop_y[ci] = lerpf(coin_pop_y[ci], 0.45, 1.0 - exp(-10.0 * delta))
+			var c_target_py: float = maxf(0.45, player_pos.y - TerrainMath.get_height(cx, cz) + 0.45)
+			coin_pop_y[ci] = lerpf(coin_pop_y[ci], c_target_py, 1.0 - exp(-10.0 * delta))
 			coin_pop_vy[ci] = 0.0
 		else:
 			var cvx: float = coin_vx[ci] * drag_factor
@@ -477,7 +922,7 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 
 		coin_x[ci] = cx
 		coin_z[ci] = cz
-		coin_phase[ci] += delta * (8.5 if coin_mag[ci] == 1 else 4.2)
+		coin_phase[ci] += delta * (8.5 if cmode == 1 else 4.2)
 		ci -= 1
 
 	if _coin_mm != null:
@@ -485,9 +930,14 @@ func step_pickups(delta: float, player_pos: Vector3, pickup_radius: float) -> vo
 			var cpx: float = coin_x[gci]
 			var cpz: float = coin_z[gci]
 			var cph: float = coin_phase[gci]
-			var cground_y: float = TerrainMath.get_height(cpx, cpz)
-			var cbob: float = sin(cph) * 0.12
 			var cbasis := Basis.from_euler(Vector3(0.0, cph * 1.15, 0.0))
-			_coin_mm.set_instance_transform(gci, Transform3D(cbasis, Vector3(cpx, cground_y + COIN_BASE_HEIGHT + coin_pop_y[gci] + cbob, cpz)))
+			if coin_mag[gci] == 2:
+				var arc_s: float = 0.78
+				cbasis = cbasis.scaled(Vector3(arc_s, arc_s, arc_s))
+				_coin_mm.set_instance_transform(gci, Transform3D(cbasis, Vector3(cpx, coin_pop_y[gci], cpz)))
+			else:
+				var cground_y: float = TerrainMath.get_height(cpx, cpz)
+				var cbob: float = sin(cph) * 0.12
+				_coin_mm.set_instance_transform(gci, Transform3D(cbasis, Vector3(cpx, cground_y + COIN_BASE_HEIGHT + coin_pop_y[gci] + cbob, cpz)))
 
 	_sync_multimesh_count()
