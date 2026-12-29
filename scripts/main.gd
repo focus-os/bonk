@@ -222,7 +222,11 @@ func _process(delta: float) -> void:
 			_feed_minimap_state(delta, speed_for_fx, paused_ui)
 	if _warmup_layer == null or _warmup_frames_left == 0:
 		if projectile_pool != null and player != null:
-			projectile_pool.sync_kill_aura_visual(player.global_position, player.is_grounded(), delta)
+			projectile_pool.sync_kill_aura_visual(
+				player.get_global_transform_interpolated().origin,
+				player.is_grounded(),
+				delta
+			)
 	if _warmup_layer == null:
 		return
 	if _warmup_frames_left > 0:
@@ -598,6 +602,11 @@ func restart_game() -> void:
 	player.set_physics_process(true)
 	enemy_pool.reset_pool()
 	projectile_pool.reset_pool()
+	projectile_pool.sync_kill_aura_visual(
+		player.get_global_transform_interpolated().origin,
+		player.is_grounded(),
+		1.0
+	)
 	pickup_pool.reset_pool()
 	vfx_pool.reset_pool()
 	if sfx != null:

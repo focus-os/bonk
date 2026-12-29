@@ -415,6 +415,7 @@ func _build_kill_aura() -> void:
 	_aura_mesh.mesh = KillAura.build_circle_quad_mesh()
 	_aura_mesh.material_override = _aura_mat
 	_aura_mesh.top_level = true
+	_aura_mesh.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_aura_mesh.visible = kill_aura_level > 0
 	_aura_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_aura_mesh)
@@ -426,6 +427,7 @@ func _build_kill_aura() -> void:
 	_aura_rim_mesh.mesh = KillAura.build_wispy_rim_mesh()
 	_aura_rim_mesh.material_override = _aura_rim_mat
 	_aura_rim_mesh.top_level = true
+	_aura_rim_mesh.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_aura_rim_mesh.visible = kill_aura_level > 0
 	_aura_rim_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_aura_rim_mesh)
@@ -875,7 +877,7 @@ func sync_kill_aura_visual(
 		else:
 			target_up = target_up.normalized()
 
-	var n_weight: float = minf(1.0, KILL_AURA_NORMAL_LERP_SPEED * maxf(delta, 0.0))
+	var n_weight: float = 1.0 - exp(-KILL_AURA_NORMAL_LERP_SPEED * maxf(delta, 0.0))
 	_aura_smoothed_normal = _aura_smoothed_normal.slerp(target_up, n_weight).normalized()
 
 	var center_pos := Vector3(player_pos.x, player_pos.y + KILL_AURA_HEIGHT_OFFSET, player_pos.z)
@@ -911,15 +913,11 @@ func _step_kill_aura(
 	dt: float,
 	player_pos: Vector3,
 	enemy_pool: EnemyPool,
-	is_grounded: bool = true,
-	floor_normal: Vector3 = Vector3.UP,
-	sync_visual: bool = true
+	_is_grounded: bool = true,
+	_floor_normal: Vector3 = Vector3.UP,
+	_sync_visual: bool = false
 ) -> void:
 	if kill_aura_level <= 0:
-		if _aura_mesh != null:
-			_aura_mesh.visible = false
-		if _aura_rim_mesh != null:
-			_aura_rim_mesh.visible = false
 		return
 
 	# Advance smooth rotation of the pixelated double ring (and its 3-gap dashed inner ring).
@@ -927,7 +925,7 @@ func _step_kill_aura(
 	if _aura_pulse_flash > 0.0:
 		_aura_pulse_flash = maxf(_aura_pulse_flash - dt, 0.0)
 
-	# Pulse damage tick.
+	# Pulse damage tick. Visual transforms are synced exclusively in _process().
 	_aura_pulse_timer -= dt
 	if _aura_pulse_timer <= 0.0:
 		_aura_pulse_timer += _aura_pulse_interval
@@ -935,9 +933,6 @@ func _step_kill_aura(
 			_aura_pulse_timer = _aura_pulse_interval
 		_aura_pulse_flash = KILL_AURA_PULSE_FLASH_TIME
 		_execute_kill_aura_pulse(player_pos, enemy_pool)
-
-	if sync_visual:
-		sync_kill_aura_visual(player_pos, is_grounded, dt, floor_normal)
 
 
 func _execute_kill_aura_pulse(player_pos: Vector3, enemy_pool: EnemyPool) -> void:

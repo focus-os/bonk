@@ -2,7 +2,7 @@ class_name SpeedlineRing
 extends Control
 
 const SEGMENTS: int = 16
-const INNER_R: float = 0.86
+const INNER_R: float = 0.79
 const OUTER_R: float = 1.45
 const SPEED_START: float = 24.0
 const SPEED_RANGE: float = 22.0
