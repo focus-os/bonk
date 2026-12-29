@@ -3,7 +3,7 @@ extends Node
 
 const ASPECT_16_10: float = 1.6
 const ASPECT_20_9: float = 20.0 / 9.0
-const BASE_FOV_16_10: float = 72.0
+const BASE_FOV_16_10: float = 78.0
 const BASE_FOV_20_9: float = 68.0
 const FOV_SPEED_DEADZONE: float = 12.0
 const FOV_SPEED_RANGE: float = 34.0

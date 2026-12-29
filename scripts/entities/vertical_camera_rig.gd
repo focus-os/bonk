@@ -4,11 +4,18 @@ extends Node3D
 const SHOULDER_X: float = 0.55
 const SHOULDER_MARGIN: float = 0.12
 const BOOM_BASE: float = 4.60
+const BOOM_BASE_TABLET: float = 5.90
 const BOOM_DOWN_EXTRA: float = 0.70
 const BOOM_MARGIN: float = 0.18
 const BOOM_RAY_MARGIN: float = 0.22
 const SPINE_BASE_Y: float = 1.55
+const SPINE_BASE_Y_TABLET: float = 1.70
 const SPINE_DOWN_EXTRA_Y: float = 0.55
+const ASPECT_TABLET: float = 1.65
+const ASPECT_PHONE: float = 2.15
+const DIST_SCALE_MIN: float = 0.80
+const DIST_SCALE_MAX: float = 1.30
+const DIST_SCALE_DEFAULT: float = 1.0
 const SPHERE_RADIUS: float = 0.32
 const MIN_PITCH_DEG: float = -72.0
 const MAX_PITCH_DEG: float = 58.0
@@ -28,6 +35,7 @@ var _player: Node3D = null
 var _terrain_ruin_mask: int = 1
 var _yaw: float = 0.0
 var _pitch: float = deg_to_rad(-22.0)
+var _distance_scale: float = DIST_SCALE_DEFAULT
 var _desired_boom: float = BOOM_BASE
 var _safe_boom: float = BOOM_BASE
 var _cur_boom: float = BOOM_BASE
@@ -141,18 +149,38 @@ func set_angles(yaw: float, pitch: float) -> void:
 		_pitch_pivot.rotation = Vector3(_pitch, 0.0, 0.0)
 
 
+func set_distance_scale(scale: float) -> void:
+	_distance_scale = clampf(scale, DIST_SCALE_MIN, DIST_SCALE_MAX)
+
+
+func _get_aspect_framing() -> Vector2:
+	var aspect: float = 1.6
+	var vp: Viewport = get_viewport() if is_inside_tree() else null
+	if vp == null and _camera != null:
+		vp = _camera.get_viewport()
+	if vp != null:
+		var sz: Vector2 = vp.get_visible_rect().size
+		if sz.y > 1.0:
+			aspect = sz.x / sz.y
+	var t: float = clampf((aspect - ASPECT_TABLET) / (ASPECT_PHONE - ASPECT_TABLET), 0.0, 1.0)
+	var base_boom: float = lerpf(BOOM_BASE_TABLET, BOOM_BASE, t)
+	var base_pivot_y: float = lerpf(SPINE_BASE_Y_TABLET, SPINE_BASE_Y, t)
+	return Vector2(base_boom, base_pivot_y)
+
+
 func snap_after_teleport() -> void:
 	if _player == null:
 		return
 	var down_t: float = clampf((-rad_to_deg(_pitch) - 15.0) / 55.0, 0.0, 1.0)
-	_desired_boom = BOOM_BASE + BOOM_DOWN_EXTRA * down_t
+	var framing: Vector2 = _get_aspect_framing()
+	_desired_boom = framing.x * _distance_scale + BOOM_DOWN_EXTRA * down_t
 	_safe_boom = _desired_boom
 	_cur_boom = _desired_boom
 	_boom_vel = 0.0
 	_unblock_hold = 0.0
 	_safe_sh_x = SHOULDER_X
 	_cur_sh_x = SHOULDER_X
-	_rig_pos = _player.global_position + Vector3(0.0, SPINE_BASE_Y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
+	_rig_pos = _player.global_position + Vector3(0.0, framing.y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
 	_initialized = true
 	_apply_rig_transform()
 
@@ -168,8 +196,9 @@ func _physics_process(_delta: float) -> void:
 		return
 
 	var down_t: float = clampf((-rad_to_deg(_pitch) - 15.0) / 55.0, 0.0, 1.0)
-	_desired_boom = BOOM_BASE + BOOM_DOWN_EXTRA * down_t
-	var raw_spine: Vector3 = _player.global_position + Vector3(0.0, SPINE_BASE_Y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
+	var framing: Vector2 = _get_aspect_framing()
+	_desired_boom = framing.x * _distance_scale + BOOM_DOWN_EXTRA * down_t
+	var raw_spine: Vector3 = _player.global_position + Vector3(0.0, framing.y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
 	var spine: Vector3 = raw_spine
 	var b: Basis = Basis.from_euler(Vector3(_pitch, _yaw, 0.0), EULER_ORDER_YXZ)
 
@@ -261,8 +290,9 @@ func _process(delta: float) -> void:
 		return
 	var dt: float = minf(delta, 0.05)
 	var down_t: float = clampf((-rad_to_deg(_pitch) - 15.0) / 55.0, 0.0, 1.0)
+	var framing: Vector2 = _get_aspect_framing()
 	var interp_origin: Vector3 = _player.get_global_transform_interpolated().origin
-	var target: Vector3 = interp_origin + Vector3(0.0, SPINE_BASE_Y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
+	var target: Vector3 = interp_origin + Vector3(0.0, framing.y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
 
 	if not _initialized:
 		_rig_pos = target

@@ -2,14 +2,15 @@ class_name SpeedlineRing
 extends Control
 
 const SEGMENTS: int = 16
-const INNER_R: float = 0.80
+const INNER_R: float = 0.86
 const OUTER_R: float = 1.45
-const SPEED_START: float = 20.0
-const SPEED_RANGE: float = 25.0
+const SPEED_START: float = 24.0
+const SPEED_RANGE: float = 22.0
 const VIS_EPS: float = 0.01
 
 var _shader_mat: ShaderMaterial = null
 var _last_intensity: float = -1.0
+var _enabled: bool = true
 var _verts := PackedVector2Array()
 var _uvs := PackedVector2Array()
 var _colors := PackedColorArray()
@@ -91,7 +92,22 @@ func _rebuild_verts() -> void:
 	queue_redraw()
 
 
+func set_enabled(enabled: bool) -> void:
+	if _enabled == enabled:
+		return
+	_enabled = enabled
+	if not _enabled:
+		visible = false
+		if _shader_mat != null and _last_intensity != 0.0:
+			_last_intensity = 0.0
+			_shader_mat.set_shader_parameter("intensity", 0.0)
+
+
 func set_speed(horiz_spd: float) -> void:
+	if not _enabled:
+		if visible:
+			visible = false
+		return
 	var intensity: float = clampf((horiz_spd - SPEED_START) / SPEED_RANGE, 0.0, 1.0)
 	var show_ring: bool = intensity > VIS_EPS
 	var became_visible: bool = show_ring and not visible

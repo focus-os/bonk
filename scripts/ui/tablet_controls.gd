@@ -29,6 +29,11 @@ const SETTINGS_KEY_DYNAMIC_FOV: String = "dynamic_fov_scale"
 const SETTINGS_KEY_STICKY_SLIDE: String = "sticky_slide_enabled"
 const SETTINGS_KEY_AUTO_BHOP: String = "auto_bhop_enabled"
 const SETTINGS_KEY_MINIMAP_NORTH_UP: String = "minimap_north_up"
+const SETTINGS_KEY_SPEEDLINES: String = "speedlines_enabled"
+const SETTINGS_KEY_CAM_DIST_SCALE: String = "camera_distance_scale"
+const CAM_DIST_CLOSE: float = 0.85
+const CAM_DIST_MED: float = 1.0
+const CAM_DIST_FAR: float = 1.20
 const CONTROLS_SCALE_MIN: float = 0.75
 const CONTROLS_SCALE_MAX: float = 1.75
 const CONTROLS_SCALE_STEP: float = 0.05
@@ -96,6 +101,8 @@ var _dynamic_fov_scale: float = 1.0
 var _sticky_slide_enabled: bool = true
 var _auto_bhop_enabled: bool = true
 var _minimap_north_up: bool = false
+var _speedlines_enabled: bool = true
+var _cam_dist_scale: float = CAM_DIST_MED
 var _settings_open: bool = false
 var _syncing_settings_ui: bool = false
 var _last_spd_tenths: int = -1
@@ -176,6 +183,7 @@ var _settings_button: Button
 
 var _settings_root: Control
 var _settings_panel: PanelContainer
+var _settings_scroll: ScrollContainer
 var _controls_scale_slider: HSlider
 var _controls_scale_value_label: Label
 var _controls_minus_button: Button
@@ -190,6 +198,9 @@ var _bhop_auto_btn: Button
 var _bhop_manual_btn: Button
 var _minimap_heading_btn: Button
 var _minimap_north_btn: Button
+var _speedlines_on_btn: Button
+var _speedlines_off_btn: Button
+var _cam_dist_btns: Array[Button] = []
 
 var _level_up_root: Control
 var _level_up_margin: MarginContainer
@@ -345,6 +356,10 @@ func _apply_settings_to_player() -> void:
 		if juice != null:
 			juice.tilt_scale = _motion_comfort_scale
 			juice.fov_boost_scale = _dynamic_fov_scale
+	if _tracked_player.has_method("get_camera_rig"):
+		var rig: Variant = _tracked_player.call("get_camera_rig")
+		if rig != null and rig.has_method("set_distance_scale"):
+			rig.call("set_distance_scale", _cam_dist_scale)
 	if _tracked_player.has_method("set_sticky_slide_enabled"):
 		_tracked_player.call("set_sticky_slide_enabled", _sticky_slide_enabled)
 	if _tracked_player.has_method("set_auto_bhop_enabled"):
@@ -364,6 +379,8 @@ func load_settings() -> float:
 		_sticky_slide_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, true))
 		_auto_bhop_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, true))
 		_minimap_north_up = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, false))
+		_speedlines_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_SPEEDLINES, true))
+		_cam_dist_scale = clampf(float(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_CAM_DIST_SCALE, CAM_DIST_MED)), 0.80, 1.30)
 	else:
 		_controls_scale = CONTROLS_SCALE_DEFAULT
 		_motion_comfort_scale = 1.0
@@ -371,8 +388,12 @@ func load_settings() -> float:
 		_sticky_slide_enabled = true
 		_auto_bhop_enabled = true
 		_minimap_north_up = false
+		_speedlines_enabled = true
+		_cam_dist_scale = CAM_DIST_MED
 	if _minimap_overlay != null:
 		_minimap_overlay.set_north_up(_minimap_north_up)
+	if _speedline_ring != null:
+		_speedline_ring.set_enabled(_speedlines_enabled)
 	_apply_settings_to_player()
 	_sync_settings_ui()
 	return _controls_scale
@@ -388,6 +409,8 @@ func save_settings() -> Error:
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, _sticky_slide_enabled)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, _auto_bhop_enabled)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, _minimap_north_up)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_SPEEDLINES, _speedlines_enabled)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_CAM_DIST_SCALE, _cam_dist_scale)
 	return TouchLayoutManager.save_config_atomic(cfg, SETTINGS_PATH)
 
 
@@ -454,6 +477,23 @@ func set_minimap_north_up(north_up: bool, persist: bool = true) -> void:
 	_minimap_north_up = north_up
 	if _minimap_overlay != null:
 		_minimap_overlay.set_north_up(north_up)
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+
+
+func set_speedlines_enabled(enabled: bool, persist: bool = true) -> void:
+	_speedlines_enabled = enabled
+	if _speedline_ring != null:
+		_speedline_ring.set_enabled(enabled)
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+
+
+func set_camera_distance_scale(dist_scale: float, persist: bool = true) -> void:
+	_cam_dist_scale = clampf(dist_scale, 0.80, 1.30)
+	_apply_settings_to_player()
 	if persist:
 		save_settings()
 	_sync_settings_ui()
@@ -917,7 +957,7 @@ func _build_top_center_hud() -> void:
 	_top_center_box.name = "TopCenterHud"
 	_top_center_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	_top_center_box.add_theme_constant_override("separation", 5)
+	_top_center_box.add_theme_constant_override("separation", 13)
 
 	_hp_bar_container = PanelContainer.new()
 	_hp_bar_container.name = "HpBarContainer"
@@ -1277,6 +1317,20 @@ func _build_settings_overlay() -> void:
 	title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.34, 1.0))
 	vbox.add_child(title)
 
+	_settings_scroll = ScrollContainer.new()
+	_settings_scroll.name = "SettingsScroll"
+	_settings_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_settings_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	_settings_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_settings_scroll.follow_focus = true
+
+	var content_vbox := VBoxContainer.new()
+	content_vbox.name = "SettingsContentVBox"
+	content_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content_vbox.add_theme_constant_override("separation", 7)
+	_settings_scroll.add_child(content_vbox)
+	vbox.add_child(_settings_scroll)
+
 	var header_row := HBoxContainer.new()
 	header_row.add_theme_constant_override("separation", 8)
 
@@ -1295,7 +1349,7 @@ func _build_settings_overlay() -> void:
 	_controls_scale_value_label.add_theme_font_size_override("font_size", 16)
 	_controls_scale_value_label.add_theme_color_override("font_color", Color(0.38, 0.92, 1.0, 1.0))
 	header_row.add_child(_controls_scale_value_label)
-	vbox.add_child(header_row)
+	content_vbox.add_child(header_row)
 
 	var slider_row := HBoxContainer.new()
 	slider_row.add_theme_constant_override("separation", 8)
@@ -1368,7 +1422,7 @@ func _build_settings_overlay() -> void:
 		set_controls_scale(_controls_scale + CONTROLS_SCALE_STEP, true)
 	)
 	slider_row.add_child(_controls_plus_button)
-	vbox.add_child(slider_row)
+	content_vbox.add_child(slider_row)
 
 	# Motion Comfort (100% / 50% / 0% -> CameraJuice.tilt_scale)
 	var comfort_row := _make_option_row("Motion Comfort")
@@ -1381,7 +1435,7 @@ func _build_settings_overlay() -> void:
 		)
 		comfort_row.add_child(btn)
 		_comfort_btns.append(btn)
-	vbox.add_child(comfort_row)
+	content_vbox.add_child(comfort_row)
 
 	# Dynamic FOV (100% / 50% / 0% -> CameraJuice.fov_boost_scale)
 	var fov_row := _make_option_row("Dynamic FOV")
@@ -1394,7 +1448,7 @@ func _build_settings_overlay() -> void:
 		)
 		fov_row.add_child(btn)
 		_fov_btns.append(btn)
-	vbox.add_child(fov_row)
+	content_vbox.add_child(fov_row)
 
 	# Slide Mode (Sticky / Hold)
 	var slide_row := _make_option_row("Slide Mode")
@@ -1408,7 +1462,7 @@ func _build_settings_overlay() -> void:
 		set_sticky_slide_enabled(false, true)
 	)
 	slide_row.add_child(_slide_hold_btn)
-	vbox.add_child(slide_row)
+	content_vbox.add_child(slide_row)
 
 	# B-Hop Mode (Hold Auto / Manual Tap)
 	var bhop_row := _make_option_row("B-Hop Mode")
@@ -1422,7 +1476,7 @@ func _build_settings_overlay() -> void:
 		set_auto_bhop_enabled(false, true)
 	)
 	bhop_row.add_child(_bhop_manual_btn)
-	vbox.add_child(bhop_row)
+	content_vbox.add_child(bhop_row)
 
 	# Minimap Mode (Heading-Up default / North-Up)
 	var minimap_row := _make_option_row("Minimap")
@@ -1436,7 +1490,34 @@ func _build_settings_overlay() -> void:
 		set_minimap_north_up(true, true)
 	)
 	minimap_row.add_child(_minimap_north_btn)
-	vbox.add_child(minimap_row)
+	content_vbox.add_child(minimap_row)
+
+	# Speedlines (On default / Off -> SpeedlineRing.set_enabled)
+	var speedlines_row := _make_option_row("Speedlines")
+	_speedlines_on_btn = _make_toggle_chip("On", 64.0)
+	_speedlines_on_btn.pressed.connect(func() -> void:
+		set_speedlines_enabled(true, true)
+	)
+	speedlines_row.add_child(_speedlines_on_btn)
+	_speedlines_off_btn = _make_toggle_chip("Off", 64.0)
+	_speedlines_off_btn.pressed.connect(func() -> void:
+		set_speedlines_enabled(false, true)
+	)
+	speedlines_row.add_child(_speedlines_off_btn)
+	content_vbox.add_child(speedlines_row)
+
+	# Cam Dist (Close 0.85 / Med 1.0 / Far 1.20 -> VerticalCameraRig.set_distance_scale)
+	var cam_dist_row := _make_option_row("Cam Dist")
+	_cam_dist_btns.clear()
+	for entry: Array in [[CAM_DIST_CLOSE, "Close"], [CAM_DIST_MED, "Med"], [CAM_DIST_FAR, "Far"]]:
+		var dist_v: float = float(entry[0])
+		var btn: Button = _make_toggle_chip(str(entry[1]), 64.0)
+		btn.pressed.connect(func() -> void:
+			set_camera_distance_scale(dist_v, true)
+		)
+		cam_dist_row.add_child(btn)
+		_cam_dist_btns.append(btn)
+	content_vbox.add_child(cam_dist_row)
 
 	var actions_row := HBoxContainer.new()
 	actions_row.add_theme_constant_override("separation", 10)
@@ -1461,6 +1542,8 @@ func _build_settings_overlay() -> void:
 		set_sticky_slide_enabled(true, true)
 		set_auto_bhop_enabled(true, true)
 		set_minimap_north_up(false, true)
+		set_speedlines_enabled(true, true)
+		set_camera_distance_scale(CAM_DIST_MED, true)
 	)
 	actions_row.add_child(_controls_reset_button)
 
@@ -1542,6 +1625,11 @@ func _sync_settings_ui() -> void:
 	_style_toggle_chip(_bhop_manual_btn, not _auto_bhop_enabled)
 	_style_toggle_chip(_minimap_heading_btn, not _minimap_north_up)
 	_style_toggle_chip(_minimap_north_btn, _minimap_north_up)
+	_style_toggle_chip(_speedlines_on_btn, _speedlines_enabled)
+	_style_toggle_chip(_speedlines_off_btn, not _speedlines_enabled)
+	var dist_steps: Array[float] = [CAM_DIST_CLOSE, CAM_DIST_MED, CAM_DIST_FAR]
+	for i: int in range(mini(_cam_dist_btns.size(), dist_steps.size())):
+		_style_toggle_chip(_cam_dist_btns[i], absf(_cam_dist_scale - dist_steps[i]) < 0.05)
 	_syncing_settings_ui = false
 
 
@@ -1839,23 +1927,24 @@ func _layout_hud() -> void:
 		_stats_panel.size = stats_sz
 		stats_bottom = _stats_panel.position.y + stats_sz.y
 
-	var center_bottom: float = top_bar_bottom + 68.0
+	var center_bottom: float = top_bar_bottom + 84.0
 	if _top_center_box != null:
 		var box_w: float = clampf(avail_w * 0.24, 196.0, 260.0)
 		if _hp_bar_container != null:
 			_hp_bar_container.custom_minimum_size = Vector2(box_w, 26.0)
 		if _hp_bar_inner != null:
 			_hp_bar_inner.custom_minimum_size = Vector2(maxf(box_w - 8.0, 120.0), 18.0)
+		var center_min_h: float = maxf(_top_center_box.get_combined_minimum_size().y, 66.0)
 		var center_x: float = insets.x + (avail_w - box_w) * 0.5
 		_top_center_box.position = Vector2(center_x, top_bar_bottom + 10.0)
-		_top_center_box.size = Vector2(box_w, 58.0)
+		_top_center_box.size = Vector2(box_w, center_min_h)
 		center_bottom = _top_center_box.position.y + _top_center_box.size.y
 
 	var shrine_bottom: float = maxf(stats_bottom, center_bottom)
 	if _shrine_bar_panel != null:
 		var s_size: Vector2 = _shrine_bar_panel.get_combined_minimum_size()
 		var s_x: float = insets.x + (avail_w - s_size.x) * 0.5
-		var s_y: float = maxf(stats_bottom, center_bottom) + 12.0
+		var s_y: float = maxf(stats_bottom, center_bottom) + 20.0
 		_shrine_bar_panel.position = Vector2(s_x, s_y)
 		_shrine_bar_panel.size = s_size
 		shrine_bottom = s_y + s_size.y
@@ -1880,17 +1969,25 @@ func _layout_hud() -> void:
 	if _minimap_overlay != null:
 		var mm_sz: float = TouchLayoutManager.dp_clamped_cpx(_overlay, 120.0, 0.22, 0.27)
 		var mm_x: float = vp_size.x - insets.z - mm_sz - 14.0
-		var mm_y: float = top_right_bottom + 10.0
+		var mm_y: float = top_right_bottom + 20.0
 		_minimap_overlay.position = Vector2(mm_x, mm_y)
 		_minimap_overlay.size = Vector2(mm_sz, mm_sz)
 
 	if _settings_panel != null:
 		var panel_w: float = clampf(avail_w * 0.42, 360.0, 440.0)
+		var panel_y: float = maxf(top_bar_bottom + 54.0, insets.y + 76.0)
+		var max_panel_h: float = maxf(vp_size.y - panel_y - insets.w - 18.0, 220.0)
+		if _settings_scroll != null and _settings_scroll.get_child_count() > 0:
+			var content_ctrl: Control = _settings_scroll.get_child(0) as Control
+			if content_ctrl != null:
+				var content_h: float = content_ctrl.get_combined_minimum_size().y
+				var max_scroll_h: float = maxf(max_panel_h - 132.0, 120.0)
+				_settings_scroll.custom_minimum_size = Vector2(0.0, minf(content_h, max_scroll_h))
 		_settings_panel.custom_minimum_size = Vector2(panel_w, 0.0)
 		var panel_size: Vector2 = _settings_panel.get_combined_minimum_size()
 		panel_size.x = maxf(panel_size.x, panel_w)
+		panel_size.y = minf(panel_size.y, max_panel_h)
 		var panel_x: float = insets.x + (avail_w - panel_size.x) * 0.5
-		var panel_y: float = maxf(top_bar_bottom + 54.0, insets.y + 76.0)
 		_settings_panel.position = Vector2(panel_x, panel_y)
 		_settings_panel.size = panel_size
 
@@ -2236,7 +2333,7 @@ func set_speed_visuals(horiz_spd: float) -> void:
 	var safe_spd: float = maxf(horiz_spd, 0.0)
 	_cached_horiz_spd = safe_spd
 	if _speedline_ring != null:
-		if _settings_open or _game_over_active or _level_up_active:
+		if _settings_open or _game_over_active or _level_up_active or not _speedlines_enabled:
 			_speedline_ring.visible = false
 		else:
 			_speedline_ring.set_speed(safe_spd)
