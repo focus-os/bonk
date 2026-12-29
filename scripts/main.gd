@@ -101,7 +101,20 @@ func _ready() -> void:
 
 	controls.move_changed.connect(player.set_move_input)
 	controls.jump_pressed.connect(player.trigger_jump)
+	controls.jump_held_changed.connect(player.set_jump_held)
 	controls.slide_changed.connect(player.set_slide_held)
+	controls.slide_mode_changed.connect(player.set_sticky_slide_enabled)
+	controls.auto_bhop_changed.connect(player.set_auto_bhop_enabled)
+	controls.motion_comfort_changed.connect(func(tilt_s: float) -> void:
+		var juice: CameraJuice = player.get_camera_juice()
+		if juice != null:
+			juice.tilt_scale = tilt_s
+	)
+	controls.dynamic_fov_changed.connect(func(fov_s: float) -> void:
+		var juice: CameraJuice = player.get_camera_juice()
+		if juice != null:
+			juice.fov_boost_scale = fov_s
+	)
 	controls.look_delta.connect(player.add_look_delta)
 	controls.spawn_burst_requested.connect(_on_spawn_burst_requested)
 	controls.restart_requested.connect(restart_game)
@@ -120,6 +133,7 @@ func _ready() -> void:
 	player.run_puff_requested.connect(_on_player_run_puff)
 	player.speed_streak_requested.connect(_on_player_speed_streak)
 	player.bhop_dust_requested.connect(_on_player_bhop_dust)
+	player.sticky_slide_disarmed.connect(controls.on_sticky_slide_disarmed)
 
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)

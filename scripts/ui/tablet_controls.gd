@@ -13,10 +13,21 @@ signal mute_toggled(muted: bool)
 signal settings_closed()
 
 signal controls_scale_changed(scale: float)
+signal jump_held_changed(held: bool)
+signal motion_comfort_changed(tilt_scale: float)
+signal dynamic_fov_changed(fov_boost_scale: float)
+signal slide_mode_changed(sticky: bool)
+signal auto_bhop_changed(enabled: bool)
 
-const SETTINGS_PATH: String = "user://settings.cfg"
+const SETTINGS_PATH: String = TouchLayoutManager.CFG_PATH
+const LEGACY_SETTINGS_PATH: String = "user://settings.cfg"
 const SETTINGS_SECTION: String = "controls"
+const COMFORT_SECTION: String = "comfort"
 const SETTINGS_KEY_SCALE: String = "controls_scale"
+const SETTINGS_KEY_MOTION_COMFORT: String = "motion_comfort_scale"
+const SETTINGS_KEY_DYNAMIC_FOV: String = "dynamic_fov_scale"
+const SETTINGS_KEY_STICKY_SLIDE: String = "sticky_slide_enabled"
+const SETTINGS_KEY_AUTO_BHOP: String = "auto_bhop_enabled"
 const CONTROLS_SCALE_MIN: float = 0.75
 const CONTROLS_SCALE_MAX: float = 1.75
 const CONTROLS_SCALE_STEP: float = 0.05
@@ -28,23 +39,38 @@ const PHONE_ASPECT_THRESHOLD: float = 1.85
 const PHONE_MAX_PHYSICAL_WIDTH_INCHES: float = 7.5
 const MIN_TRUSTED_DPI: int = 140
 
-const STICK_ZONE_RATIO: float = 0.45
-const LOOK_ZONE_START_RATIO: float = 0.45
-const BASE_STICK_RADIUS: float = 68.0
-const BASE_STICK_NUB_RADIUS: float = 28.0
-const BASE_STICK_MARGIN_LEFT: float = 42.0
-const BASE_STICK_MARGIN_BOTTOM: float = 36.0
-const STICK_DEADZONE: float = 0.12
+const STICK_ZONE_RATIO: float = 0.48
+const LOOK_ZONE_START_RATIO: float = 0.48
+const JOY_DP: float = 132.0
+const JOY_MIN_H_FRAC: float = 0.180
+const JOY_MAX_H_FRAC: float = 0.300
+const BASE_STICK_MARGIN_LEFT: float = 36.0
+const BASE_STICK_MARGIN_BOTTOM: float = 30.0
+const STICK_DEADZONE: float = 0.10
+const JOY_AUTO_LOCK_DIST_MULT: float = 1.35
+const JOY_AUTO_LOCK_HALF_W_MULT: float = 0.55
 const XP_TOP_SAFE_PAD: float = 4.0
 
-const BASE_JUMP_RADIUS: float = 52.0
-const BASE_JUMP_HIT_PADDING: float = 12.0
-const BASE_JUMP_MARGIN_RIGHT: float = 32.0
-const BASE_JUMP_MARGIN_BOTTOM: float = 30.0
+const JUMP_DP: float = 68.0
+const JUMP_MIN_H_FRAC: float = 0.105
+const JUMP_MAX_H_FRAC: float = 0.165
+const BUTTON_HIT_MULT: float = 1.25
+const BASE_JUMP_MARGIN_RIGHT: float = 30.0
+const BASE_JUMP_MARGIN_BOTTOM: float = 28.0
 
-const BASE_SLIDE_RADIUS: float = 43.0
-const BASE_SLIDE_HIT_PADDING: float = 10.0
-const BASE_SLIDE_OFFSET_FROM_JUMP := Vector2(-120.0, -56.0)
+const SLIDE_DP: float = 62.0
+const SLIDE_MIN_H_FRAC: float = 0.095
+const SLIDE_MAX_H_FRAC: float = 0.150
+const BASE_SLIDE_OFFSET_DIR := Vector2(-0.906, -0.423)
+
+const TAP_SLOP_MM_SQ: float = 0.40
+const CARVE_BASE_DEG_PER_MM: float = 2.85
+const CARVE_PITCH_SCALE: float = 0.65
+const CARVE_ACCEL_MIN_MM_S: float = 90.0
+const CARVE_ACCEL_MAX_MM_S: float = 300.0
+const CARVE_ACCEL_MIN_MULT: float = 1.00
+const CARVE_ACCEL_MAX_MULT: float = 1.85
+const CARVE_SPIKE_LIMIT_MM_SQ: float = 225.0
 
 const LOOK_YAW_SENS: float = 0.0062
 const LOOK_PITCH_SENS: float = 0.0046
@@ -64,22 +90,34 @@ var _tracked_camera: Camera3D
 
 var _controls_scale: float = CONTROLS_SCALE_DEFAULT
 var _device_base_scale: float = TABLET_BASE_SCALE
+var _motion_comfort_scale: float = 1.0
+var _dynamic_fov_scale: float = 1.0
+var _sticky_slide_enabled: bool = true
+var _auto_bhop_enabled: bool = true
 var _settings_open: bool = false
 var _syncing_settings_ui: bool = false
 var _last_spd_tenths: int = -1
 
-var _stick_finger_id: int = -1
-var _stick_origin: Vector2 = Vector2.ZERO
-var _stick_current: Vector2 = Vector2.ZERO
-var _stick_output: Vector2 = Vector2.ZERO
+var _joy_id: int = -1
+var _joy_origin: Vector2 = Vector2.ZERO
+var _joy_current: Vector2 = Vector2.ZERO
+var _joy_output: Vector2 = Vector2.ZERO
+var _joy_forward_locked: bool = false
 
-var look_touch_id: int = -1
-var _look_last_pos: Vector2 = Vector2.ZERO
-var _mouse_look_active: bool = false
+var _cam_id: int = -1
+var _cam_last_pos: Vector2 = Vector2.ZERO
 
-var _jump_finger_id: int = -1
+var _jump_id: int = -1
+var _jump_origin: Vector2 = Vector2.ZERO
+var _jump_drag_mm: Vector2 = Vector2.ZERO
+var _jump_slop_passed: bool = false
 var _jump_flash_timer: float = 0.0
-var _slide_finger_id: int = -1
+
+var _slide_id: int = -1
+var _slide_origin: Vector2 = Vector2.ZERO
+var _slide_drag_mm: Vector2 = Vector2.ZERO
+var _slide_slop_passed: bool = false
+var _sticky_slide_active: bool = false
 var _slide_key_held: bool = false
 var _last_emitted_slide: bool = false
 var _damage_flash_timer: float = 0.0
@@ -142,6 +180,12 @@ var _controls_minus_button: Button
 var _controls_plus_button: Button
 var _controls_reset_button: Button
 var _resume_button: Button
+var _comfort_btns: Array[Button] = []
+var _fov_btns: Array[Button] = []
+var _slide_sticky_btn: Button
+var _slide_hold_btn: Button
+var _bhop_auto_btn: Button
+var _bhop_manual_btn: Button
 
 var _level_up_root: Control
 var _level_up_margin: MarginContainer
@@ -262,19 +306,54 @@ func _on_viewport_size_changed() -> void:
 func set_player_ref(player_node: Node3D, cam: Camera3D) -> void:
 	_tracked_player = player_node
 	_tracked_camera = cam
+	_apply_settings_to_player()
 	_update_spd_text(true)
 	if _overlay != null:
 		_overlay.queue_redraw()
 
 
+func on_sticky_slide_disarmed() -> void:
+	if not _sticky_slide_active:
+		return
+	_sticky_slide_active = false
+	_emit_slide_if_changed(_slide_key_held)
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func _apply_settings_to_player() -> void:
+	if _tracked_player == null:
+		return
+	if _tracked_player.has_method("get_camera_juice"):
+		var juice: Variant = _tracked_player.call("get_camera_juice")
+		if juice != null:
+			juice.tilt_scale = _motion_comfort_scale
+			juice.fov_boost_scale = _dynamic_fov_scale
+	if _tracked_player.has_method("set_sticky_slide_enabled"):
+		_tracked_player.call("set_sticky_slide_enabled", _sticky_slide_enabled)
+	if _tracked_player.has_method("set_auto_bhop_enabled"):
+		_tracked_player.call("set_auto_bhop_enabled", _auto_bhop_enabled)
+
+
 func load_settings() -> float:
 	var cfg := ConfigFile.new()
 	var err: Error = cfg.load(SETTINGS_PATH)
+	if err != OK:
+		err = cfg.load(LEGACY_SETTINGS_PATH)
 	if err == OK:
 		var raw_val: Variant = cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_SCALE, CONTROLS_SCALE_DEFAULT)
 		_controls_scale = _quantize_controls_scale(float(raw_val))
+		_motion_comfort_scale = _quantize_pct_step(float(cfg.get_value(COMFORT_SECTION, SETTINGS_KEY_MOTION_COMFORT, 1.0)))
+		_dynamic_fov_scale = _quantize_pct_step(float(cfg.get_value(COMFORT_SECTION, SETTINGS_KEY_DYNAMIC_FOV, 1.0)))
+		_sticky_slide_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, true))
+		_auto_bhop_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, true))
 	else:
 		_controls_scale = CONTROLS_SCALE_DEFAULT
+		_motion_comfort_scale = 1.0
+		_dynamic_fov_scale = 1.0
+		_sticky_slide_enabled = true
+		_auto_bhop_enabled = true
+	_apply_settings_to_player()
 	_sync_settings_ui()
 	return _controls_scale
 
@@ -284,7 +363,70 @@ func save_settings() -> Error:
 	# Preserve any future keys in the same settings file.
 	cfg.load(SETTINGS_PATH)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_SCALE, _controls_scale)
-	return cfg.save(SETTINGS_PATH)
+	cfg.set_value(COMFORT_SECTION, SETTINGS_KEY_MOTION_COMFORT, _motion_comfort_scale)
+	cfg.set_value(COMFORT_SECTION, SETTINGS_KEY_DYNAMIC_FOV, _dynamic_fov_scale)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, _sticky_slide_enabled)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, _auto_bhop_enabled)
+	return TouchLayoutManager.save_config_atomic(cfg, SETTINGS_PATH)
+
+
+func _quantize_pct_step(value: float) -> float:
+	if value <= 0.25:
+		return 0.0
+	if value <= 0.75:
+		return 0.5
+	return 1.0
+
+
+func set_motion_comfort_scale(value: float, persist: bool = true) -> void:
+	var q: float = _quantize_pct_step(value)
+	_motion_comfort_scale = q
+	if _tracked_player != null and _tracked_player.has_method("get_camera_juice"):
+		var juice: Variant = _tracked_player.call("get_camera_juice")
+		if juice != null:
+			juice.tilt_scale = q
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+	motion_comfort_changed.emit(q)
+
+
+func set_dynamic_fov_scale(value: float, persist: bool = true) -> void:
+	var q: float = _quantize_pct_step(value)
+	_dynamic_fov_scale = q
+	if _tracked_player != null and _tracked_player.has_method("get_camera_juice"):
+		var juice: Variant = _tracked_player.call("get_camera_juice")
+		if juice != null:
+			juice.fov_boost_scale = q
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+	dynamic_fov_changed.emit(q)
+
+
+func set_sticky_slide_enabled(enabled: bool, persist: bool = true) -> void:
+	_sticky_slide_enabled = enabled
+	if not enabled and _sticky_slide_active:
+		_sticky_slide_active = false
+		_emit_slide_if_changed(_slide_id != -1 or _slide_key_held)
+	if _tracked_player != null and _tracked_player.has_method("set_sticky_slide_enabled"):
+		_tracked_player.call("set_sticky_slide_enabled", enabled)
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+	slide_mode_changed.emit(enabled)
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func set_auto_bhop_enabled(enabled: bool, persist: bool = true) -> void:
+	_auto_bhop_enabled = enabled
+	if _tracked_player != null and _tracked_player.has_method("set_auto_bhop_enabled"):
+		_tracked_player.call("set_auto_bhop_enabled", enabled)
+	if persist:
+		save_settings()
+	_sync_settings_ui()
+	auto_bhop_changed.emit(enabled)
 
 
 func get_controls_scale() -> float:
@@ -311,15 +453,15 @@ func get_device_base_scale() -> float:
 
 
 func get_effective_scale() -> float:
-	return get_device_base_scale() * _controls_scale
+	return _controls_scale
 
 
 func get_stick_radius() -> float:
-	return BASE_STICK_RADIUS * get_effective_scale()
+	return TouchLayoutManager.dp_clamped_cpx(_overlay, JOY_DP, JOY_MIN_H_FRAC, JOY_MAX_H_FRAC) * 0.5 * _controls_scale
 
 
 func get_stick_nub_radius() -> float:
-	return BASE_STICK_NUB_RADIUS * get_effective_scale()
+	return get_stick_radius() * (28.0 / 68.0)
 
 
 func get_stick_home_center(vp_size: Vector2) -> Vector2:
@@ -338,11 +480,11 @@ func get_stick_visual_rect(vp_size: Vector2) -> Rect2:
 
 
 func get_jump_radius() -> float:
-	return BASE_JUMP_RADIUS * get_effective_scale()
+	return TouchLayoutManager.dp_clamped_cpx(_overlay, JUMP_DP, JUMP_MIN_H_FRAC, JUMP_MAX_H_FRAC) * 0.5 * _controls_scale
 
 
 func get_jump_hit_radius() -> float:
-	return (BASE_JUMP_RADIUS + BASE_JUMP_HIT_PADDING) * get_effective_scale()
+	return get_jump_radius() * BUTTON_HIT_MULT
 
 
 func get_jump_center(vp_size: Vector2) -> Vector2:
@@ -356,11 +498,11 @@ func get_jump_visual_rect(vp_size: Vector2) -> Rect2:
 
 
 func get_slide_radius() -> float:
-	return BASE_SLIDE_RADIUS * get_effective_scale()
+	return TouchLayoutManager.dp_clamped_cpx(_overlay, SLIDE_DP, SLIDE_MIN_H_FRAC, SLIDE_MAX_H_FRAC) * 0.5 * _controls_scale
 
 
 func get_slide_hit_radius() -> float:
-	return (BASE_SLIDE_RADIUS + BASE_SLIDE_HIT_PADDING) * get_effective_scale()
+	return get_slide_radius() * BUTTON_HIT_MULT
 
 
 func get_slide_center(vp_size: Vector2) -> Vector2:
@@ -503,16 +645,22 @@ func trigger_damage_flash() -> void:
 
 
 func reset_touch_state() -> void:
-	_stick_finger_id = -1
-	look_touch_id = -1
-	_mouse_look_active = false
-	_jump_finger_id = -1
-	_slide_finger_id = -1
+	_joy_id = -1
+	_joy_forward_locked = false
+	_cam_id = -1
+	_jump_id = -1
+	_jump_drag_mm = Vector2.ZERO
+	_jump_slop_passed = false
+	_slide_id = -1
+	_slide_drag_mm = Vector2.ZERO
+	_slide_slop_passed = false
+	_sticky_slide_active = false
 	_slide_key_held = false
-	_stick_output = Vector2.ZERO
+	_joy_output = Vector2.ZERO
 	_jump_flash_timer = 0.0
 	_emit_move_if_changed(Vector2.ZERO)
 	_emit_slide_if_changed(false)
+	jump_held_changed.emit(false)
 	if _overlay != null:
 		_overlay.queue_redraw()
 
@@ -1089,13 +1237,13 @@ func _build_settings_overlay() -> void:
 	_settings_panel.add_theme_stylebox_override("panel", card_style)
 
 	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 12)
+	vbox.add_theme_constant_override("separation", 8)
 
 	var title := Label.new()
 	title.name = "SettingsTitle"
 	title.text = "PAUSED"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_font_size_override("font_size", 22)
 	title.add_theme_color_override("font_color", Color(1.0, 0.90, 0.34, 1.0))
 	vbox.add_child(title)
 
@@ -1105,7 +1253,7 @@ func _build_settings_overlay() -> void:
 	var size_lbl := Label.new()
 	size_lbl.text = "Controls Size"
 	size_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	size_lbl.add_theme_font_size_override("font_size", 17)
+	size_lbl.add_theme_font_size_override("font_size", 15)
 	size_lbl.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0, 0.96))
 	header_row.add_child(size_lbl)
 
@@ -1113,14 +1261,14 @@ func _build_settings_overlay() -> void:
 	_controls_scale_value_label.name = "ControlsScaleValueLabel"
 	_controls_scale_value_label.text = "100%"
 	_controls_scale_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_controls_scale_value_label.custom_minimum_size = Vector2(58.0, 0.0)
-	_controls_scale_value_label.add_theme_font_size_override("font_size", 18)
+	_controls_scale_value_label.custom_minimum_size = Vector2(54.0, 0.0)
+	_controls_scale_value_label.add_theme_font_size_override("font_size", 16)
 	_controls_scale_value_label.add_theme_color_override("font_color", Color(0.38, 0.92, 1.0, 1.0))
 	header_row.add_child(_controls_scale_value_label)
 	vbox.add_child(header_row)
 
 	var slider_row := HBoxContainer.new()
-	slider_row.add_theme_constant_override("separation", 10)
+	slider_row.add_theme_constant_override("separation", 8)
 	slider_row.alignment = BoxContainer.ALIGNMENT_CENTER
 
 	var step_normal: StyleBoxFlat = _make_settings_button_style(Color(0.11, 0.16, 0.24, 0.95), Color(0.42, 0.78, 0.96, 0.70))
@@ -1130,8 +1278,8 @@ func _build_settings_overlay() -> void:
 	_controls_minus_button.name = "ControlsMinusButton"
 	_controls_minus_button.text = "-"
 	_controls_minus_button.focus_mode = Control.FOCUS_NONE
-	_controls_minus_button.custom_minimum_size = Vector2(48.0, 48.0)
-	_controls_minus_button.add_theme_font_size_override("font_size", 24)
+	_controls_minus_button.custom_minimum_size = Vector2(42.0, 40.0)
+	_controls_minus_button.add_theme_font_size_override("font_size", 22)
 	_controls_minus_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
 	_controls_minus_button.add_theme_stylebox_override("normal", step_normal)
 	_controls_minus_button.add_theme_stylebox_override("hover", step_normal)
@@ -1149,20 +1297,20 @@ func _build_settings_overlay() -> void:
 	_controls_scale_slider.value = _controls_scale * 100.0
 	_controls_scale_slider.focus_mode = Control.FOCUS_NONE
 	_controls_scale_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_controls_scale_slider.custom_minimum_size = Vector2(180.0, 48.0)
+	_controls_scale_slider.custom_minimum_size = Vector2(160.0, 40.0)
 
 	var track_bg := StyleBoxFlat.new()
 	track_bg.bg_color = Color(0.14, 0.20, 0.30, 0.96)
 	track_bg.set_corner_radius_all(5)
-	track_bg.content_margin_top = 6.0
-	track_bg.content_margin_bottom = 6.0
+	track_bg.content_margin_top = 5.0
+	track_bg.content_margin_bottom = 5.0
 	var track_fill := StyleBoxFlat.new()
 	track_fill.bg_color = Color(0.24, 0.84, 1.0, 0.96)
 	track_fill.set_corner_radius_all(5)
-	track_fill.content_margin_top = 6.0
-	track_fill.content_margin_bottom = 6.0
-	var grabber_tex: ImageTexture = _make_slider_grabber_texture(28, Color(0.96, 0.99, 1.0, 1.0), Color(0.18, 0.78, 0.98, 1.0))
-	var grabber_hi_tex: ImageTexture = _make_slider_grabber_texture(30, Color(1.0, 0.94, 0.56, 1.0), Color(1.0, 1.0, 1.0, 1.0))
+	track_fill.content_margin_top = 5.0
+	track_fill.content_margin_bottom = 5.0
+	var grabber_tex: ImageTexture = _make_slider_grabber_texture(24, Color(0.96, 0.99, 1.0, 1.0), Color(0.18, 0.78, 0.98, 1.0))
+	var grabber_hi_tex: ImageTexture = _make_slider_grabber_texture(26, Color(1.0, 0.94, 0.56, 1.0), Color(1.0, 1.0, 1.0, 1.0))
 	_controls_scale_slider.add_theme_stylebox_override("slider", track_bg)
 	_controls_scale_slider.add_theme_stylebox_override("grabber_area", track_fill)
 	_controls_scale_slider.add_theme_stylebox_override("grabber_area_highlight", track_fill)
@@ -1180,8 +1328,8 @@ func _build_settings_overlay() -> void:
 	_controls_plus_button.name = "ControlsPlusButton"
 	_controls_plus_button.text = "+"
 	_controls_plus_button.focus_mode = Control.FOCUS_NONE
-	_controls_plus_button.custom_minimum_size = Vector2(48.0, 48.0)
-	_controls_plus_button.add_theme_font_size_override("font_size", 24)
+	_controls_plus_button.custom_minimum_size = Vector2(42.0, 40.0)
+	_controls_plus_button.add_theme_font_size_override("font_size", 22)
 	_controls_plus_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
 	_controls_plus_button.add_theme_stylebox_override("normal", step_normal)
 	_controls_plus_button.add_theme_stylebox_override("hover", step_normal)
@@ -1192,8 +1340,62 @@ func _build_settings_overlay() -> void:
 	slider_row.add_child(_controls_plus_button)
 	vbox.add_child(slider_row)
 
+	# Motion Comfort (100% / 50% / 0% -> CameraJuice.tilt_scale)
+	var comfort_row := _make_option_row("Motion Comfort")
+	_comfort_btns.clear()
+	for entry: Array in [[1.0, "100%"], [0.5, "50%"], [0.0, "0%"]]:
+		var scale_v: float = float(entry[0])
+		var btn: Button = _make_toggle_chip(str(entry[1]), 64.0)
+		btn.pressed.connect(func() -> void:
+			set_motion_comfort_scale(scale_v, true)
+		)
+		comfort_row.add_child(btn)
+		_comfort_btns.append(btn)
+	vbox.add_child(comfort_row)
+
+	# Dynamic FOV (100% / 50% / 0% -> CameraJuice.fov_boost_scale)
+	var fov_row := _make_option_row("Dynamic FOV")
+	_fov_btns.clear()
+	for entry: Array in [[1.0, "100%"], [0.5, "50%"], [0.0, "0%"]]:
+		var fov_v: float = float(entry[0])
+		var btn: Button = _make_toggle_chip(str(entry[1]), 64.0)
+		btn.pressed.connect(func() -> void:
+			set_dynamic_fov_scale(fov_v, true)
+		)
+		fov_row.add_child(btn)
+		_fov_btns.append(btn)
+	vbox.add_child(fov_row)
+
+	# Slide Mode (Sticky / Hold)
+	var slide_row := _make_option_row("Slide Mode")
+	_slide_sticky_btn = _make_toggle_chip("Sticky", 98.0)
+	_slide_sticky_btn.pressed.connect(func() -> void:
+		set_sticky_slide_enabled(true, true)
+	)
+	slide_row.add_child(_slide_sticky_btn)
+	_slide_hold_btn = _make_toggle_chip("Hold", 98.0)
+	_slide_hold_btn.pressed.connect(func() -> void:
+		set_sticky_slide_enabled(false, true)
+	)
+	slide_row.add_child(_slide_hold_btn)
+	vbox.add_child(slide_row)
+
+	# B-Hop Mode (Hold Auto / Manual Tap)
+	var bhop_row := _make_option_row("B-Hop Mode")
+	_bhop_auto_btn = _make_toggle_chip("Hold Auto", 98.0)
+	_bhop_auto_btn.pressed.connect(func() -> void:
+		set_auto_bhop_enabled(true, true)
+	)
+	bhop_row.add_child(_bhop_auto_btn)
+	_bhop_manual_btn = _make_toggle_chip("Manual Tap", 98.0)
+	_bhop_manual_btn.pressed.connect(func() -> void:
+		set_auto_bhop_enabled(false, true)
+	)
+	bhop_row.add_child(_bhop_manual_btn)
+	vbox.add_child(bhop_row)
+
 	var actions_row := HBoxContainer.new()
-	actions_row.add_theme_constant_override("separation", 12)
+	actions_row.add_theme_constant_override("separation", 10)
 	actions_row.alignment = BoxContainer.ALIGNMENT_CENTER
 
 	var reset_normal: StyleBoxFlat = _make_settings_button_style(Color(0.14, 0.17, 0.23, 0.95), Color(0.68, 0.76, 0.88, 0.62))
@@ -1202,14 +1404,18 @@ func _build_settings_overlay() -> void:
 	_controls_reset_button.name = "ControlsResetButton"
 	_controls_reset_button.text = "Reset"
 	_controls_reset_button.focus_mode = Control.FOCUS_NONE
-	_controls_reset_button.custom_minimum_size = Vector2(110.0, 48.0)
-	_controls_reset_button.add_theme_font_size_override("font_size", 17)
+	_controls_reset_button.custom_minimum_size = Vector2(104.0, 42.0)
+	_controls_reset_button.add_theme_font_size_override("font_size", 16)
 	_controls_reset_button.add_theme_color_override("font_color", Color(0.92, 0.96, 1.0, 0.96))
 	_controls_reset_button.add_theme_stylebox_override("normal", reset_normal)
 	_controls_reset_button.add_theme_stylebox_override("hover", reset_normal)
 	_controls_reset_button.add_theme_stylebox_override("pressed", reset_pressed)
 	_controls_reset_button.pressed.connect(func() -> void:
 		set_controls_scale(CONTROLS_SCALE_DEFAULT, true)
+		set_motion_comfort_scale(1.0, true)
+		set_dynamic_fov_scale(1.0, true)
+		set_sticky_slide_enabled(true, true)
+		set_auto_bhop_enabled(true, true)
 	)
 	actions_row.add_child(_controls_reset_button)
 
@@ -1220,8 +1426,8 @@ func _build_settings_overlay() -> void:
 	_resume_button.text = "Resume"
 	_resume_button.focus_mode = Control.FOCUS_NONE
 	_resume_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_resume_button.custom_minimum_size = Vector2(150.0, 48.0)
-	_resume_button.add_theme_font_size_override("font_size", 19)
+	_resume_button.custom_minimum_size = Vector2(140.0, 42.0)
+	_resume_button.add_theme_font_size_override("font_size", 18)
 	_resume_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 	_resume_button.add_theme_stylebox_override("normal", resume_normal)
 	_resume_button.add_theme_stylebox_override("hover", resume_normal)
@@ -1235,6 +1441,40 @@ func _build_settings_overlay() -> void:
 	add_child(_settings_root)
 
 
+func _make_option_row(label_text: String) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	var lbl := Label.new()
+	lbl.text = label_text
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.add_theme_font_size_override("font_size", 14)
+	lbl.add_theme_color_override("font_color", Color(0.90, 0.96, 1.0, 0.95))
+	row.add_child(lbl)
+	return row
+
+
+func _make_toggle_chip(text: String, min_w: float) -> Button:
+	var btn := Button.new()
+	btn.text = text
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.custom_minimum_size = Vector2(min_w, 34.0)
+	btn.add_theme_font_size_override("font_size", 13)
+	btn.add_theme_color_override("font_color", Color(0.92, 0.97, 1.0, 0.96))
+	return btn
+
+
+func _style_toggle_chip(btn: Button, active: bool) -> void:
+	if btn == null:
+		return
+	var bg: Color = Color(0.16, 0.52, 0.72, 0.98) if active else Color(0.10, 0.14, 0.21, 0.94)
+	var border: Color = Color(0.46, 0.94, 1.0, 0.98) if active else Color(0.38, 0.50, 0.64, 0.52)
+	var st: StyleBoxFlat = _make_settings_button_style(bg, border)
+	btn.add_theme_stylebox_override("normal", st)
+	btn.add_theme_stylebox_override("hover", st)
+	btn.add_theme_stylebox_override("pressed", st)
+	btn.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0) if active else Color(0.76, 0.84, 0.92, 0.90))
+
+
 func _sync_settings_ui() -> void:
 	_syncing_settings_ui = true
 	var pct: int = int(round(_controls_scale * 100.0))
@@ -1246,6 +1486,15 @@ func _sync_settings_ui() -> void:
 		_controls_minus_button.disabled = (_controls_scale <= CONTROLS_SCALE_MIN + 0.001)
 	if _controls_plus_button != null:
 		_controls_plus_button.disabled = (_controls_scale >= CONTROLS_SCALE_MAX - 0.001)
+	var steps: Array[float] = [1.0, 0.5, 0.0]
+	for i: int in range(mini(_comfort_btns.size(), steps.size())):
+		_style_toggle_chip(_comfort_btns[i], absf(_motion_comfort_scale - steps[i]) < 0.05)
+	for i: int in range(mini(_fov_btns.size(), steps.size())):
+		_style_toggle_chip(_fov_btns[i], absf(_dynamic_fov_scale - steps[i]) < 0.05)
+	_style_toggle_chip(_slide_sticky_btn, _sticky_slide_enabled)
+	_style_toggle_chip(_slide_hold_btn, not _sticky_slide_enabled)
+	_style_toggle_chip(_bhop_auto_btn, _auto_bhop_enabled)
+	_style_toggle_chip(_bhop_manual_btn, not _auto_bhop_enabled)
 	_syncing_settings_ui = false
 
 
@@ -1573,12 +1822,12 @@ func _layout_hud() -> void:
 		_top_right_row.size = row_size
 
 	if _settings_panel != null:
-		var panel_w: float = clampf(avail_w * 0.40, 360.0, 440.0)
+		var panel_w: float = clampf(avail_w * 0.42, 360.0, 440.0)
 		_settings_panel.custom_minimum_size = Vector2(panel_w, 0.0)
 		var panel_size: Vector2 = _settings_panel.get_combined_minimum_size()
 		panel_size.x = maxf(panel_size.x, panel_w)
 		var panel_x: float = insets.x + (avail_w - panel_size.x) * 0.5
-		var panel_y: float = maxf(top_bar_bottom + 82.0, insets.y + 106.0)
+		var panel_y: float = maxf(top_bar_bottom + 54.0, insets.y + 76.0)
 		_settings_panel.position = Vector2(panel_x, panel_y)
 		_settings_panel.size = panel_size
 
@@ -1618,24 +1867,21 @@ func _input(event: InputEvent) -> void:
 			_handle_touch_up(touch.index)
 	elif event is InputEventScreenDrag:
 		var drag: InputEventScreenDrag = event
-		_handle_touch_drag(drag.index, drag.position)
-	elif event is InputEventMouseButton:
-		var mb: InputEventMouseButton = event
-		if mb.button_index == MOUSE_BUTTON_RIGHT and mb.device != InputEvent.DEVICE_ID_EMULATION:
-			_mouse_look_active = mb.pressed
-	elif event is InputEventMouseMotion:
-		var mm: InputEventMouseMotion = event
-		if _mouse_look_active and mm.device != InputEvent.DEVICE_ID_EMULATION and look_touch_id == -1:
-			look_delta.emit(-mm.relative.x * LOOK_YAW_SENS, mm.relative.y * LOOK_PITCH_SENS)
+		_handle_touch_drag(drag)
+	elif event is InputEventMouseButton or event is InputEventMouseMotion:
+		# Ignore mouse events during gameplay routing; menus/overlays handle mouse clicks via Controls.
+		return
 	elif event is InputEventKey:
 		var key_ev: InputEventKey = event
 		if not key_ev.echo:
-			if key_ev.pressed and (key_ev.keycode == KEY_SPACE or key_ev.physical_keycode == KEY_SPACE):
-				_trigger_jump_visual()
-				jump_pressed.emit()
+			if key_ev.keycode == KEY_SPACE or key_ev.physical_keycode == KEY_SPACE:
+				if key_ev.pressed:
+					_trigger_jump_visual()
+					jump_pressed.emit()
+				jump_held_changed.emit(key_ev.pressed)
 			elif key_ev.keycode == KEY_SHIFT or key_ev.physical_keycode == KEY_SHIFT or key_ev.keycode == KEY_CTRL or key_ev.physical_keycode == KEY_CTRL:
 				_slide_key_held = key_ev.pressed
-				_emit_slide_if_changed(_slide_finger_id != -1 or _slide_key_held)
+				_emit_slide_if_changed(_slide_id != -1 or _sticky_slide_active or _slide_key_held)
 				if _overlay != null:
 					_overlay.queue_redraw()
 
@@ -1651,85 +1897,177 @@ func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
 		return
 
 	var vp_size: Vector2 = _get_viewport_size()
+	var split_x: float = vp_size.x * STICK_ZONE_RATIO
+
+	# Left half: floating virtual joystick + clears previous forward auto-lock on new touch-down.
+	if pos.x < split_x:
+		if _joy_id == -1:
+			_joy_id = finger_id
+			_joy_origin = pos
+			_joy_current = pos
+			_joy_output = Vector2.ZERO
+			_joy_forward_locked = false
+			_emit_move_if_changed(Vector2.ZERO)
+			if _overlay != null:
+				_overlay.queue_redraw()
+		return
+
 	var jump_center: Vector2 = _get_jump_center(vp_size)
 	var slide_center: Vector2 = _get_slide_center(vp_size)
 
-	# Check action buttons first so bottom-right taps register instantaneously.
-	if _jump_finger_id == -1 and pos.distance_to(jump_center) <= get_jump_hit_radius():
-		_jump_finger_id = finger_id
+	# Right half: check Jump & Slide buttons first (1.25x hit radius).
+	if _jump_id == -1 and pos.distance_to(jump_center) <= get_jump_hit_radius():
+		_jump_id = finger_id
+		_jump_origin = pos
+		_jump_drag_mm = Vector2.ZERO
+		_jump_slop_passed = false
 		_trigger_jump_visual()
 		jump_pressed.emit()
-		_overlay.queue_redraw()
+		jump_held_changed.emit(true)
+		if _overlay != null:
+			_overlay.queue_redraw()
 		return
 
-	if _slide_finger_id == -1 and pos.distance_to(slide_center) <= get_slide_hit_radius():
-		_slide_finger_id = finger_id
-		_emit_slide_if_changed(true)
-		_overlay.queue_redraw()
+	if _slide_id == -1 and pos.distance_to(slide_center) <= get_slide_hit_radius():
+		_slide_id = finger_id
+		_slide_origin = pos
+		_slide_drag_mm = Vector2.ZERO
+		_slide_slop_passed = false
+		if _sticky_slide_enabled:
+			_sticky_slide_active = not _sticky_slide_active
+			_emit_slide_if_changed(_sticky_slide_active or _slide_key_held)
+		else:
+			_emit_slide_if_changed(true)
+		if _overlay != null:
+			_overlay.queue_redraw()
 		return
 
-	# Left 45% of screen spawns floating virtual thumbstick.
-	if _stick_finger_id == -1 and pos.x < vp_size.x * STICK_ZONE_RATIO:
-		_stick_finger_id = finger_id
-		_stick_origin = pos
-		_stick_current = pos
-		_stick_output = Vector2.ZERO
-		_emit_move_if_changed(Vector2.ZERO)
-		_overlay.queue_redraw()
+	# Right half (off buttons): dedicated free-look camera carve slot.
+	if _cam_id == -1:
+		_cam_id = finger_id
+		_cam_last_pos = pos
+
+
+func _emit_carve_look(rel_mm: Vector2, speed_mm_s: float) -> void:
+	var rel_sq: float = rel_mm.length_squared()
+	if rel_sq <= 0.000001 or rel_sq > CARVE_SPIKE_LIMIT_MM_SQ:
+		return
+	var t: float = clampf((speed_mm_s - CARVE_ACCEL_MIN_MM_S) / (CARVE_ACCEL_MAX_MM_S - CARVE_ACCEL_MIN_MM_S), 0.0, 1.0)
+	var smooth_t: float = t * t * (3.0 - 2.0 * t)
+	var accel_mult: float = lerpf(CARVE_ACCEL_MIN_MULT, CARVE_ACCEL_MAX_MULT, smooth_t)
+	var rad_per_mm: float = deg_to_rad(CARVE_BASE_DEG_PER_MM) * accel_mult
+	look_delta.emit(-rel_mm.x * rad_per_mm, rel_mm.y * rad_per_mm * CARVE_PITCH_SCALE)
+
+
+func _compute_drag_mm(drag: InputEventScreenDrag) -> Array[Variant]:
+	var dpi: float = TouchLayoutManager.get_dpi()
+	var win_px_per_mm: float = maxf(dpi / 25.4, 0.001)
+	if drag.screen_relative.length_squared() > 0.00001:
+		var rel_mm: Vector2 = drag.screen_relative / win_px_per_mm
+		var vel_mm_s: float = (drag.screen_velocity / win_px_per_mm).length()
+		return [rel_mm, vel_mm_s]
+	var c_px_per_mm: float = maxf(TouchLayoutManager.get_canvas_pixels_per_mm(_overlay), 0.001)
+	var fb_rel_mm: Vector2 = drag.relative / c_px_per_mm
+	var fb_vel_mm_s: float = (drag.velocity / c_px_per_mm).length()
+	return [fb_rel_mm, fb_vel_mm_s]
+
+
+func _handle_touch_drag(drag: InputEventScreenDrag) -> void:
+	var finger_id: int = drag.index
+	if finger_id == _cam_id:
+		_cam_last_pos = drag.position
+		var data: Array[Variant] = _compute_drag_mm(drag)
+		_emit_carve_look(data[0] as Vector2, float(data[1]))
 		return
 
-	# Right 55% of screen (off buttons) starts free-look camera drag.
-	if look_touch_id == -1 and pos.x >= vp_size.x * LOOK_ZONE_START_RATIO:
-		look_touch_id = finger_id
-		_look_last_pos = pos
-
-
-func _handle_touch_drag(finger_id: int, pos: Vector2) -> void:
-	if finger_id == look_touch_id:
-		var delta_px: Vector2 = pos - _look_last_pos
-		_look_last_pos = pos
-		if delta_px.length_squared() > 0.0001:
-			look_delta.emit(-delta_px.x * LOOK_YAW_SENS, delta_px.y * LOOK_PITCH_SENS)
+	# Drag-through camera orbiting from Jump or Slide finger whenever _cam_id == -1.
+	if finger_id == _jump_id:
+		if _cam_id == -1:
+			var jdata: Array[Variant] = _compute_drag_mm(drag)
+			var jrel_mm: Vector2 = jdata[0] as Vector2
+			if jrel_mm.length_squared() <= CARVE_SPIKE_LIMIT_MM_SQ:
+				if not _jump_slop_passed:
+					_jump_drag_mm += jrel_mm
+					if _jump_drag_mm.length_squared() >= TAP_SLOP_MM_SQ:
+						_jump_slop_passed = true
+				if _jump_slop_passed:
+					_emit_carve_look(jrel_mm, float(jdata[1]))
 		return
 
-	if finger_id != _stick_finger_id:
+	if finger_id == _slide_id:
+		if _cam_id == -1:
+			var sdata: Array[Variant] = _compute_drag_mm(drag)
+			var srel_mm: Vector2 = sdata[0] as Vector2
+			if srel_mm.length_squared() <= CARVE_SPIKE_LIMIT_MM_SQ:
+				if not _slide_slop_passed:
+					_slide_drag_mm += srel_mm
+					if _slide_drag_mm.length_squared() >= TAP_SLOP_MM_SQ:
+						_slide_slop_passed = true
+				if _slide_slop_passed:
+					_emit_carve_look(srel_mm, float(sdata[1]))
+		return
+
+	if finger_id != _joy_id:
 		return
 
 	var stick_radius: float = maxf(get_stick_radius(), 1.0)
-	var offset: Vector2 = pos - _stick_origin
-	var dist: float = offset.length()
+	var raw_rel: Vector2 = drag.position - _joy_origin
+	var raw_dist: float = raw_rel.length()
+
+	# Forward auto-lock when dragged past 1.35 * joy_radius within |x| < 0.55 * joy_radius.
+	if raw_rel.y < 0.0 and raw_dist > stick_radius * JOY_AUTO_LOCK_DIST_MULT and absf(raw_rel.x) < stick_radius * JOY_AUTO_LOCK_HALF_W_MULT:
+		_joy_forward_locked = true
+	elif _joy_forward_locked and (raw_rel.y > -stick_radius * 0.25 or absf(raw_rel.x) >= stick_radius * JOY_AUTO_LOCK_HALF_W_MULT):
+		_joy_forward_locked = false
+
+	var offset: Vector2 = raw_rel
+	var dist: float = raw_dist
 	if dist > stick_radius:
 		offset = offset / dist * stick_radius
 		dist = stick_radius
 
-	_stick_current = _stick_origin + offset
+	_joy_current = _joy_origin + offset
 
 	var norm_mag: float = dist / stick_radius
 	if norm_mag <= STICK_DEADZONE:
-		_stick_output = Vector2.ZERO
+		_joy_output = Vector2.ZERO
 	else:
 		var scaled: float = (norm_mag - STICK_DEADZONE) / (1.0 - STICK_DEADZONE)
-		_stick_output = offset.normalized() * clampf(scaled, 0.0, 1.0)
+		_joy_output = offset.normalized() * clampf(scaled, 0.0, 1.0)
 
-	_emit_move_if_changed(_stick_output)
-	_overlay.queue_redraw()
+	_emit_move_if_changed(_joy_output)
+	if _overlay != null:
+		_overlay.queue_redraw()
 
 
 func _handle_touch_up(finger_id: int) -> void:
-	if finger_id == _stick_finger_id:
-		_stick_finger_id = -1
-		_stick_output = Vector2.ZERO
-		_emit_move_if_changed(Vector2.ZERO)
-		_overlay.queue_redraw()
-	elif finger_id == look_touch_id:
-		look_touch_id = -1
-	elif finger_id == _jump_finger_id:
-		_jump_finger_id = -1
-		_overlay.queue_redraw()
-	elif finger_id == _slide_finger_id:
-		_slide_finger_id = -1
-		_emit_slide_if_changed(_slide_key_held)
-		_overlay.queue_redraw()
+	if finger_id == _joy_id:
+		_joy_id = -1
+		if _joy_forward_locked:
+			_joy_output = Vector2(0.0, -1.0)
+			_emit_move_if_changed(_joy_output)
+		else:
+			_joy_output = Vector2.ZERO
+			_emit_move_if_changed(Vector2.ZERO)
+		if _overlay != null:
+			_overlay.queue_redraw()
+	elif finger_id == _cam_id:
+		_cam_id = -1
+	elif finger_id == _jump_id:
+		_jump_id = -1
+		_jump_drag_mm = Vector2.ZERO
+		_jump_slop_passed = false
+		jump_held_changed.emit(false)
+		if _overlay != null:
+			_overlay.queue_redraw()
+	elif finger_id == _slide_id:
+		_slide_id = -1
+		_slide_drag_mm = Vector2.ZERO
+		_slide_slop_passed = false
+		if not _sticky_slide_enabled:
+			_emit_slide_if_changed(_slide_key_held)
+		if _overlay != null:
+			_overlay.queue_redraw()
 
 
 func _process(delta: float) -> void:
@@ -1748,8 +2086,16 @@ func _process(delta: float) -> void:
 			_update_spd_text(false)
 
 		if not _game_over_active and not _level_up_active:
-			if _stick_finger_id == -1:
-				_emit_move_if_changed(_read_keyboard_move())
+			if _joy_id == -1:
+				var kb_move: Vector2 = _read_keyboard_move()
+				if _joy_forward_locked:
+					if kb_move.length_squared() > 0.01:
+						_joy_forward_locked = false
+						_emit_move_if_changed(kb_move)
+					else:
+						_emit_move_if_changed(Vector2(0.0, -1.0))
+				else:
+					_emit_move_if_changed(kb_move)
 			var key_yaw: float = 0.0
 			if Input.is_physical_key_pressed(KEY_Q):
 				key_yaw += KEY_LOOK_SPEED * delta
@@ -1948,20 +2294,13 @@ func _get_viewport_size() -> Vector2:
 
 
 func _get_safe_insets() -> Vector4:
-	if not (OS.has_feature("android") or OS.has_feature("ios")):
-		return Vector4.ZERO
-	var win_size: Vector2i = DisplayServer.window_get_size()
-	var safe: Rect2i = DisplayServer.get_display_safe_area()
-	var vp_size: Vector2 = _get_viewport_size()
-	if win_size.x <= 0 or win_size.y <= 0 or safe.size.x <= 0 or safe.size.y <= 0:
-		return Vector4.ZERO
-	var sx: float = vp_size.x / float(win_size.x)
-	var sy: float = vp_size.y / float(win_size.y)
-	var left: float = maxf(0.0, float(safe.position.x) * sx)
-	var top: float = maxf(0.0, float(safe.position.y) * sy)
-	var right: float = maxf(0.0, float(win_size.x - (safe.position.x + safe.size.x)) * sx)
-	var bottom: float = maxf(0.0, float(win_size.y - (safe.position.y + safe.size.y)) * sy)
-	return Vector4(left, top, right, bottom)
+	var d: Dictionary = TouchLayoutManager.get_safe_insets(_overlay)
+	return Vector4(
+		float(d.get("left", 0.0)),
+		float(d.get("top", 0.0)),
+		float(d.get("right", 0.0)),
+		float(d.get("bottom", 0.0))
+	)
 
 
 func _get_jump_center(vp_size: Vector2) -> Vector2:
@@ -1974,7 +2313,8 @@ func _get_jump_center(vp_size: Vector2) -> Vector2:
 
 
 func _get_slide_center(vp_size: Vector2) -> Vector2:
-	return _get_jump_center(vp_size) + BASE_SLIDE_OFFSET_FROM_JUMP * get_effective_scale()
+	var sep: float = (get_jump_radius() + get_slide_radius()) * 1.32
+	return _get_jump_center(vp_size) + BASE_SLIDE_OFFSET_DIR * sep
 
 
 func _draw_overlay(canvas: Control) -> void:
@@ -2022,30 +2362,43 @@ func _draw_overlay(canvas: Control) -> void:
 			if ratio > 0.0:
 				canvas.draw_rect(fill_rect, fill_col)
 
+	var font: Font = ThemeDB.fallback_font
 	var stick_r: float = get_stick_radius()
 	var nub_r: float = get_stick_nub_radius()
 	# Floating virtual thumbstick when active; home anchor guide when idle or previewing scale in settings.
-	if _stick_finger_id != -1:
-		canvas.draw_circle(_stick_origin, stick_r, Color(0.06, 0.09, 0.14, 0.34))
-		canvas.draw_arc(_stick_origin, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, 0.46), 3.0 * ring_scale, true)
-		canvas.draw_circle(_stick_current, nub_r, Color(1.0, 1.0, 1.0, 0.62))
-		canvas.draw_arc(_stick_current, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0 * ring_scale, true)
+	if _joy_id != -1:
+		var ring_col: Color = Color(0.32, 0.95, 1.0, 0.88) if _joy_forward_locked else Color(1.0, 1.0, 1.0, 0.46)
+		canvas.draw_circle(_joy_origin, stick_r, Color(0.06, 0.09, 0.14, 0.34))
+		canvas.draw_arc(_joy_origin, stick_r, 0.0, TAU, 48, ring_col, (3.6 if _joy_forward_locked else 3.0) * ring_scale, true)
+		canvas.draw_circle(_joy_current, nub_r, Color(0.45, 0.96, 1.0, 0.78) if _joy_forward_locked else Color(1.0, 1.0, 1.0, 0.62))
+		canvas.draw_arc(_joy_current, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0 * ring_scale, true)
+		if _joy_forward_locked:
+			var lock_pt: Vector2 = _joy_origin + Vector2(0.0, -stick_r * JOY_AUTO_LOCK_DIST_MULT)
+			canvas.draw_arc(lock_pt, 10.0 * ring_scale, 0.0, TAU, 20, Color(0.32, 0.95, 1.0, 0.92), 2.4 * ring_scale, true)
+			if font != null:
+				var lk_sz: int = clampi(int(round(12.0 * eff_scale)), 10, 22)
+				var lk_dim: Vector2 = font.get_string_size("LOCK", HORIZONTAL_ALIGNMENT_CENTER, -1.0, lk_sz)
+				canvas.draw_string(font, Vector2(lock_pt.x - lk_dim.x * 0.5, lock_pt.y - 14.0 * ring_scale), "LOCK", HORIZONTAL_ALIGNMENT_LEFT, -1.0, lk_sz, Color(0.45, 0.96, 1.0, 0.96))
 	else:
 		var home_c: Vector2 = get_stick_home_center(vp_size)
 		var bg_a: float = 0.34 if _settings_open else 0.16
 		var ring_a: float = 0.64 if _settings_open else 0.28
 		var nub_a: float = 0.56 if _settings_open else 0.24
+		var idle_ring: Color = Color(0.32, 0.95, 1.0, 0.86) if _joy_forward_locked else Color(1.0, 1.0, 1.0, ring_a)
+		var idle_nub_c: Vector2 = home_c + Vector2(0.0, -stick_r) if _joy_forward_locked else home_c
 		canvas.draw_circle(home_c, stick_r, Color(0.06, 0.09, 0.14, bg_a))
-		canvas.draw_arc(home_c, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, ring_a), 2.6 * ring_scale, true)
-		canvas.draw_circle(home_c, nub_r, Color(1.0, 1.0, 1.0, nub_a))
-		canvas.draw_arc(home_c, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, ring_a * 0.72), 2.0 * ring_scale, true)
-
-	var font: Font = ThemeDB.fallback_font
+		canvas.draw_arc(home_c, stick_r, 0.0, TAU, 48, idle_ring, (3.2 if _joy_forward_locked else 2.6) * ring_scale, true)
+		canvas.draw_circle(idle_nub_c, nub_r, Color(0.45, 0.96, 1.0, 0.82) if _joy_forward_locked else Color(1.0, 1.0, 1.0, nub_a))
+		canvas.draw_arc(idle_nub_c, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, ring_a * 0.72), 2.0 * ring_scale, true)
+		if _joy_forward_locked and font != null:
+			var lk_sz2: int = clampi(int(round(12.0 * eff_scale)), 10, 22)
+			var lk_dim2: Vector2 = font.get_string_size("AUTO-FWD", HORIZONTAL_ALIGNMENT_CENTER, -1.0, lk_sz2)
+			canvas.draw_string(font, Vector2(home_c.x - lk_dim2.x * 0.5, home_c.y - stick_r - 12.0 * ring_scale), "AUTO-FWD", HORIZONTAL_ALIGNMENT_LEFT, -1.0, lk_sz2, Color(0.45, 0.96, 1.0, 0.96))
 
 	# Bottom-right Slide button, tucked in an inward arc upper-left of Jump.
 	var slide_center: Vector2 = _get_slide_center(vp_size)
 	var slide_r: float = get_slide_radius()
-	var slide_pressed: bool = _slide_finger_id != -1 or _slide_key_held
+	var slide_pressed: bool = _slide_id != -1 or _slide_key_held or _sticky_slide_active
 	var slide_draw_r: float = slide_r * (0.93 if slide_pressed else 1.0)
 	var slide_fill: Color = Color(0.24, 0.78, 0.96, 0.68) if slide_pressed else Color(0.05, 0.08, 0.12, 0.44 if _settings_open else 0.36)
 	var slide_ring: Color = Color(0.84, 0.96, 1.0, 0.92) if slide_pressed else Color(0.72, 0.92, 1.0, 0.76 if _settings_open else 0.56)
@@ -2069,7 +2422,7 @@ func _draw_overlay(canvas: Control) -> void:
 	# Bottom-right Jump button, anchored tightly in the corner and expanding inward.
 	var jump_center: Vector2 = _get_jump_center(vp_size)
 	var jump_r: float = get_jump_radius()
-	var is_pressed: bool = _jump_finger_id != -1 or _jump_flash_timer > 0.0
+	var is_pressed: bool = _jump_id != -1 or _jump_flash_timer > 0.0
 	var draw_radius: float = jump_r * (0.93 if is_pressed else 1.0)
 	var fill_color: Color = Color(0.98, 0.56, 0.24, 0.68) if is_pressed else Color(0.05, 0.08, 0.12, 0.46 if _settings_open else 0.38)
 	var ring_color: Color = Color(1.0, 0.94, 0.82, 0.92) if is_pressed else Color(1.0, 1.0, 1.0, 0.80 if _settings_open else 0.60)

@@ -11,6 +11,7 @@ signal slide_puff_requested(world_pos: Vector3, move_dir: Vector3)
 signal run_puff_requested(world_pos: Vector3, move_dir: Vector3)
 signal speed_streak_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
 signal bhop_dust_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
+signal sticky_slide_disarmed()
 
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
@@ -39,6 +40,9 @@ const SLIDE_BURST_MULT: float = 1.24
 const SLIDE_BURST_COOLDOWN: float = 0.30
 const SLIDE_TAP_DURATION: float = 0.44
 const SLIDE_MIN_SPEED: float = 3.2
+const STICKY_SLIDE_DISARM_SPEED: float = 9.0
+const SLIDE_KICK_PROTECT_TIME: float = 0.16
+const SLIDE_JUMP_OVERLAP_TIME: float = 0.10
 const SLIDE_GRAVITY_SCALE: float = 1.65
 const SLIDE_FLAT_DECEL: float = 0.90
 const SLIDE_FLAT_OVER_DRAG: float = 0.10
@@ -61,9 +65,9 @@ const DOUBLE_JUMP_SPEED_KICK: float = 1.5
 const MAX_JUMPS: int = 2
 const SLIDE_JUMP_BOOST: float = 1.06
 const BHOP_BOOST_MULT: float = 1.078
-const BHOP_GRACE_TIME: float = 0.24
-const COYOTE_TIME: float = 0.14
-const JUMP_BUFFER_TIME: float = 0.16
+const BHOP_GRACE_TIME: float = 0.11
+const COYOTE_TIME: float = 0.12
+const JUMP_BUFFER_TIME: float = 0.14
 const GROUND_SNAP_TOLERANCE: float = 0.55
 const FLOOR_MAX_ANGLE_DEG: float = 36.0
 const AIR_ANIM_HYSTERESIS_TIME: float = 0.14
@@ -155,6 +159,12 @@ var _last_air_time_on_land: float = 0.0
 var _jumps_remaining: int = MAX_JUMPS
 var _coyote_timer: float = 0.0
 var _jump_buffer_timer: float = 0.0
+var _jump_held: bool = false
+var _auto_bhop_enabled: bool = true
+var _sticky_slide_enabled: bool = true
+var _slide_sticky_armed: bool = false
+var _slide_exit_grace_timer: float = 0.0
+var _slide_kick_active_timer: float = 0.0
 var _bhop_grace_timer: float = 0.0
 var _bhop_chain_count: int = 0
 var _mantle_cooldown: float = 0.0
@@ -252,9 +262,27 @@ func trigger_jump() -> void:
 	_jump_buffer_timer = JUMP_BUFFER_TIME
 
 
+func set_jump_held(held: bool) -> void:
+	_jump_held = held
+
+
+func set_auto_bhop_enabled(enabled: bool) -> void:
+	_auto_bhop_enabled = enabled
+
+
+func set_sticky_slide_enabled(enabled: bool) -> void:
+	_sticky_slide_enabled = enabled
+	if not enabled and _slide_sticky_armed:
+		_slide_sticky_armed = false
+		sticky_slide_disarmed.emit()
+
+
 func set_slide_held(held: bool) -> void:
 	if held and not _slide_held:
 		_slide_tap_timer = SLIDE_TAP_DURATION
+		if _sticky_slide_enabled:
+			_slide_sticky_armed = true
+			_slide_kick_active_timer = SLIDE_KICK_PROTECT_TIME
 		# Capture current momentum or camera-forward direction on slide initiation.
 		var speed: float = _horiz_vel.length()
 		if speed > 0.8:
@@ -272,6 +300,10 @@ func set_slide_held(held: bool) -> void:
 			_velocity.z = _horiz_vel.y
 			_slide_burst_cooldown = SLIDE_BURST_COOLDOWN
 			_slide_puff_timer = 0.0
+	elif not held:
+		if _is_sliding:
+			_slide_exit_grace_timer = SLIDE_JUMP_OVERLAP_TIME
+		_slide_sticky_armed = false
 	_slide_held = held
 
 
@@ -460,6 +492,10 @@ func reset_player() -> void:
 	_jumps_remaining = max_jumps
 	_coyote_timer = COYOTE_TIME
 	_jump_buffer_timer = 0.0
+	_jump_held = false
+	_slide_sticky_armed = false
+	_slide_exit_grace_timer = 0.0
+	_slide_kick_active_timer = 0.0
 	_bhop_grace_timer = 0.0
 	_bhop_chain_count = 0
 	_mantle_cooldown = 0.0
@@ -778,9 +814,17 @@ func _physics_process(delta: float) -> void:
 	if _slide_burst_cooldown > 0.0:
 		_slide_burst_cooldown = maxf(_slide_burst_cooldown - dt, 0.0)
 
+	if _slide_exit_grace_timer > 0.0:
+		_slide_exit_grace_timer = maxf(_slide_exit_grace_timer - dt, 0.0)
+
+	if _slide_kick_active_timer > 0.0:
+		_slide_kick_active_timer = maxf(_slide_kick_active_timer - dt, 0.0)
+
 	if _grounded:
 		_coyote_timer = COYOTE_TIME
 		_jumps_remaining = max_jumps
+		if _auto_bhop_enabled and _jump_held and _jump_buffer_timer <= 0.0:
+			_jump_buffer_timer = JUMP_BUFFER_TIME
 		if _bhop_grace_timer > 0.0:
 			_bhop_grace_timer = maxf(_bhop_grace_timer - dt, 0.0)
 			if _bhop_grace_timer <= 0.0 and not _is_sliding:
@@ -822,10 +866,23 @@ func _physics_process(delta: float) -> void:
 	var hard_cap: float = effective_base_speed * MOMENTUM_HARD_CAP_MULT
 	var horiz_speed: float = _horiz_vel.length()
 
-	var wants_slide: bool = _slide_held or _slide_tap_timer > 0.0
+	var vel_dir_dot_pre: float = (_horiz_vel / horiz_speed).dot(move_dir_2d) if (input_len > 0.25 and horiz_speed > 0.25) else 1.0
+	var is_reversing_pre: bool = input_len > 0.25 and horiz_speed > 0.25 and vel_dir_dot_pre < -0.35
+	# Smart Sticky Slide carries across ramp hops; disarms on slow grounded speed (< 9 u/s post-kick) or reverse-stick braking.
+	if _sticky_slide_enabled and _slide_sticky_armed and _grounded and _slide_kick_active_timer <= 0.0:
+		if horiz_speed < STICKY_SLIDE_DISARM_SPEED or is_reversing_pre:
+			_slide_sticky_armed = false
+			_slide_held = false
+			_slide_tap_timer = 0.0
+			_slide_exit_grace_timer = SLIDE_JUMP_OVERLAP_TIME
+			sticky_slide_disarmed.emit()
+
+	var wants_slide: bool = _slide_held or (_sticky_slide_enabled and _slide_sticky_armed) or _slide_tap_timer > 0.0
 	var was_sliding_prev: bool = _is_sliding
 	var can_slide: bool = _grounded and wants_slide and (horiz_speed > SLIDE_MIN_SPEED or input_len > 0.05 or down_slope.length() > 0.08)
 	_is_sliding = can_slide
+	if was_sliding_prev and not _is_sliding:
+		_slide_exit_grace_timer = SLIDE_JUMP_OVERLAP_TIME
 
 	# Trigger crisp slide burst if entering slide cleanly (e.g., landing while holding slide).
 	if _is_sliding and not was_sliding_prev and _slide_burst_cooldown <= 0.0:
@@ -905,7 +962,7 @@ func _physics_process(delta: float) -> void:
 				_horiz_vel = (_horiz_vel / horiz_speed) * brake_spd
 			else:
 				# Apply normal ground friction outside bhop grace window (and skip on same-tick slide-jump handoff).
-				var slide_jump_handoff: bool = was_sliding_prev and _jump_buffer_timer > 0.0
+				var slide_jump_handoff: bool = (was_sliding_prev or _slide_exit_grace_timer > 0.0) and _jump_buffer_timer > 0.0
 				if _bhop_grace_timer <= 0.0 and not slide_jump_handoff:
 					var accel_g: float
 					if input_len <= 0.05:
@@ -961,7 +1018,7 @@ func _physics_process(delta: float) -> void:
 	var was_grounded: bool = _grounded
 	if _jump_buffer_timer > 0.0:
 		if _coyote_timer > 0.0:
-			var was_sliding: bool = _is_sliding or was_sliding_prev
+			var was_sliding: bool = _is_sliding or was_sliding_prev or _slide_exit_grace_timer > 0.0
 			var is_bhop: bool = was_sliding or _bhop_grace_timer > 0.0
 			_velocity.y = JUMP_IMPULSE * jump_power_mult * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
 			if is_bhop:
@@ -997,6 +1054,7 @@ func _physics_process(delta: float) -> void:
 			_just_jumped = true
 			_is_sliding = false
 			_slide_tap_timer = 0.0
+			_slide_exit_grace_timer = 0.0
 			_coyote_timer = 0.0
 			_bhop_grace_timer = 0.0
 			_jump_buffer_timer = 0.0
@@ -1130,6 +1188,8 @@ func _physics_process(delta: float) -> void:
 			_air_time = 0.0
 			_just_jumped = false
 			_bhop_grace_timer = BHOP_GRACE_TIME
+			if _auto_bhop_enabled and _jump_held:
+				_jump_buffer_timer = JUMP_BUFFER_TIME
 			land_impact_speed = maxf(impact_speed, 0.0)
 			if _cam_juice != null and land_impact_speed > 1.5 and _last_air_time_on_land >= LAND_VFX_MIN_AIR_TIME:
 				_cam_juice.trigger_landing_dip(land_impact_speed)

@@ -49,6 +49,17 @@ var _cast_res: PhysicsCastMotionResult3D = null
 var _ray_query: PhysicsRayQueryParameters3D = null
 
 
+const CLEARANCE_RADIUS: float = 0.48
+const CLEARANCE_PAD: float = 0.02
+const CLEARANCE_MAX_PUSH: float = 0.58
+const DEPEN_RELEASE_RATE: float = 12.0
+
+var _clearance_shape: SphereShape3D
+var _clearance_query: PhysicsShapeQueryParameters3D
+var _safe_depen_offset: Vector3 = Vector3.ZERO
+var _cur_depen_offset: Vector3 = Vector3.ZERO
+
+
 func _init() -> void:
 	top_level = true
 	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
@@ -84,6 +95,16 @@ func _init() -> void:
 	_shape_query.collide_with_areas = false
 	_shape_query.collide_with_bodies = true
 	_shape_query.collision_mask = _terrain_ruin_mask
+
+	_clearance_shape = SphereShape3D.new()
+	_clearance_shape.radius = CLEARANCE_RADIUS
+
+	_clearance_query = PhysicsShapeQueryParameters3D.new()
+	_clearance_query.shape = _clearance_shape
+	_clearance_query.margin = 0.0
+	_clearance_query.collide_with_areas = false
+	_clearance_query.collide_with_bodies = true
+	_clearance_query.collision_mask = _terrain_ruin_mask
 
 	_cast_res = PhysicsCastMotionResult3D.new()
 
@@ -180,6 +201,39 @@ func _physics_process(_delta: float) -> void:
 			_safe_sh_x = minf(_safe_sh_x, maxf(0.0, along_sh - SHOULDER_MARGIN))
 			_safe_boom = 0.0
 
+	# Stage 3: 0.48m near-plane clearance depenetration (covers 20:9 corner 0.455m at near=0.20, VFOV=80°).
+	var depen_acc: Vector3 = Vector3.ZERO
+	var resolved_cam_pos: Vector3 = spine + b.x * _safe_sh_x + b.z * _safe_boom
+	for _iter: int in range(2):
+		_clearance_query.transform = Transform3D(Basis.IDENTITY, resolved_cam_pos)
+		var rest: Dictionary = space.get_rest_info(_clearance_query)
+		if rest.is_empty():
+			break
+		var r_normal: Vector3 = rest["normal"] as Vector3
+		if r_normal.length_squared() < 0.001:
+			break
+		var r_point: Vector3 = rest["point"] as Vector3
+		var dist_from_pt: float = (resolved_cam_pos - r_point).dot(r_normal)
+		var pen: float = (CLEARANCE_RADIUS + CLEARANCE_PAD) - dist_from_pt
+		if pen <= 0.001:
+			break
+		var push: Vector3 = r_normal * pen
+		var along_sh_push: float = push.dot(b.x)
+		if along_sh_push < 0.0:
+			var new_sh: float = maxf(0.0, _safe_sh_x + along_sh_push)
+			push -= b.x * (new_sh - _safe_sh_x)
+			_safe_sh_x = new_sh
+		var along_bm_push: float = push.dot(b.z)
+		if along_bm_push < 0.0:
+			var new_bm: float = maxf(0.0, _safe_boom + along_bm_push)
+			push -= b.z * (new_bm - _safe_boom)
+			_safe_boom = new_bm
+		depen_acc += push
+		if depen_acc.length_squared() > CLEARANCE_MAX_PUSH * CLEARANCE_MAX_PUSH:
+			depen_acc = depen_acc.normalized() * CLEARANCE_MAX_PUSH
+		resolved_cam_pos = spine + b.x * _safe_sh_x + b.z * _safe_boom + depen_acc
+	_safe_depen_offset = depen_acc
+
 
 func _process(delta: float) -> void:
 	if _player == null or not is_inside_tree():
@@ -193,6 +247,7 @@ func _process(delta: float) -> void:
 		_rig_pos = target
 		_cur_boom = _safe_boom
 		_cur_sh_x = _safe_sh_x
+		_cur_depen_offset = _safe_depen_offset
 		_initialized = true
 	else:
 		var xz_alpha: float = 1.0 - exp(-TRACK_XZ_RATE * dt)
@@ -230,14 +285,23 @@ func _process(delta: float) -> void:
 		else:
 			_cur_sh_x = lerpf(_cur_sh_x, _safe_sh_x, 1.0 - exp(-SHOULDER_RELEASE_RATE * dt))
 
+		# Near-plane depenetration snaps away instantly and releases smoothly.
+		var safe_sq: float = _safe_depen_offset.length_squared()
+		var cur_sq: float = _cur_depen_offset.length_squared()
+		if safe_sq > cur_sq + 0.00001 or (safe_sq > 0.0001 and _safe_depen_offset.dot(_cur_depen_offset) <= 0.0):
+			_cur_depen_offset = _safe_depen_offset
+		else:
+			_cur_depen_offset = _cur_depen_offset.lerp(_safe_depen_offset, 1.0 - exp(-DEPEN_RELEASE_RATE * dt))
+
 	_apply_rig_transform()
 
 
 func _apply_rig_transform() -> void:
+	var final_pos: Vector3 = _rig_pos + _cur_depen_offset
 	if is_inside_tree():
-		global_position = _rig_pos
+		global_position = final_pos
 	else:
-		position = _rig_pos
+		position = final_pos
 	if _yaw_pivot != null:
 		_yaw_pivot.rotation = Vector3(0.0, _yaw, 0.0)
 	if _pitch_pivot != null:
