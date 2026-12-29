@@ -6,6 +6,7 @@ const ELEV_THRESH: float = 8.0
 const PORTAL_ACTIVE_COL := Color(1.0, 0.48, 0.22, 0.96)
 const PORTAL_DORMANT_COL := Color(0.76, 0.58, 1.0, 0.92)
 const SHRINE_COL := Color(0.36, 0.95, 1.0, 0.95)
+const MINIBOSS_COL := Color(1.0, 0.22, 0.26, 0.98)
 const CHEV_UP_COL := Color(1.0, 0.96, 0.52, 1.0)
 const CHEV_DN_COL := Color(0.78, 0.88, 0.96, 0.90)
 
@@ -15,6 +16,8 @@ var _player_pos: Vector3 = Vector3.ZERO
 var _portal_pos: Vector3 = Vector3.ZERO
 var _portal_valid: bool = false
 var _portal_active: bool = false
+var _miniboss_pos: Vector3 = Vector3.ZERO
+var _miniboss_active: bool = false
 var _shrine_pos := PackedVector3Array()
 var _shrine_done := PackedByteArray()
 var _shrine_count: int = 0
@@ -66,13 +69,17 @@ func set_frame_state(
 	shrine_count: int,
 	portal_pos: Vector3,
 	portal_valid: bool,
-	portal_active: bool
+	portal_active: bool,
+	miniboss_pos: Vector3 = Vector3.ZERO,
+	miniboss_active: bool = false
 ) -> void:
 	_cam = cam
 	_player_pos = player_pos
 	_portal_pos = portal_pos
 	_portal_valid = portal_valid
 	_portal_active = portal_active
+	_miniboss_pos = miniboss_pos
+	_miniboss_active = miniboss_active
 	_shrine_count = mini(shrine_count, _shrine_pos.size())
 	for i: int in range(_shrine_count):
 		_shrine_pos[i] = shrine_pos[i]
@@ -83,6 +90,35 @@ func set_frame_state(
 func _draw() -> void:
 	if _atlas == null or _cam == null or size.x <= 4.0 or size.y <= 4.0:
 		return
+
+	# Priority 0: Active timed Miniboss (crimson diamond arrow if off-screen).
+	if _miniboss_active:
+		var mb_proj: Dictionary = project_poi(_cam, _miniboss_pos, size, SAFE_MARGIN)
+		if not bool(mb_proj["on_screen"]):
+			var mb_pos: Vector2 = mb_proj["pos"] as Vector2
+			var mb_ang: float = float(mb_proj["angle"])
+			var mb_dy: float = _miniboss_pos.y - _player_pos.y
+			draw_set_transform(mb_pos, mb_ang, Vector2.ONE)
+			draw_texture_rect_region(_atlas, Rect2(-12.0, -16.0, 24.0, 24.0), MinimapBaker.RECT_EDGE_ARROW, MINIBOSS_COL)
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+			var out_pts := PackedVector2Array([
+				mb_pos + Vector2(0.0, -8.5),
+				mb_pos + Vector2(8.5, 0.0),
+				mb_pos + Vector2(0.0, 8.5),
+				mb_pos + Vector2(-8.5, 0.0),
+			])
+			var in_pts := PackedVector2Array([
+				mb_pos + Vector2(0.0, -6.0),
+				mb_pos + Vector2(6.0, 0.0),
+				mb_pos + Vector2(0.0, 6.0),
+				mb_pos + Vector2(-6.0, 0.0),
+			])
+			draw_colored_polygon(out_pts, Color(0.06, 0.02, 0.04, 0.96))
+			draw_colored_polygon(in_pts, MINIBOSS_COL)
+			if mb_dy >= ELEV_THRESH:
+				draw_texture_rect_region(_atlas, Rect2(mb_pos.x - 5.0, mb_pos.y - 20.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_UP, CHEV_UP_COL)
+			elif mb_dy <= -ELEV_THRESH:
+				draw_texture_rect_region(_atlas, Rect2(mb_pos.x - 5.0, mb_pos.y + 10.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
 
 	# Priority 1: Boss Portal (always if off-screen).
 	if _portal_valid:

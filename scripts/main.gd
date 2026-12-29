@@ -4,6 +4,7 @@ var arena: ArenaBuilder
 var map_objectives: MapObjectives
 var player: PlayerController
 var enemy_pool: EnemyPool
+var enemy_hazard_pool: EnemyHazardPool
 var projectile_pool: ProjectilePool
 var pickup_pool: PickupPool
 var vfx_pool: VfxPool
@@ -74,6 +75,11 @@ func _ready() -> void:
 	enemy_pool.name = "EnemyPool"
 	add_child(enemy_pool)
 
+	enemy_hazard_pool = EnemyHazardPool.new()
+	enemy_hazard_pool.name = "EnemyHazardPool"
+	add_child(enemy_hazard_pool)
+	enemy_pool.set_hazard_pool(enemy_hazard_pool)
+
 	projectile_pool = ProjectilePool.new()
 	projectile_pool.name = "ProjectilePool"
 	add_child(projectile_pool)
@@ -142,6 +148,11 @@ func _ready() -> void:
 	player.bhop_dust_requested.connect(_on_player_bhop_dust)
 	player.sticky_slide_disarmed.connect(controls.on_sticky_slide_disarmed)
 
+	enemy_pool.enemy_cast.connect(sfx.play_enemy_cast)
+	enemy_pool.miniboss_spawned.connect(_on_miniboss_spawned)
+	enemy_pool.miniboss_killed.connect(_on_miniboss_killed)
+	enemy_hazard_pool.telegraph_detonated.connect(_on_telegraph_detonated)
+
 	projectile_pool.enemy_hit.connect(_on_enemy_hit)
 	projectile_pool.enemy_killed.connect(_on_enemy_killed)
 	projectile_pool.jump_slam_triggered.connect(_on_jump_slam_triggered)
@@ -201,6 +212,7 @@ func _begin_shader_warmup() -> void:
 			visual_root.visible = true
 
 	enemy_pool.prepare_warmup(front_pos)
+	enemy_hazard_pool.prepare_warmup(front_pos)
 	projectile_pool.prepare_warmup(front_pos)
 	pickup_pool.prepare_warmup(front_pos)
 	vfx_pool.prepare_warmup(front_pos)
@@ -223,6 +235,8 @@ func _process(delta: float) -> void:
 	if _warmup_layer == null or _warmup_frames_left == 0:
 		if enemy_pool != null and player != null:
 			enemy_pool.pack_visible_multimeshes(player.get_camera(), blob_shadow_layer)
+		if enemy_hazard_pool != null:
+			enemy_hazard_pool.pack_multimeshes()
 		if projectile_pool != null and player != null:
 			projectile_pool.sync_kill_aura_visual(
 				player.get_global_transform_interpolated().origin,
@@ -235,6 +249,7 @@ func _process(delta: float) -> void:
 		_warmup_frames_left -= 1
 		if _warmup_frames_left == 0:
 			enemy_pool.finish_warmup()
+			enemy_hazard_pool.finish_warmup()
 			projectile_pool.finish_warmup()
 			pickup_pool.finish_warmup()
 			vfx_pool.finish_warmup()
@@ -288,6 +303,8 @@ func _physics_process(delta: float) -> void:
 		_hitstop_timer = maxf(_hitstop_timer - dt, 0.0)
 		return
 	enemy_pool.step_enemies(dt, player)
+	if enemy_hazard_pool != null and player != null:
+		enemy_hazard_pool.step_hazards(dt, player.global_position, 0.62, 2.05, _on_hazard_hit_player)
 	if _game_over or _level_up_paused or _shrine_modal_paused:
 		return
 	if arena != null and player != null:
@@ -411,9 +428,45 @@ func _on_enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool) -> void:
 	player.add_screen_shake(0.14 if is_heavy else 0.07, 0.08 if is_heavy else 0.05)
 
 
+func _on_hazard_hit_player(damage: float, _world_pos: Vector3, is_boss_hit: bool) -> void:
+	if player != null and player.take_damage(damage):
+		if is_boss_hit:
+			player.add_screen_shake(0.45, 0.20)
+
+
+func _on_telegraph_detonated(_world_pos: Vector3) -> void:
+	if sfx != null:
+		sfx.play_telegraph_pop()
+
+
+func _on_miniboss_spawned(boss_name: String) -> void:
+	if controls != null:
+		controls.show_toast("MINIBOSS: %s" % boss_name.to_upper(), Color(1.0, 0.28, 0.26), 3.0)
+
+
+func _on_miniboss_killed(boss_name: String, world_pos: Vector3) -> void:
+	run_gold += 50
+	if controls != null:
+		controls.set_gold(run_gold)
+		controls.show_toast("%s DEFEATED! +50g & FREE UPGRADE" % boss_name.to_upper(), Color(1.0, 0.84, 0.24), 3.4)
+	if pickup_pool != null:
+		pickup_pool.spawn_gold(world_pos.x, world_pos.z, 25)
+	call_deferred("_grant_miniboss_free_upgrade")
+
+
+func _grant_miniboss_free_upgrade() -> void:
+	if _game_over or _level_up_paused or _shrine_modal_paused:
+		_xp += _xp_to_next
+		return
+	_xp += _xp_to_next
+	_try_trigger_level_up()
+
+
 func _on_enemy_killed(world_pos: Vector3) -> void:
 	_kills += 1
 	var xp_val: int = UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)
+	if enemy_pool.last_killed_is_elite or enemy_pool.last_killed_is_miniboss:
+		xp_val *= 10
 	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
 	var gold_val: int = ObjectiveConfig.gold_per_kill(enemy_pool.elapsed_time)
 	pickup_pool.spawn_gold(world_pos.x, world_pos.z, gold_val)
@@ -603,6 +656,8 @@ func restart_game() -> void:
 	player.reset_player()
 	player.set_physics_process(true)
 	enemy_pool.reset_pool()
+	if enemy_hazard_pool != null:
+		enemy_hazard_pool.reset_pool()
 	projectile_pool.reset_pool()
 	projectile_pool.sync_kill_aura_visual(
 		player.get_global_transform_interpolated().origin,
@@ -622,6 +677,7 @@ func restart_game() -> void:
 
 	controls.hide_level_up()
 	controls.hide_game_over()
+	controls.set_miniboss_bar(false, "", 0.0, 1.0)
 	controls.reset_speed_hud()
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_xp(_level, _xp, _xp_to_next)
@@ -661,9 +717,26 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 
 	var enemy_count: int = 0
 	var enemy_positions: PackedVector3Array = _mm_empty_enemies
-	if enemy_pool != null and not paused_ui:
-		enemy_count = enemy_pool.get_active_count()
-		enemy_positions = enemy_pool.get_active_positions_ref()
+	var mb_active: bool = false
+	var mb_pos: Vector3 = Vector3.ZERO
+	if enemy_pool != null:
+		var mb_info: Dictionary = enemy_pool.get_active_miniboss_info()
+		mb_active = bool(mb_info.get("active", false))
+		if mb_active:
+			mb_pos = mb_info.get("pos", Vector3.ZERO) as Vector3
+			controls.set_miniboss_bar(
+				true,
+				str(mb_info.get("name", "Miniboss")),
+				float(mb_info.get("hp", 0.0)),
+				float(mb_info.get("max_hp", 1.0)),
+				float(mb_info.get("shield", 0.0)),
+				float(mb_info.get("max_shield", 0.0))
+			)
+		else:
+			controls.set_miniboss_bar(false, "", 0.0, 1.0)
+		if not paused_ui:
+			enemy_count = enemy_pool.get_active_count()
+			enemy_positions = enemy_pool.get_active_positions_ref()
 
 	var aura_r: float = 3.8
 	if projectile_pool != null:
@@ -685,5 +758,7 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 		portal_pos,
 		portal_valid,
 		portal_active,
-		delta
+		delta,
+		mb_pos,
+		mb_active
 	)

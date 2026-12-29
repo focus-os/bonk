@@ -55,14 +55,20 @@ const HIT_COOLDOWN_MS: int = 45
 const KILL_COOLDOWN_MS: int = 40
 const XP_COOLDOWN_MS: int = 35
 const XP_COMBO_RESET_MS: int = 350
+const ENEMY_CAST_COOLDOWN_MS: int = 120
+const TELEGRAPH_POP_COOLDOWN_MS: int = 90
 
 var _poly_hit_player: AudioStreamPlayer = null
 var _poly_kill_player: AudioStreamPlayer = null
 var _poly_xp_player: AudioStreamPlayer = null
+var _poly_cast_player: AudioStreamPlayer = null
+var _poly_pop_player: AudioStreamPlayer = null
 var _last_bonk_ms: int = -1000
 var _last_kill_ms: int = -1000
 var _last_xp_ms: int = -1000
 var _last_xp_combo_ms: int = -1000
+var _last_cast_ms: int = -1000
+var _last_pop_ms: int = -1000
 
 
 func _ready() -> void:
@@ -154,6 +160,8 @@ func _ensure_baked() -> void:
 	_clips["wind_loop"] = _bake_wind_loop()
 	_clips["slide_loop"] = _bake_slide_loop()
 	_clips["bhop_cue"] = _bake_bhop_cue()
+	_clips["enemy_cast"] = _bake_enemy_cast()
+	_clips["telegraph_pop"] = _bake_telegraph_pop()
 
 
 func _build_player_pool() -> void:
@@ -172,6 +180,8 @@ func _build_poly_players() -> void:
 	_poly_hit_player = _make_poly_player("PolyHitPlayer", 6)
 	_poly_kill_player = _make_poly_player("PolyKillPlayer", 4)
 	_poly_xp_player = _make_poly_player("PolyXpPlayer", 6)
+	_poly_cast_player = _make_poly_player("PolyCastPlayer", 4)
+	_poly_pop_player = _make_poly_player("PolyPopPlayer", 4)
 
 
 func _make_poly_player(node_name: String, max_voices: int) -> AudioStreamPlayer:
@@ -429,6 +439,28 @@ func play_xp_pickup() -> void:
 	_play_poly(_poly_xp_player, "xp_pickup", pitch, -2.0)
 
 
+func play_enemy_cast() -> void:
+	if _muted:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_cast_ms) < ENEMY_CAST_COOLDOWN_MS:
+		return
+	_last_cast_ms = now_ms
+	var pitch: float = _rng.randf_range(0.90, 1.12)
+	_play_poly(_poly_cast_player, "enemy_cast", pitch, -3.5)
+
+
+func play_telegraph_pop() -> void:
+	if _muted:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_pop_ms) < TELEGRAPH_POP_COOLDOWN_MS:
+		return
+	_last_pop_ms = now_ms
+	var pitch: float = _rng.randf_range(0.88, 1.08)
+	_play_poly(_poly_pop_player, "telegraph_pop", pitch, -2.0)
+
+
 func play_jump_slam() -> void:
 	_play_clip("jump_slam", _rng.randf_range(0.96, 1.04), 1.5)
 
@@ -547,6 +579,39 @@ func _bake_jump_slam() -> AudioStreamWAV:
 		var thump: float = sin(phase) * 0.85 * env
 		var rumble: float = lp_noise * 0.42 * pow(1.0 - t, 2.4)
 		samples[i] = tanh((thump + rumble) * 1.2) * 0.88
+	return _make_wav(samples)
+
+
+func _bake_enemy_cast() -> AudioStreamWAV:
+	var count: int = int(MIX_RATE * 0.14)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var phase: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(count)
+		var freq: float = lerpf(280.0, 620.0, pow(t, 0.72))
+		phase += TAU * freq / float(MIX_RATE)
+		var env: float = sin(t * PI) * pow(1.0 - t, 0.85)
+		samples[i] = (sin(phase) * 0.65 + sin(phase * 1.5) * 0.25) * env * 0.72
+	return _make_wav(samples)
+
+
+func _bake_telegraph_pop() -> AudioStreamWAV:
+	var count: int = int(MIX_RATE * 0.16)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var phase: float = 0.0
+	var noise_rng := RandomNumberGenerator.new()
+	noise_rng.seed = 777
+	var lp_noise: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(count)
+		var freq: float = lerpf(210.0, 52.0, pow(t, 0.45))
+		phase += TAU * freq / float(MIX_RATE)
+		var raw: float = noise_rng.randf_range(-1.0, 1.0)
+		lp_noise = lerpf(lp_noise, raw, 0.30)
+		var env: float = pow(1.0 - t, 2.0)
+		samples[i] = tanh((sin(phase) * 0.75 + lp_noise * 0.55) * env * 1.25) * 0.80
 	return _make_wav(samples)
 
 

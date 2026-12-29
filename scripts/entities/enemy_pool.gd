@@ -1,6 +1,10 @@
 class_name EnemyPool
 extends Node3D
 
+signal enemy_cast()
+signal miniboss_spawned(boss_name: String)
+signal miniboss_killed(boss_name: String, world_pos: Vector3)
+
 const MAX_ENEMIES: int = 550
 
 # Archetype pool indices (matches EnemyVatBaker).
@@ -11,6 +15,27 @@ const ARCH_ELITE: int = EnemyVatBaker.ARCH_ELITE
 const ARCH_GHOST: int = EnemyVatBaker.ARCH_GHOST
 const ARCH_COUNT: int = EnemyVatBaker.ARCH_COUNT
 const ARCH_CAPS: Array[int] = [240, 80, 60, 20, 400]
+
+# Miniboss subtypes (Pool 3).
+const SUBTYPE_NORMAL: int = 0
+const SUBTYPE_STONE_GOLEM: int = 1
+const SUBTYPE_CHUNKHAM: int = 2
+
+# Elite modifiers (matches EnemyVatBaker.get_elite_rim_lut).
+const ELITE_NONE: int = 0
+const ELITE_OVERSHIELD: int = 1 # Cyan
+const ELITE_HASTE: int = 2 # Lime
+const ELITE_EXPLODER: int = 3 # Orange
+const ELITE_CURSED: int = 4 # Crimson (Cursed / Miniboss)
+const ELITE_UNLOCK_SEC: float = 45.0
+const ELITE_CHANCE: float = 0.08
+const ELITE_MAX_ACTIVE: int = 12
+const MAGE_UNLOCK_SEC: float = 30.0
+const BRUTE_UNLOCK_SEC: float = 60.0
+const MINIBOSS_3M_SEC: float = 180.0
+const MINIBOSS_8M_SEC: float = 480.0
+const OVERSHIELD_DELAY_SEC: float = 5.0
+const OVERSHIELD_REGEN_FRAC: float = 0.12
 
 # Analytical 3-state vertical brain.
 const STATE_CHASE: int = 0
@@ -97,6 +122,17 @@ var e_flags: PackedByteArray = PackedByteArray() # bits 0..3 = tint_id, bits 4..
 var e_last_tick: PackedInt32Array = PackedInt32Array()
 var e_tick_stride: PackedInt32Array = PackedInt32Array()
 
+# Milestone 1.50e-2 archetype / elite / miniboss SoA buffers.
+var e_shield: PackedFloat32Array = PackedFloat32Array()
+var e_max_shield: PackedFloat32Array = PackedFloat32Array()
+var e_shield_delay: PackedFloat32Array = PackedFloat32Array()
+var e_atk_cd: PackedFloat32Array = PackedFloat32Array()
+var e_atk2_cd: PackedFloat32Array = PackedFloat32Array()
+var e_windup: PackedFloat32Array = PackedFloat32Array()
+var e_subtype: PackedByteArray = PackedByteArray()
+var e_elite_mod: PackedByteArray = PackedByteArray()
+var e_damage: PackedFloat32Array = PackedFloat32Array()
+
 # Preserved public SoA fields consumed by projectile_pool.gd and legacy helpers.
 var pos_x: PackedFloat32Array = PackedFloat32Array()
 var pos_y: PackedFloat32Array = PackedFloat32Array()
@@ -119,6 +155,11 @@ var elapsed_time: float = 0.0
 var sim_tick: int = 0
 var _next_uid: int = 1
 
+# Last killed metadata read synchronously by main._on_enemy_killed().
+var last_killed_is_elite: bool = false
+var last_killed_is_miniboss: bool = false
+var last_killed_name: String = ""
+
 # Director telemetry.
 var last_relocate_count: int = 0
 var total_relocated_count: int = 0
@@ -127,6 +168,11 @@ var total_flank_placements: int = 0
 var total_scramble_triggers: int = 0
 
 var spatial_grid: SpatialGrid
+var hazard_pool: EnemyHazardPool = null
+var _presets: Dictionary = EnemyArchetypeData.build_forest_stage1_presets()
+var _miniboss_order: Array[int] = [SUBTYPE_STONE_GOLEM, SUBTYPE_CHUNKHAM]
+var _miniboss_3m_spawned: bool = false
+var _miniboss_8m_spawned: bool = false
 
 var _arch_mmis: Array[MultiMeshInstance3D] = []
 var _arch_mms: Array[MultiMesh] = []
@@ -163,8 +209,19 @@ func _init() -> void:
 
 func _ready() -> void:
 	_rng.seed = 918273
+	_shuffle_miniboss_order()
 	_build_multimeshes()
 	_sync_multimesh_counts()
+
+
+func set_hazard_pool(pool: EnemyHazardPool) -> void:
+	hazard_pool = pool
+
+
+func _shuffle_miniboss_order() -> void:
+	_miniboss_order = [SUBTYPE_STONE_GOLEM, SUBTYPE_CHUNKHAM]
+	if _rng.randf() < 0.5:
+		_miniboss_order = [SUBTYPE_CHUNKHAM, SUBTYPE_STONE_GOLEM]
 
 
 func _allocate() -> void:
@@ -186,6 +243,16 @@ func _allocate() -> void:
 	e_flags.resize(cap)
 	e_last_tick.resize(cap)
 	e_tick_stride.resize(cap)
+
+	e_shield.resize(cap)
+	e_max_shield.resize(cap)
+	e_shield_delay.resize(cap)
+	e_atk_cd.resize(cap)
+	e_atk2_cd.resize(cap)
+	e_windup.resize(cap)
+	e_subtype.resize(cap)
+	e_elite_mod.resize(cap)
+	e_damage.resize(cap)
 
 	pos_x.resize(cap)
 	pos_y.resize(cap)
@@ -368,6 +435,12 @@ func reset_pool() -> void:
 	_smoothed_player_vel_xz = Vector2.ZERO
 	_last_player_fwd = Vector2(0.0, -1.0)
 	_last_player_moving = false
+	_miniboss_3m_spawned = false
+	_miniboss_8m_spawned = false
+	_shuffle_miniboss_order()
+	last_killed_is_elite = false
+	last_killed_is_miniboss = false
+	last_killed_name = ""
 	last_relocate_count = 0
 	total_relocated_count = 0
 	total_forward_placements = 0
@@ -393,9 +466,9 @@ func rebuild_grid() -> void:
 
 static func _arch_radius(arch: int) -> float:
 	match arch:
-		ARCH_MAGE: return 0.58
-		ARCH_BRUTE: return 0.96
-		ARCH_ELITE: return 0.88
+		ARCH_MAGE: return 0.62
+		ARCH_BRUTE: return 1.10
+		ARCH_ELITE: return 1.38
 		ARCH_GHOST: return 0.56
 		_: return 0.84
 
@@ -403,17 +476,17 @@ static func _arch_radius(arch: int) -> float:
 static func _arch_shadow_radius(arch: int) -> float:
 	match arch:
 		ARCH_MAGE: return 0.72
-		ARCH_BRUTE: return 1.24
-		ARCH_ELITE: return 1.15
+		ARCH_BRUTE: return 1.32
+		ARCH_ELITE: return 1.65
 		ARCH_GHOST: return 0.68
 		_: return 1.14
 
 
 static func _arch_scale_default(arch: int) -> float:
 	match arch:
-		ARCH_MAGE: return 1.02
-		ARCH_BRUTE: return 1.08
-		ARCH_ELITE: return 1.12
+		ARCH_MAGE: return 1.05
+		ARCH_BRUTE: return 1.14
+		ARCH_ELITE: return 1.45
 		ARCH_GHOST: return 1.00
 		_: return 1.82 # ~1.75m skeleton * 1.82 = ~3.19m (1.5x Gladius 2.125m)
 
@@ -448,7 +521,60 @@ static func _compute_vat_row(arch: int, state: int, anim_t: float) -> int:
 	return 0
 
 
-func spawn_at(x: float, z: float, arch: int = ARCH_SWARMER) -> int:
+func _miniboss_name_for_subtype(subtype: int) -> String:
+	if subtype == SUBTYPE_STONE_GOLEM:
+		var p: EnemyArchetypeData = _presets.get("stone_golem") as EnemyArchetypeData
+		return p.display_name if p != null else "Stone Golem"
+	if subtype == SUBTYPE_CHUNKHAM:
+		var p: EnemyArchetypeData = _presets.get("chunkham") as EnemyArchetypeData
+		return p.display_name if p != null else "Chunkham the Terrible"
+	return "Miniboss"
+
+
+func _count_active_elites() -> int:
+	var count: int = 0
+	for i: int in range(active_count):
+		if e_elite_mod[i] > 0 and e_subtype[i] == SUBTYPE_NORMAL:
+			count += 1
+	return count
+
+
+func is_elite_or_miniboss(idx: int) -> bool:
+	if idx < 0 or idx >= active_count:
+		return false
+	return e_elite_mod[idx] > 0 or (e_arch[idx] == ARCH_ELITE and e_subtype[idx] > 0)
+
+
+func get_active_miniboss_info() -> Dictionary:
+	for i: int in range(active_count):
+		if e_arch[i] == ARCH_ELITE and e_subtype[i] > 0:
+			return {
+				"active": true,
+				"name": _miniboss_name_for_subtype(e_subtype[i]),
+				"hp": e_hp[i],
+				"max_hp": e_max_hp[i],
+				"shield": e_shield[i],
+				"max_shield": e_max_shield[i],
+				"pos": e_pos[i],
+			}
+	return {"active": false}
+
+
+func _pick_spawn_arch() -> int:
+	var r: float = _rng.randf()
+	if elapsed_time >= BRUTE_UNLOCK_SEC:
+		if r < 0.15:
+			return ARCH_MAGE
+		if r < 0.27:
+			return ARCH_BRUTE
+		return ARCH_SWARMER
+	if elapsed_time >= MAGE_UNLOCK_SEC:
+		if r < 0.15:
+			return ARCH_MAGE
+	return ARCH_SWARMER
+
+
+func spawn_at(x: float, z: float, arch: int = ARCH_SWARMER, subtype: int = SUBTYPE_NORMAL, elite_mod_override: int = -1) -> int:
 	if active_count >= MAX_ENEMIES:
 		return -1
 	var max_r: float = TerrainMath.ARENA_RADIUS - 3.0
@@ -468,36 +594,81 @@ func spawn_at(x: float, z: float, arch: int = ARCH_SWARMER) -> int:
 	var uid: int = _next_uid
 	_next_uid += 1
 
+	var time_hp_mult: float = maxf(get_scaled_enemy_hp() / maxf(_enemy_max_hp, 1.0), 1.0)
 	var base_hp: float = get_scaled_enemy_hp()
 	var base_spd: float = get_scaled_enemy_speed()
+	var base_dmg: float = _contact_damage
 	var kb_res: float = 0.0
+	var sc: float = _arch_scale_default(clamped_arch)
 	var tint_id: int = uid % 4 # Mixed Stage 1 Swarmer palette entries (0..3).
-	var elite_mod: int = 0
+	var elite_mod: int = ELITE_NONE
 	var rim_pulse: float = 0.0
+	var shield_max: float = 0.0
+	var atk_cd: float = 0.0
+	var atk2_cd: float = 0.0
+	var resolved_subtype: int = subtype
+
 	match clamped_arch:
 		ARCH_MAGE:
-			base_hp *= 0.85
-			base_spd *= 0.92
+			var mp: EnemyArchetypeData = _presets.get("mage") as EnemyArchetypeData
+			base_hp = (mp.base_hp if mp != null else 15.0) * time_hp_mult
+			base_dmg = mp.base_damage if mp != null else 24.0
+			base_spd = mp.base_speed if mp != null else 5.0
+			kb_res = mp.kb_resistance if mp != null else 0.0
 			tint_id = 4 + (uid % 2)
+			atk_cd = _rng.randf_range(0.9, 1.9)
+			atk2_cd = 0.0 # Alternates orb (0) vs blast ring (1).
 		ARCH_BRUTE:
-			base_hp *= 3.2
-			base_spd *= 0.72
-			kb_res = 0.65
+			var bp: EnemyArchetypeData = _presets.get("brute") as EnemyArchetypeData
+			base_hp = (bp.base_hp if bp != null else 32.0) * time_hp_mult
+			base_dmg = bp.base_damage if bp != null else 26.0
+			base_spd = bp.base_speed if bp != null else 4.4
+			kb_res = bp.kb_resistance if bp != null else 1.8
 			tint_id = 6 + (uid % 2)
+			atk_cd = 1.0
 		ARCH_ELITE:
-			base_hp *= 6.0
-			base_spd *= 0.96
-			kb_res = 0.75
-			tint_id = 8 + (uid % 2)
-			elite_mod = 7
+			if resolved_subtype == SUBTYPE_NORMAL:
+				resolved_subtype = SUBTYPE_STONE_GOLEM
+			var preset_key: String = "chunkham" if resolved_subtype == SUBTYPE_CHUNKHAM else "stone_golem"
+			var mbp: EnemyArchetypeData = _presets.get(preset_key) as EnemyArchetypeData
+			base_hp = (mbp.base_hp if mbp != null else 250.0) * time_hp_mult
+			base_dmg = mbp.base_damage if mbp != null else 40.0
+			base_spd = mbp.base_speed if mbp != null else 5.5
+			kb_res = mbp.kb_resistance if mbp != null else 3.5
+			sc = 1.45
+			tint_id = mbp.tint_id if mbp != null else (12 if resolved_subtype == SUBTYPE_CHUNKHAM else 6)
+			elite_mod = ELITE_CURSED
 			rim_pulse = 0.9
+			atk_cd = 2.8 if resolved_subtype == SUBTYPE_STONE_GOLEM else 2.5
+			atk2_cd = 5.5 if resolved_subtype == SUBTYPE_STONE_GOLEM else 4.0
 		ARCH_GHOST:
 			base_hp *= 1.1
 			base_spd *= 1.16
 			kb_res = 0.25
 			tint_id = 10 + (uid % 2)
-			elite_mod = 1
+			elite_mod = ELITE_OVERSHIELD
 			rim_pulse = 0.65
+
+	# Roll Timed Elite modifier for regular spawns starting at 0:45 (cap <= 12 active).
+	if clamped_arch != ARCH_ELITE and clamped_arch != ARCH_GHOST:
+		var apply_mod: int = ELITE_NONE
+		if elite_mod_override >= ELITE_OVERSHIELD and elite_mod_override <= ELITE_EXPLODER:
+			apply_mod = elite_mod_override
+		elif elite_mod_override < 0 and elapsed_time >= ELITE_UNLOCK_SEC and _count_active_elites() < ELITE_MAX_ACTIVE and _rng.randf() < ELITE_CHANCE:
+			apply_mod = _rng.randi_range(ELITE_OVERSHIELD, ELITE_EXPLODER)
+		if apply_mod != ELITE_NONE:
+			elite_mod = apply_mod
+			base_hp *= 10.0
+			base_dmg *= 1.5
+			sc *= 1.35
+			if apply_mod == ELITE_OVERSHIELD:
+				shield_max = base_hp * 0.40
+				rim_pulse = 0.9
+			elif apply_mod == ELITE_HASTE:
+				base_spd *= 1.35
+				rim_pulse = 0.9
+			elif apply_mod == ELITE_EXPLODER:
+				rim_pulse = 0.8
 
 	var p := Vector3(x, gy, z)
 	e_pos[idx] = p
@@ -510,13 +681,23 @@ func spawn_at(x: float, z: float, arch: int = ARCH_SWARMER) -> int:
 	e_hit_flash[idx] = 0.0
 	e_anim_t[idx] = _rng.randf_range(0.0, 1.0)
 	e_yaw[idx] = 0.0
-	e_scale[idx] = _arch_scale_default(clamped_arch)
+	e_scale[idx] = sc
 	e_rim_pulse[idx] = rim_pulse
 	e_arch[idx] = clamped_arch
 	e_state[idx] = STATE_CHASE
 	e_flags[idx] = (tint_id & 15) | ((elite_mod & 7) << 4)
 	e_last_tick[idx] = sim_tick
 	e_tick_stride[idx] = 1
+
+	e_shield[idx] = shield_max
+	e_max_shield[idx] = shield_max
+	e_shield_delay[idx] = 0.0
+	e_atk_cd[idx] = atk_cd
+	e_atk2_cd[idx] = atk2_cd
+	e_windup[idx] = 0.0
+	e_subtype[idx] = resolved_subtype
+	e_elite_mod[idx] = elite_mod
+	e_damage[idx] = base_dmg
 
 	pos_x[idx] = x
 	pos_y[idx] = gy
@@ -636,6 +817,7 @@ func _relocate_enemy(idx: int, new_pos: Vector2) -> void:
 	stuck_timer[idx] = 0.0
 	scramble_timer[idx] = 0.0
 	scramble_vy[idx] = 0.0
+	e_windup[idx] = 0.0
 
 
 func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool) -> void:
@@ -648,6 +830,9 @@ func _run_tether_recycle(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool)
 	var pick_dist_sq: Array[float] = []
 
 	for i: int in range(active_count):
+		# Never tether-recycle active timed Minibosses.
+		if e_arch[i] == ARCH_ELITE and e_subtype[i] > 0:
+			continue
 		var p: Vector3 = e_pos[i]
 		var dx: float = p.x - player_pos.x
 		var dz: float = p.z - player_pos.z
@@ -687,13 +872,22 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 	if idx < 0 or idx >= active_count:
 		return false
 
-	var new_hp: float = e_hp[idx] - dmg
+	# Absorb into Overshield first and reset 5.0 s shield regen delay.
+	var rem_dmg: float = dmg
+	if e_max_shield[idx] > 0.0:
+		e_shield_delay[idx] = OVERSHIELD_DELAY_SEC
+		if e_shield[idx] > 0.0:
+			var absorbed: float = minf(e_shield[idx], rem_dmg)
+			e_shield[idx] -= absorbed
+			rem_dmg -= absorbed
+
+	var new_hp: float = e_hp[idx] - rem_dmg
 	e_hp[idx] = new_hp
 	hp[idx] = new_hp
 	e_hit_flash[idx] = HIT_FLASH_DURATION
 	flash_timer[idx] = HIT_FLASH_DURATION
 
-	var eff_kb: float = knockback * (1.0 - e_kb_res[idx])
+	var eff_kb: float = knockback / (1.0 + maxf(e_kb_res[idx], 0.0))
 	var dir_len_sq: float = dir_x * dir_x + dir_z * dir_z
 	if dir_len_sq > 0.0001 and eff_kb > 0.0:
 		var inv_len: float = 1.0 / sqrt(dir_len_sq)
@@ -701,7 +895,27 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 		kb_z[idx] += dir_z * inv_len * eff_kb
 
 	if new_hp <= 0.0:
+		var killed_pos: Vector3 = e_pos[idx]
+		var killed_mod: int = e_elite_mod[idx]
+		var killed_is_miniboss: bool = e_arch[idx] == ARCH_ELITE and e_subtype[idx] > 0
+		var killed_name: String = _miniboss_name_for_subtype(e_subtype[idx]) if killed_is_miniboss else ""
+		var killed_dmg: float = e_damage[idx]
+		last_killed_is_elite = killed_mod > 0 and not killed_is_miniboss
+		last_killed_is_miniboss = killed_is_miniboss
+		last_killed_name = killed_name
+		if killed_mod == ELITE_EXPLODER and hazard_pool != null:
+			hazard_pool.spawn_telegraph(
+				Vector2(killed_pos.x, killed_pos.z),
+				3.6,
+				0.85,
+				killed_dmg * 1.25,
+				Color(1.0, 0.48, 0.14, 0.92),
+				false
+			)
+			enemy_cast.emit()
 		_swap_pop(idx)
+		if killed_is_miniboss:
+			miniboss_killed.emit(killed_name, killed_pos)
 		return true
 	return false
 
@@ -727,6 +941,16 @@ func _swap_pop(idx: int) -> void:
 		e_flags[idx] = e_flags[last]
 		e_last_tick[idx] = e_last_tick[last]
 		e_tick_stride[idx] = e_tick_stride[last]
+
+		e_shield[idx] = e_shield[last]
+		e_max_shield[idx] = e_max_shield[last]
+		e_shield_delay[idx] = e_shield_delay[last]
+		e_atk_cd[idx] = e_atk_cd[last]
+		e_atk2_cd[idx] = e_atk2_cd[last]
+		e_windup[idx] = e_windup[last]
+		e_subtype[idx] = e_subtype[last]
+		e_elite_mod[idx] = e_elite_mod[last]
+		e_damage[idx] = e_damage[last]
 
 		pos_x[idx] = pos_x[last]
 		pos_y[idx] = pos_y[last]
@@ -765,12 +989,27 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 	var fwd_dir: Vector2 = (_smoothed_player_vel_xz / vel_len) if is_moving else _last_player_fwd
 	_last_player_fwd = fwd_dir
 	_last_player_moving = is_moving
+	var player_vel_3d := Vector3(_smoothed_player_vel_xz.x, 0.0, _smoothed_player_vel_xz.y)
 
 	elapsed_time += dt
 	_regular_spawn_window_timer += dt
 	if _regular_spawn_window_timer >= 1.0:
 		_regular_spawn_window_timer = fmod(_regular_spawn_window_timer, 1.0)
 		_regular_spawns_this_window = 0
+
+	# Timed Forest Minibosses at 3:00 (180 s) and 8:00 (480 s).
+	if (not _miniboss_3m_spawned) and elapsed_time >= MINIBOSS_3M_SEC:
+		_miniboss_3m_spawned = true
+		var sub1: int = _miniboss_order[0]
+		var mp1: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, 35.0, 55.0)
+		if spawn_at(mp1.x, mp1.y, ARCH_ELITE, sub1) != -1:
+			miniboss_spawned.emit(_miniboss_name_for_subtype(sub1))
+	elif (not _miniboss_8m_spawned) and elapsed_time >= MINIBOSS_8M_SEC:
+		_miniboss_8m_spawned = true
+		var sub2: int = _miniboss_order[1]
+		var mp2: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, 35.0, 55.0)
+		if spawn_at(mp2.x, mp2.y, ARCH_ELITE, sub2) != -1:
+			miniboss_spawned.emit(_miniboss_name_for_subtype(sub2))
 
 	var wave_target: int = get_desired_enemy_budget(elapsed_time)
 	var late_t: float = clampf(elapsed_time / 180.0, 0.0, 1.0)
@@ -784,7 +1023,8 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 			var batch: int = mini(mini(missing, batch_cap), window_left)
 			for _b: int in range(batch):
 				var spos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
-				if spawn_at(spos.x, spos.y, ARCH_SWARMER) != -1:
+				var sarch: int = _pick_spawn_arch()
+				if spawn_at(spos.x, spos.y, sarch) != -1:
 					_regular_spawns_this_window += 1
 
 	_tether_timer -= dt
@@ -797,28 +1037,30 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 	var max_arena_r: float = TerrainMath.ARENA_RADIUS - _enemy_radius
 	var max_arena_r_sq: float = max_arena_r * max_arena_r
 	var sep_query_r: float = _enemy_radius * 2.8
-	var contact_dist: float = _enemy_radius + PLAYER_CONTACT_RADIUS
-	var contact_dist_sq: float = contact_dist * contact_dist
 
 	for i: int in range(active_count):
 		var cur_pos: Vector3 = e_pos[i]
 		var to_px: float = player_pos.x - cur_pos.x
 		var to_pz: float = player_pos.z - cur_pos.z
 		var dist_p_sq: float = to_px * to_px + to_pz * to_pz
+		var arch: int = e_arch[i]
+		var subtype: int = e_subtype[i]
+		var is_miniboss: bool = arch == ARCH_ELITE and subtype > 0
 
 		# > 140 m: silent forward-flank teleport to a validated 45-85 m tile (zero streaks).
-		if dist_p_sq > FAR_DIST_SQ:
+		if (not is_miniboss) and dist_p_sq > FAR_DIST_SQ:
 			var tp_pos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, TELEPORT_MIN_DIST, TELEPORT_MAX_DIST)
 			_relocate_enemy(i, tp_pos)
 			total_relocated_count += 1
 			continue
 
-		# Distance-staggered physics bucket selection.
+		# Distance-staggered physics bucket selection (Minibosses pinned to 60 Hz stride = 1).
 		var stride: int = 1
-		if dist_p_sq >= MID_DIST_SQ:
-			stride = 4
-		elif dist_p_sq >= NEAR_DIST_SQ:
-			stride = 2
+		if not is_miniboss:
+			if dist_p_sq >= MID_DIST_SQ:
+				stride = 4
+			elif dist_p_sq >= NEAR_DIST_SQ:
+				stride = 2
 
 		if stride > 1 and ((sim_tick + i) % stride) != 0:
 			continue
@@ -832,14 +1074,34 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		var py: float = cur_pos.y
 		var pz: float = cur_pos.z
 		var vel: Vector3 = e_vel[i]
-		var arch: int = e_arch[i]
 		var base_spd: float = e_speed[i]
 		var r_a: float = _arch_radius(arch)
+		var elite_mod: int = e_elite_mod[i]
 
 		if e_hit_flash[i] > 0.0:
 			var nf: float = maxf(e_hit_flash[i] - eff_dt, 0.0)
 			e_hit_flash[i] = nf
 			flash_timer[i] = nf
+
+		# Overshield regeneration (12%/s after 5.0 s without taking damage).
+		if e_max_shield[i] > 0.0:
+			if e_shield_delay[i] > 0.0:
+				e_shield_delay[i] = maxf(e_shield_delay[i] - eff_dt, 0.0)
+			elif e_shield[i] < e_max_shield[i]:
+				e_shield[i] = minf(e_shield[i] + e_max_shield[i] * OVERSHIELD_REGEN_FRAC * eff_dt, e_max_shield[i])
+			if elite_mod == ELITE_OVERSHIELD:
+				e_rim_pulse[i] = 0.9 if e_shield[i] > 0.0 else 0.15
+		elif elite_mod == ELITE_EXPLODER:
+			e_rim_pulse[i] = 0.45 + 0.55 * (0.5 + 0.5 * sin(elapsed_time * 9.0 + float(i)))
+		elif elite_mod == ELITE_HASTE or elite_mod == ELITE_CURSED:
+			e_rim_pulse[i] = 0.9
+
+		if e_atk_cd[i] > 0.0:
+			e_atk_cd[i] = maxf(e_atk_cd[i] - eff_dt, 0.0)
+		if is_miniboss and e_atk2_cd[i] > 0.0:
+			e_atk2_cd[i] = maxf(e_atk2_cd[i] - eff_dt, 0.0)
+		if e_windup[i] > 0.0:
+			e_windup[i] = maxf(e_windup[i] - eff_dt, 0.0)
 
 		e_anim_t[i] += eff_dt * (0.85 + base_spd * 0.05)
 
@@ -851,10 +1113,109 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 			dir_x = to_px * inv_dp
 			dir_z = to_pz * inv_dp
 
-		# 22-deg flanking wave that fades cleanly as enemy converges onto player.
+		# Archetype attacks & desired steering.
 		var steer_x: float = dir_x
 		var steer_z: float = dir_z
-		if dist_p > 4.5:
+		var pause_move: bool = false
+		var arch_climb_mult: float = 1.0
+
+		if arch == ARCH_MAGE:
+			arch_climb_mult = 0.0 # Perched at plateau edges.
+			if dist_p > 26.0:
+				steer_x = dir_x
+				steer_z = dir_z
+			elif dist_p < 18.0:
+				steer_x = -dir_x * 0.85
+				steer_z = -dir_z * 0.85
+			else:
+				var strafe_sign: float = 1.0 if (i % 2) == 0 else -1.0
+				steer_x = -dir_z * 0.55 * strafe_sign
+				steer_z = dir_x * 0.55 * strafe_sign
+			# Pulsing Fresnel rim during cast wind-up.
+			if elite_mod == ELITE_NONE:
+				if e_atk_cd[i] <= 0.55 and dist_p <= 38.0:
+					e_rim_pulse[i] = 0.45 + 0.55 * (0.5 + 0.5 * sin(elapsed_time * 12.0 + float(i)))
+				else:
+					e_rim_pulse[i] = 0.0
+			if hazard_pool != null and e_atk_cd[i] <= 0.0 and dist_p <= 38.0 and absf(py - player_pos.y) <= 22.0:
+				e_atk_cd[i] = 2.4
+				e_state[i] = STATE_ATTACK
+				if e_atk2_cd[i] < 0.5:
+					e_atk2_cd[i] = 1.0
+					var lead_t: float = clampf(dist_p / 22.0, 0.0, 1.35) * 0.88
+					var aim: Vector3 = player_pos + Vector3(0.0, 1.0, 0.0) + player_vel_3d * lead_t
+					var origin := Vector3(px, py + 1.35, pz)
+					var orb_dir: Vector3 = (aim - origin).normalized()
+					hazard_pool.spawn_orb(origin, orb_dir * 22.0, 0.42, e_damage[i], 3.2, Color(0.95, 0.28, 1.0, 1.0), false)
+				else:
+					e_atk2_cd[i] = 0.0
+					var pred: Vector3 = player_pos + player_vel_3d * 0.55
+					hazard_pool.spawn_telegraph(Vector2(pred.x, pred.z), 3.2, 0.95, e_damage[i], Color(0.95, 0.28, 1.0, 0.92), false)
+				enemy_cast.emit()
+		elif arch == ARCH_BRUTE:
+			arch_climb_mult = 0.45
+			if e_windup[i] > 0.0:
+				pause_move = true
+				e_state[i] = STATE_ATTACK
+			elif hazard_pool != null and dist_p <= 5.0 and e_atk_cd[i] <= 0.0:
+				e_windup[i] = 1.1
+				e_atk_cd[i] = 3.8
+				pause_move = true
+				e_state[i] = STATE_ATTACK
+				hazard_pool.spawn_telegraph(Vector2(px + dir_x * 1.1, pz + dir_z * 1.1), 4.5, 1.1, e_damage[i], Color(1.0, 0.34, 0.14, 0.92), false)
+				enemy_cast.emit()
+		elif is_miniboss:
+			arch_climb_mult = 0.75
+			if e_windup[i] > 0.0:
+				pause_move = true
+				e_state[i] = STATE_ATTACK
+			if hazard_pool != null:
+				if subtype == SUBTYPE_STONE_GOLEM:
+					if dist_p <= 17.0 and e_atk_cd[i] <= 0.0:
+						e_atk_cd[i] = 8.0
+						e_state[i] = STATE_ATTACK
+						for r_i: int in range(3):
+							var t_line: float = 0.35 + float(r_i) * 0.32
+							var rx: float = lerpf(px, player_pos.x, t_line) + _rng.randf_range(-1.8, 1.8)
+							var rz: float = lerpf(pz, player_pos.z, t_line) + _rng.randf_range(-1.8, 1.8)
+							hazard_pool.spawn_telegraph(Vector2(rx, rz), 3.0, 0.95 + float(r_i) * 0.18, e_damage[i], Color(0.95, 0.52, 0.18, 0.92), true)
+						enemy_cast.emit()
+					elif dist_p <= 42.0 and e_atk2_cd[i] <= 0.0:
+						e_atk2_cd[i] = 16.0
+						e_state[i] = STATE_ATTACK
+						var lead_s: float = clampf(dist_p / 20.0, 0.0, 1.5) * 0.85
+						var aim_s: Vector3 = player_pos + Vector3(0.0, 1.0, 0.0) + player_vel_3d * lead_s
+						var orig_s := Vector3(px, py + 1.8, pz)
+						var base_dir: Vector3 = (aim_s - orig_s).normalized()
+						for s_i: int in range(5):
+							var yaw_off: float = deg_to_rad(float(s_i - 2) * 12.0)
+							var v_dir: Vector3 = base_dir.rotated(Vector3.UP, yaw_off)
+							hazard_pool.spawn_orb(orig_s, v_dir * 20.0, 0.55, e_damage[i], 3.4, Color(0.95, 0.72, 0.35, 1.0), true)
+						enemy_cast.emit()
+				elif subtype == SUBTYPE_CHUNKHAM:
+					if dist_p <= 15.0 and e_atk_cd[i] <= 0.0:
+						e_atk_cd[i] = 5.0
+						e_windup[i] = 1.15
+						pause_move = true
+						e_state[i] = STATE_ATTACK
+						hazard_pool.spawn_telegraph(Vector2(px, pz), 14.0, 1.15, e_damage[i], Color(0.92, 0.18, 0.18, 0.90), true)
+						enemy_cast.emit()
+					elif dist_p <= 38.0 and e_atk2_cd[i] <= 0.0:
+						e_atk2_cd[i] = 5.0
+						var use_radial: bool = (int(floor(elapsed_time / 5.0)) % 2) == 0
+						if use_radial:
+							for m_i: int in range(3):
+								var mang: float = float(m_i) * (TAU / 3.0) + elapsed_time * 0.7
+								var mx: float = player_pos.x + cos(mang) * 4.2
+								var mz: float = player_pos.z + sin(mang) * 4.2
+								hazard_pool.spawn_telegraph(Vector2(mx, mz), 3.5, 0.95, e_damage[i] * 0.85, Color(0.62, 0.42, 0.18, 0.90), true)
+						else:
+							var m_pred: Vector3 = player_pos + player_vel_3d * 0.65
+							hazard_pool.spawn_telegraph(Vector2(m_pred.x, m_pred.z), 3.8, 0.95, e_damage[i] * 0.9, Color(0.62, 0.42, 0.18, 0.90), true)
+						enemy_cast.emit()
+
+		# 22-deg flanking wave that fades cleanly as enemy converges onto player.
+		if arch != ARCH_MAGE and dist_p > 4.5 and (not pause_move):
 			var flank_fade: float = clampf((dist_p - 4.5) / 10.0, 0.0, 1.0)
 			var flank_ang: float = sin(float(i) * 1.7 + elapsed_time) * FLANK_OFFSET_MAX_RAD * flank_fade
 			var ca: float = cos(flank_ang)
@@ -866,7 +1227,7 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		var sep_x: float = 0.0
 		var sep_z: float = 0.0
 		var near_compress_count: int = 0
-		if stride == 1:
+		if stride == 1 and (not pause_move):
 			var hit_n: int = spatial_grid.query_radius(cur_pos, sep_query_r, e_pos, _sep_buf)
 			var checked: int = 0
 			for s: int in range(hit_n):
@@ -895,16 +1256,20 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 				if checked >= SEP_MAX_NEIGHBORS:
 					break
 
-		var des_x: float = steer_x + sep_x
-		var des_z: float = steer_z + sep_z
-		var des_sq: float = des_x * des_x + des_z * des_z
-		if des_sq > 0.0001:
-			var inv_l: float = base_spd / sqrt(des_sq)
-			vel.x = des_x * inv_l
-			vel.z = des_z * inv_l
-		else:
+		if pause_move:
 			vel.x = 0.0
 			vel.z = 0.0
+		else:
+			var des_x: float = steer_x + sep_x
+			var des_z: float = steer_z + sep_z
+			var des_sq: float = des_x * des_x + des_z * des_z
+			if des_sq > 0.0001:
+				var inv_l: float = base_spd / sqrt(des_sq)
+				vel.x = des_x * inv_l
+				vel.z = des_z * inv_l
+			else:
+				vel.x = 0.0
+				vel.z = 0.0
 
 		var kb_damp: float = exp(-_knockback_decay * eff_dt)
 		var ckb_x: float = kb_x[i] * kb_damp
@@ -940,13 +1305,30 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 				nx *= sc_ar
 				nz *= sc_ar
 
-			var ahead_x: float = nx + dir_x * (r_a * 0.75)
-			var ahead_z: float = nz + dir_z * (r_a * 0.75)
+			var move_len_sq: float = step_vx * step_vx + step_vz * step_vz
+			var probe_dx: float = dir_x
+			var probe_dz: float = dir_z
+			if move_len_sq > 0.01:
+				var inv_ml: float = 1.0 / sqrt(move_len_sq)
+				probe_dx = step_vx * inv_ml
+				probe_dz = step_vz * inv_ml
+
+			var ahead_x: float = nx + probe_dx * (r_a * 0.75)
+			var ahead_z: float = nz + probe_dz * (r_a * 0.75)
 			var ahead_y: float = TerrainMath.get_height(ahead_x, ahead_z)
 			var ground_y: float = TerrainMath.get_height(nx, nz)
 			var state: int = e_state[i]
 
-			if state == STATE_CLIMB:
+			if arch == ARCH_MAGE and ((py - ahead_y) > DROP_TRIGGER_DY or (ahead_y - py) > CLIMB_TRIGGER_DY):
+				# Keep Mage perched on its plateau edge instead of leaping off cliffs or climbing.
+				nx = px
+				nz = pz
+				ground_y = TerrainMath.get_height(px, pz)
+				ahead_y = ground_y
+				vel.x = 0.0
+				vel.z = 0.0
+
+			if state == STATE_CLIMB and arch_climb_mult > 0.0:
 				var cx: float = px + (vel.x * CLIMB_HORIZ_MULT + ckb_x * 0.20) * eff_dt
 				var cz: float = pz + (vel.z * CLIMB_HORIZ_MULT + ckb_z * 0.20) * eff_dt
 				var cr_sq: float = cx * cx + cz * cz
@@ -956,11 +1338,10 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 					cz *= cc
 				px = cx
 				pz = cz
-				vel.y = base_spd * CLIMB_SPEED_MULT
+				vel.y = base_spd * CLIMB_SPEED_MULT * arch_climb_mult
 				py += vel.y * eff_dt
 				var climb_top: float = maxf(ahead_y, TerrainMath.get_height(px + dir_x * MANTLE_STEP_FORWARD, pz + dir_z * MANTLE_STEP_FORWARD))
 				if py >= climb_top - MANTLE_MARGIN_Y:
-					# Mantle cleanly 0.6 m onto upper ledge.
 					px += dir_x * MANTLE_STEP_FORWARD
 					pz += dir_z * MANTLE_STEP_FORWARD
 					var mr_sq: float = px * px + pz * pz
@@ -975,9 +1356,9 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 					py = ground_y
 					vel.y = 0.0
 					e_state[i] = STATE_CHASE
-			elif (ahead_y - py) > CLIMB_TRIGGER_DY:
+			elif arch_climb_mult > 0.0 and (ahead_y - py) > CLIMB_TRIGGER_DY and (not pause_move):
 				e_state[i] = STATE_CLIMB
-				vel.y = base_spd * CLIMB_SPEED_MULT
+				vel.y = base_spd * CLIMB_SPEED_MULT * arch_climb_mult
 				py += vel.y * eff_dt
 				total_scramble_triggers += 1
 			elif (py - ahead_y) > DROP_TRIGGER_DY or py > (ground_y + 0.25) or vel.y > 0.1:
@@ -991,7 +1372,8 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 					vel.y = 0.0
 					e_state[i] = STATE_CHASE
 			else:
-				e_state[i] = STATE_CHASE
+				if e_windup[i] <= 0.0:
+					e_state[i] = STATE_CHASE
 				px = nx
 				pz = nz
 				py = ground_y
@@ -1013,13 +1395,15 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		vel_z[i] = vel.z
 
 		# Contact check against player with vertical proximity gate.
+		var contact_dist: float = r_a + PLAYER_CONTACT_RADIUS
 		var cdx: float = player_pos.x - px
 		var cdz: float = player_pos.z - pz
-		if (cdx * cdx + cdz * cdz) <= contact_dist_sq and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
-			if player.take_damage(_contact_damage):
+		if (cdx * cdx + cdz * cdz) <= (contact_dist * contact_dist) and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
+			if player.take_damage(e_damage[i]):
 				var push_len: float = maxf(sqrt(cdx * cdx + cdz * cdz), 0.001)
-				kb_x[i] -= (cdx / push_len) * 8.0
-				kb_z[i] -= (cdz / push_len) * 8.0
+				var push_kb: float = 8.0 / (1.0 + maxf(e_kb_res[i], 0.0))
+				kb_x[i] -= (cdx / push_len) * push_kb
+				kb_z[i] -= (cdz / push_len) * push_kb
 
 
 func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> void:
@@ -1067,6 +1451,9 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		var flags: int = e_flags[i]
 		var tint_id: int = flags & 15
 		var elite_mod: int = (flags >> 4) & 7
+		var rim_amt: float = e_rim_pulse[i]
+		if arch == ARCH_MAGE and elite_mod == ELITE_NONE and rim_amt > 0.05:
+			elite_mod = 5 # Arcane magenta cast wind-up rim.
 		var packed_id: float = float(elite_mod * 16 + tint_id)
 
 		var base: int = k * 16
@@ -1085,7 +1472,7 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		buf[base + 12] = float(row)
 		buf[base + 13] = flash_f
 		buf[base + 14] = packed_id
-		buf[base + 15] = e_rim_pulse[i]
+		buf[base + 15] = rim_amt
 
 		if shadow_layer != null and d_sq <= SHADOW_DIST_SQ:
 			var g_y: float = TerrainMath.get_height(rp.x, rp.z)

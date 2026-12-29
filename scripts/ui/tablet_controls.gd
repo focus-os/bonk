@@ -53,8 +53,6 @@ const JOY_MAX_H_FRAC: float = 0.300
 const BASE_STICK_MARGIN_LEFT: float = 36.0
 const BASE_STICK_MARGIN_BOTTOM: float = 30.0
 const STICK_DEADZONE: float = 0.10
-const JOY_AUTO_LOCK_DIST_MULT: float = 1.35
-const JOY_AUTO_LOCK_HALF_W_MULT: float = 0.55
 const XP_TOP_SAFE_PAD: float = 4.0
 
 const JUMP_DP: float = 68.0
@@ -111,7 +109,6 @@ var _joy_id: int = -1
 var _joy_origin: Vector2 = Vector2.ZERO
 var _joy_current: Vector2 = Vector2.ZERO
 var _joy_output: Vector2 = Vector2.ZERO
-var _joy_forward_locked: bool = false
 
 var _cam_id: int = -1
 var _cam_last_pos: Vector2 = Vector2.ZERO
@@ -169,6 +166,11 @@ var _meta_row: HBoxContainer
 var _timer_label: Label
 var _gold_label: Label
 var _kills_label: Label
+var _miniboss_bar_container: PanelContainer
+var _miniboss_name_label: Label
+var _miniboss_bar_inner: Control
+var _miniboss_bar_fill: ColorRect
+var _miniboss_shield_fill: ColorRect
 
 var _shrine_bar_panel: PanelContainer
 var _shrine_bar_fill: ColorRect
@@ -716,7 +718,6 @@ func trigger_damage_flash() -> void:
 
 func reset_touch_state() -> void:
 	_joy_id = -1
-	_joy_forward_locked = false
 	_cam_id = -1
 	_jump_id = -1
 	_jump_drag_mm = Vector2.ZERO
@@ -733,6 +734,33 @@ func reset_touch_state() -> void:
 	jump_held_changed.emit(false)
 	if _overlay != null:
 		_overlay.queue_redraw()
+
+
+func set_miniboss_bar(
+	active: bool,
+	boss_name: String,
+	hp: float,
+	max_hp: float,
+	shield: float = 0.0,
+	max_shield: float = 0.0
+) -> void:
+	if _miniboss_bar_container == null:
+		return
+	var show_bar: bool = active and (not _game_over_active)
+	if _miniboss_bar_container.visible != show_bar:
+		_miniboss_bar_container.visible = show_bar
+	if not show_bar:
+		return
+	if _miniboss_name_label != null and _miniboss_name_label.text != boss_name:
+		_miniboss_name_label.text = boss_name
+	var hp_ratio: float = clampf(hp / maxf(max_hp, 1.0), 0.0, 1.0)
+	if _miniboss_bar_fill != null:
+		_miniboss_bar_fill.anchor_right = hp_ratio
+	if _miniboss_shield_fill != null:
+		var has_sh: bool = max_shield > 0.0 and shield > 0.0
+		_miniboss_shield_fill.visible = has_sh
+		if has_sh:
+			_miniboss_shield_fill.anchor_right = clampf(shield / max_shield, 0.0, 1.0)
 
 
 func show_level_up(choices: Array[Dictionary]) -> void:
@@ -1048,6 +1076,67 @@ func _build_top_center_hud() -> void:
 	_meta_row.add_child(_kills_label)
 
 	_top_center_box.add_child(_meta_row)
+
+	_miniboss_bar_container = PanelContainer.new()
+	_miniboss_bar_container.name = "MinibossBarContainer"
+	_miniboss_bar_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_bar_container.visible = false
+	_miniboss_bar_container.custom_minimum_size = Vector2(260.0, 22.0)
+
+	var mb_style := StyleBoxFlat.new()
+	mb_style.bg_color = Color(0.08, 0.03, 0.05, 0.86)
+	mb_style.set_corner_radius_all(8)
+	mb_style.border_color = Color(1.0, 0.24, 0.28, 0.72)
+	mb_style.set_border_width_all(1)
+	mb_style.content_margin_left = 3.0
+	mb_style.content_margin_right = 3.0
+	mb_style.content_margin_top = 3.0
+	mb_style.content_margin_bottom = 3.0
+	_miniboss_bar_container.add_theme_stylebox_override("panel", mb_style)
+
+	_miniboss_bar_inner = Control.new()
+	_miniboss_bar_inner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_bar_inner.custom_minimum_size = Vector2(254.0, 16.0)
+
+	var mb_bg := ColorRect.new()
+	mb_bg.color = Color(0.20, 0.05, 0.07, 0.92)
+	mb_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	mb_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_miniboss_bar_inner.add_child(mb_bg)
+
+	_miniboss_bar_fill = ColorRect.new()
+	_miniboss_bar_fill.color = Color(0.88, 0.16, 0.20, 0.96)
+	_miniboss_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_bar_fill.anchor_left = 0.0
+	_miniboss_bar_fill.anchor_top = 0.0
+	_miniboss_bar_fill.anchor_right = 1.0
+	_miniboss_bar_fill.anchor_bottom = 1.0
+	_miniboss_bar_inner.add_child(_miniboss_bar_fill)
+
+	_miniboss_shield_fill = ColorRect.new()
+	_miniboss_shield_fill.color = Color(0.20, 0.92, 1.0, 0.94)
+	_miniboss_shield_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_shield_fill.visible = false
+	_miniboss_shield_fill.anchor_left = 0.0
+	_miniboss_shield_fill.anchor_top = 0.0
+	_miniboss_shield_fill.anchor_right = 0.0
+	_miniboss_shield_fill.anchor_bottom = 0.28
+	_miniboss_bar_inner.add_child(_miniboss_shield_fill)
+
+	_miniboss_name_label = Label.new()
+	_miniboss_name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_name_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_miniboss_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_miniboss_name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_miniboss_name_label.add_theme_font_size_override("font_size", 11)
+	_miniboss_name_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.96, 0.98))
+	_miniboss_name_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
+	_miniboss_name_label.add_theme_constant_override("shadow_offset_x", 1)
+	_miniboss_name_label.add_theme_constant_override("shadow_offset_y", 1)
+	_miniboss_bar_inner.add_child(_miniboss_name_label)
+
+	_miniboss_bar_container.add_child(_miniboss_bar_inner)
+	_top_center_box.add_child(_miniboss_bar_container)
 
 	add_child(_top_center_box)
 
@@ -1934,6 +2023,10 @@ func _layout_hud() -> void:
 			_hp_bar_container.custom_minimum_size = Vector2(box_w, 26.0)
 		if _hp_bar_inner != null:
 			_hp_bar_inner.custom_minimum_size = Vector2(maxf(box_w - 8.0, 120.0), 18.0)
+		if _miniboss_bar_container != null:
+			_miniboss_bar_container.custom_minimum_size = Vector2(box_w, 22.0)
+		if _miniboss_bar_inner != null:
+			_miniboss_bar_inner.custom_minimum_size = Vector2(maxf(box_w - 6.0, 120.0), 16.0)
 		var center_min_h: float = maxf(_top_center_box.get_combined_minimum_size().y, 66.0)
 		var center_x: float = insets.x + (avail_w - box_w) * 0.5
 		_top_center_box.position = Vector2(center_x, top_bar_bottom + 10.0)
@@ -2059,14 +2152,13 @@ func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 	var split_x: float = vp_size.x * STICK_ZONE_RATIO
 
-	# Left half: floating virtual joystick + clears previous forward auto-lock on new touch-down.
+	# Left half: floating virtual joystick.
 	if pos.x < split_x:
 		if _joy_id == -1:
 			_joy_id = finger_id
 			_joy_origin = pos
 			_joy_current = pos
 			_joy_output = Vector2.ZERO
-			_joy_forward_locked = false
 			_emit_move_if_changed(Vector2.ZERO)
 			if _overlay != null:
 				_overlay.queue_redraw()
@@ -2174,12 +2266,6 @@ func _handle_touch_drag(drag: InputEventScreenDrag) -> void:
 	var raw_rel: Vector2 = drag.position - _joy_origin
 	var raw_dist: float = raw_rel.length()
 
-	# Forward auto-lock when dragged past 1.35 * joy_radius within |x| < 0.55 * joy_radius.
-	if raw_rel.y < 0.0 and raw_dist > stick_radius * JOY_AUTO_LOCK_DIST_MULT and absf(raw_rel.x) < stick_radius * JOY_AUTO_LOCK_HALF_W_MULT:
-		_joy_forward_locked = true
-	elif _joy_forward_locked and (raw_rel.y > -stick_radius * 0.25 or absf(raw_rel.x) >= stick_radius * JOY_AUTO_LOCK_HALF_W_MULT):
-		_joy_forward_locked = false
-
 	var offset: Vector2 = raw_rel
 	var dist: float = raw_dist
 	if dist > stick_radius:
@@ -2203,12 +2289,8 @@ func _handle_touch_drag(drag: InputEventScreenDrag) -> void:
 func _handle_touch_up(finger_id: int) -> void:
 	if finger_id == _joy_id:
 		_joy_id = -1
-		if _joy_forward_locked:
-			_joy_output = Vector2(0.0, -1.0)
-			_emit_move_if_changed(_joy_output)
-		else:
-			_joy_output = Vector2.ZERO
-			_emit_move_if_changed(Vector2.ZERO)
+		_joy_output = Vector2.ZERO
+		_emit_move_if_changed(Vector2.ZERO)
 		if _overlay != null:
 			_overlay.queue_redraw()
 	elif finger_id == _cam_id:
@@ -2248,14 +2330,7 @@ func _process(delta: float) -> void:
 		if not _game_over_active and not _level_up_active:
 			if _joy_id == -1:
 				var kb_move: Vector2 = _read_keyboard_move()
-				if _joy_forward_locked:
-					if kb_move.length_squared() > 0.01:
-						_joy_forward_locked = false
-						_emit_move_if_changed(kb_move)
-					else:
-						_emit_move_if_changed(Vector2(0.0, -1.0))
-				else:
-					_emit_move_if_changed(kb_move)
+				_emit_move_if_changed(kb_move)
 			var key_yaw: float = 0.0
 			if Input.is_physical_key_pressed(KEY_Q):
 				key_yaw += KEY_LOOK_SPEED * delta
@@ -2376,7 +2451,9 @@ func set_radar_frame_state(
 	portal_pos: Vector3,
 	portal_valid: bool,
 	portal_active: bool,
-	delta: float
+	delta: float,
+	miniboss_pos: Vector3 = Vector3.ZERO,
+	miniboss_active: bool = false
 ) -> void:
 	var hide_hud: bool = _settings_open or _game_over_active or _level_up_active
 	if _edge_indicator_overlay != null:
@@ -2390,7 +2467,9 @@ func set_radar_frame_state(
 				shrine_count,
 				portal_pos,
 				portal_valid,
-				portal_active
+				portal_active,
+				miniboss_pos,
+				miniboss_active
 			)
 	if _minimap_overlay != null:
 		_minimap_overlay.visible = not hide_hud
@@ -2411,7 +2490,9 @@ func set_radar_frame_state(
 				portal_pos,
 				portal_valid,
 				portal_active,
-				delta
+				delta,
+				miniboss_pos,
+				miniboss_active
 			)
 
 
@@ -2587,33 +2668,19 @@ func _draw_overlay(canvas: Control) -> void:
 	var nub_r: float = get_stick_nub_radius()
 	# Floating virtual thumbstick when active; home anchor guide when idle or previewing scale in settings.
 	if _joy_id != -1:
-		var ring_col: Color = Color(0.32, 0.95, 1.0, 0.88) if _joy_forward_locked else Color(1.0, 1.0, 1.0, 0.46)
 		canvas.draw_circle(_joy_origin, stick_r, Color(0.06, 0.09, 0.14, 0.34))
-		canvas.draw_arc(_joy_origin, stick_r, 0.0, TAU, 48, ring_col, (3.6 if _joy_forward_locked else 3.0) * ring_scale, true)
-		canvas.draw_circle(_joy_current, nub_r, Color(0.45, 0.96, 1.0, 0.78) if _joy_forward_locked else Color(1.0, 1.0, 1.0, 0.62))
+		canvas.draw_arc(_joy_origin, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, 0.46), 3.0 * ring_scale, true)
+		canvas.draw_circle(_joy_current, nub_r, Color(1.0, 1.0, 1.0, 0.62))
 		canvas.draw_arc(_joy_current, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, 0.45), 2.0 * ring_scale, true)
-		if _joy_forward_locked:
-			var lock_pt: Vector2 = _joy_origin + Vector2(0.0, -stick_r * JOY_AUTO_LOCK_DIST_MULT)
-			canvas.draw_arc(lock_pt, 10.0 * ring_scale, 0.0, TAU, 20, Color(0.32, 0.95, 1.0, 0.92), 2.4 * ring_scale, true)
-			if font != null:
-				var lk_sz: int = clampi(int(round(12.0 * eff_scale)), 10, 22)
-				var lk_dim: Vector2 = font.get_string_size("LOCK", HORIZONTAL_ALIGNMENT_CENTER, -1.0, lk_sz)
-				canvas.draw_string(font, Vector2(lock_pt.x - lk_dim.x * 0.5, lock_pt.y - 14.0 * ring_scale), "LOCK", HORIZONTAL_ALIGNMENT_LEFT, -1.0, lk_sz, Color(0.45, 0.96, 1.0, 0.96))
 	else:
 		var home_c: Vector2 = get_stick_home_center(vp_size)
 		var bg_a: float = 0.34 if _settings_open else 0.16
 		var ring_a: float = 0.64 if _settings_open else 0.28
 		var nub_a: float = 0.56 if _settings_open else 0.24
-		var idle_ring: Color = Color(0.32, 0.95, 1.0, 0.86) if _joy_forward_locked else Color(1.0, 1.0, 1.0, ring_a)
-		var idle_nub_c: Vector2 = home_c + Vector2(0.0, -stick_r) if _joy_forward_locked else home_c
 		canvas.draw_circle(home_c, stick_r, Color(0.06, 0.09, 0.14, bg_a))
-		canvas.draw_arc(home_c, stick_r, 0.0, TAU, 48, idle_ring, (3.2 if _joy_forward_locked else 2.6) * ring_scale, true)
-		canvas.draw_circle(idle_nub_c, nub_r, Color(0.45, 0.96, 1.0, 0.82) if _joy_forward_locked else Color(1.0, 1.0, 1.0, nub_a))
-		canvas.draw_arc(idle_nub_c, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, ring_a * 0.72), 2.0 * ring_scale, true)
-		if _joy_forward_locked and font != null:
-			var lk_sz2: int = clampi(int(round(12.0 * eff_scale)), 10, 22)
-			var lk_dim2: Vector2 = font.get_string_size("AUTO-FWD", HORIZONTAL_ALIGNMENT_CENTER, -1.0, lk_sz2)
-			canvas.draw_string(font, Vector2(home_c.x - lk_dim2.x * 0.5, home_c.y - stick_r - 12.0 * ring_scale), "AUTO-FWD", HORIZONTAL_ALIGNMENT_LEFT, -1.0, lk_sz2, Color(0.45, 0.96, 1.0, 0.96))
+		canvas.draw_arc(home_c, stick_r, 0.0, TAU, 48, Color(1.0, 1.0, 1.0, ring_a), 2.6 * ring_scale, true)
+		canvas.draw_circle(home_c, nub_r, Color(1.0, 1.0, 1.0, nub_a))
+		canvas.draw_arc(home_c, nub_r, 0.0, TAU, 32, Color(0.08, 0.12, 0.18, ring_a * 0.72), 2.0 * ring_scale, true)
 
 	# Bottom-right Slide button, tucked in an inward arc upper-left of Jump.
 	var slide_center: Vector2 = _get_slide_center(vp_size)

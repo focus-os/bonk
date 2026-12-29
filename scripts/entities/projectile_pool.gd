@@ -769,7 +769,8 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 		proj_life[i] = life
 
 		if enemy_pool.active_count > 0 and proj_pierce_left[i] > 0:
-			enemy_pool.spatial_grid.query_neighbors(px, pz, hit_radius, _neighbor_buf)
+			var bolt_r: float = _bolt_radius * _bolt_arc_scale
+			enemy_pool.spatial_grid.query_neighbors(px, pz, maxf(hit_radius, bolt_r + 1.45), _neighbor_buf)
 			_hit_idx_buf.clear()
 			for e_idx: int in _neighbor_buf:
 				if e_idx < 0 or e_idx >= enemy_pool.active_count:
@@ -779,7 +780,8 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 					continue
 				var edx: float = enemy_pool.pos_x[e_idx] - px
 				var edz: float = enemy_pool.pos_z[e_idx] - pz
-				if (edx * edx + edz * edz) <= hit_radius_sq:
+				var eff_r: float = bolt_r + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
+				if (edx * edx + edz * edz) <= (eff_r * eff_r):
 					_hit_idx_buf.append(e_idx)
 
 			if not _hit_idx_buf.is_empty():
@@ -943,14 +945,15 @@ func _execute_kill_aura_pulse(player_pos: Vector3, enemy_pool: EnemyPool) -> voi
 	var hit_r_sq: float = hit_r * hit_r
 	var dmg_int: int = int(round(_aura_damage))
 
-	enemy_pool.spatial_grid.query_neighbors(player_pos.x, player_pos.z, hit_r, _neighbor_buf)
+	enemy_pool.spatial_grid.query_neighbors(player_pos.x, player_pos.z, maxf(hit_r, _aura_radius + 1.45), _neighbor_buf)
 	_hit_idx_buf.clear()
 	for e_idx: int in _neighbor_buf:
 		if e_idx < 0 or e_idx >= enemy_pool.active_count:
 			continue
 		var edx: float = enemy_pool.pos_x[e_idx] - player_pos.x
 		var edz: float = enemy_pool.pos_z[e_idx] - player_pos.z
-		if (edx * edx + edz * edz) > hit_r_sq:
+		var eff_r: float = _aura_radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
+		if (edx * edx + edz * edz) > (eff_r * eff_r):
 			continue
 		# Generous vertical tolerance so Kill Aura hits enemies reliably on sloped rolling hills.
 		if absf(enemy_pool.pos_y[e_idx] - player_pos.y) > KILL_AURA_VERTICAL_TOLERANCE:
@@ -1036,14 +1039,15 @@ func _execute_slam(origin: Vector3, is_landing_bonus: bool, enemy_pool: EnemyPoo
 
 	var query_r: float = radius + _enemy_radius
 	var query_r_sq: float = query_r * query_r
-	enemy_pool.spatial_grid.query_neighbors(origin.x, origin.z, query_r, _neighbor_buf)
+	enemy_pool.spatial_grid.query_neighbors(origin.x, origin.z, maxf(query_r, radius + 1.45), _neighbor_buf)
 	_hit_idx_buf.clear()
 	for e_idx: int in _neighbor_buf:
 		if e_idx < 0 or e_idx >= enemy_pool.active_count:
 			continue
 		var dx: float = enemy_pool.pos_x[e_idx] - origin.x
 		var dz: float = enemy_pool.pos_z[e_idx] - origin.z
-		if (dx * dx + dz * dz) <= query_r_sq:
+		var eff_r: float = radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
+		if (dx * dx + dz * dz) <= (eff_r * eff_r):
 			_hit_idx_buf.append(e_idx)
 
 	if _hit_idx_buf.is_empty():

@@ -20,6 +20,7 @@ const PORTAL_ACTIVE_COL := Color(1.0, 0.48, 0.22, 1.0)
 const PORTAL_DORMANT_COL := Color(0.76, 0.58, 1.0, 0.95)
 const AURA_RING_COL := Color(0.32, 0.94, 1.0, 0.42)
 const PLAYER_COL := Color(1.0, 1.0, 1.0, 0.98)
+const MINIBOSS_COL := Color(1.0, 0.20, 0.24, 1.0)
 const CHEV_UP_COL := Color(1.0, 0.96, 0.52, 1.0)
 const CHEV_DN_COL := Color(0.78, 0.88, 0.96, 0.88)
 
@@ -48,6 +49,8 @@ var _chest_count: int = 0
 var _portal_pos: Vector3 = Vector3.ZERO
 var _portal_valid: bool = false
 var _portal_active: bool = false
+var _miniboss_pos: Vector3 = Vector3.ZERO
+var _miniboss_active: bool = false
 
 var _has_enemies: bool = false
 var _enemy_positions := PackedVector3Array()
@@ -123,7 +126,9 @@ func set_frame_state(
 	portal_pos: Vector3,
 	portal_valid: bool,
 	portal_active: bool,
-	delta: float
+	delta: float,
+	miniboss_pos: Vector3 = Vector3.ZERO,
+	miniboss_active: bool = false
 ) -> void:
 	_player_pos = player_pos
 	_cam_yaw = cam_yaw
@@ -146,6 +151,8 @@ func set_frame_state(
 	_portal_pos = portal_pos
 	_portal_valid = portal_valid
 	_portal_active = portal_active
+	_miniboss_pos = miniboss_pos
+	_miniboss_active = miniboss_active
 
 	var dt: float = clampf(delta, 0.0, 0.05)
 	var spd_t: float = clampf((horiz_spd - RADAR_SPEED_JOG) / (RADAR_SPEED_FAST - RADAR_SPEED_JOG), 0.0, 1.0)
@@ -339,6 +346,31 @@ func _draw() -> void:
 			draw_texture_rect_region(_atlas, Rect2(pp.x - 5.0, pp.y - 14.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_UP, CHEV_UP_COL)
 		elif pdy <= -ELEV_THRESH:
 			draw_texture_rect_region(_atlas, Rect2(pp.x - 5.0, pp.y + 4.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
+
+	# 4b. Active timed Miniboss (rim-clamped crimson diamond).
+	if _miniboss_active:
+		var mrel: Vector2 = _world_to_radar(_miniboss_pos, px_per_m, c_rot, s_rot)
+		var mcl: Vector2 = clamp_rounded_rim(mrel, rim_half, rim_cr)
+		var mp: Vector2 = center + mcl
+		var mdy: float = _miniboss_pos.y - _player_pos.y
+		var m_out := PackedVector2Array([
+			mp + Vector2(0.0, -7.5),
+			mp + Vector2(7.5, 0.0),
+			mp + Vector2(0.0, 7.5),
+			mp + Vector2(-7.5, 0.0),
+		])
+		var m_in := PackedVector2Array([
+			mp + Vector2(0.0, -5.2),
+			mp + Vector2(5.2, 0.0),
+			mp + Vector2(0.0, 5.2),
+			mp + Vector2(-5.2, 0.0),
+		])
+		draw_colored_polygon(m_out, Color(0.05, 0.02, 0.04, 0.96))
+		draw_colored_polygon(m_in, MINIBOSS_COL)
+		if mdy >= ELEV_THRESH:
+			draw_texture_rect_region(_atlas, Rect2(mp.x - 4.5, mp.y - 13.5, 9.0, 9.0), MinimapBaker.RECT_CHEVRON_UP, CHEV_UP_COL)
+		elif mdy <= -ELEV_THRESH:
+			draw_texture_rect_region(_atlas, Rect2(mp.x - 4.5, mp.y + 4.5, 9.0, 9.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
 
 	# 5. Player heading cone at center (same atlas texture -> same draw call!).
 	var cone_rot: float = -_cam_yaw if _north_up else 0.0

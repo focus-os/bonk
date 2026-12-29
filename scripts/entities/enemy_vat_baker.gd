@@ -47,11 +47,11 @@ static func get_palette_lut() -> PackedColorArray:
 static func get_elite_rim_lut() -> PackedColorArray:
 	return PackedColorArray([
 		Color(0.0, 0.0, 0.0, 1.0), # 0: none
-		Color(0.20, 0.92, 1.00, 1.0), # 1: cyan frost
-		Color(1.00, 0.62, 0.14, 1.0), # 2: molten amber
-		Color(0.45, 1.00, 0.25, 1.0), # 3: toxic lime
-		Color(0.95, 0.28, 1.00, 1.0), # 4: arcane magenta
-		Color(1.00, 0.20, 0.22, 1.0), # 5: crimson fury
+		Color(0.20, 0.92, 1.00, 1.0), # 1: cyan (Overshield)
+		Color(0.45, 1.00, 0.25, 1.0), # 2: lime (Haste)
+		Color(1.00, 0.56, 0.14, 1.0), # 3: orange (Exploder)
+		Color(1.00, 0.20, 0.22, 1.0), # 4: crimson (Cursed / Miniboss)
+		Color(0.95, 0.28, 1.00, 1.0), # 5: arcane magenta
 		Color(0.42, 0.68, 1.00, 1.0), # 6: storm blue
 		Color(1.00, 0.88, 0.30, 1.0), # 7: royal gold
 	])

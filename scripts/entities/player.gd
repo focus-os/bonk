@@ -462,7 +462,7 @@ func take_damage(amount: float) -> bool:
 	if hp <= 0.0 or invuln_timer > 0.0 or amount <= 0.0:
 		return false
 	hp = maxf(hp - amount, 0.0)
-	invuln_timer = INVULN_DURATION
+	invuln_timer = maxf(INVULN_DURATION, 0.38)
 	_hit_flash_timer = HIT_FLASH_DURATION
 	_apply_hit_flash(1.0)
 	add_screen_shake(0.32, 0.16)
