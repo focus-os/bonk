@@ -26,6 +26,7 @@ func _init() -> void:
 		_shader_mat = ShaderMaterial.new()
 		_shader_mat.shader = sh
 		_shader_mat.set_shader_parameter("intensity", 0.0)
+		_shader_mat.set_shader_parameter("u_rect_size", Vector2(1280.0, 800.0))
 		material = _shader_mat
 
 	_init_buffers()
@@ -64,29 +65,47 @@ func _notification(what: int) -> void:
 		_rebuild_verts()
 
 
-func _rebuild_verts() -> void:
-	var half: Vector2 = size * 0.5
-	if half.x <= 0.0 or half.y <= 0.0:
+func sync_viewport_size(vp_size: Vector2) -> void:
+	if vp_size.x <= 0.0 or vp_size.y <= 0.0:
 		return
+	position = Vector2.ZERO
+	size = vp_size
+	_rebuild_verts()
+
+
+func _rebuild_verts() -> void:
+	var eff_size: Vector2 = size
+	if eff_size.x <= 0.0 or eff_size.y <= 0.0:
+		var vp: Viewport = get_viewport()
+		if vp != null:
+			eff_size = vp.get_visible_rect().size
+	if eff_size.x <= 0.0 or eff_size.y <= 0.0:
+		return
+	var half: Vector2 = eff_size * 0.5
 	for i: int in range(SEGMENTS):
 		var vi: int = i * 2
 		_verts[vi] = half + Vector2(_uvs[vi].x * half.x, _uvs[vi].y * half.y)
 		_verts[vi + 1] = half + Vector2(_uvs[vi + 1].x * half.x, _uvs[vi + 1].y * half.y)
+	if _shader_mat != null:
+		_shader_mat.set_shader_parameter("u_rect_size", eff_size)
 	queue_redraw()
 
 
 func set_speed(horiz_spd: float) -> void:
 	var intensity: float = clampf((horiz_spd - SPEED_START) / SPEED_RANGE, 0.0, 1.0)
 	var show_ring: bool = intensity > VIS_EPS
+	var became_visible: bool = show_ring and not visible
 	if visible != show_ring:
 		visible = show_ring
+	if became_visible or (show_ring and (_verts.is_empty() or _verts[1] == Vector2.ZERO)):
+		_rebuild_verts()
 	if _shader_mat != null and absf(intensity - _last_intensity) > 0.005:
 		_last_intensity = intensity
 		_shader_mat.set_shader_parameter("intensity", intensity)
 
 
 func _draw() -> void:
-	if _verts.is_empty() or size.x <= 0.0 or size.y <= 0.0:
+	if _verts.is_empty() or _verts[1] == Vector2.ZERO:
 		return
 	RenderingServer.canvas_item_add_triangle_array(
 		get_canvas_item(),

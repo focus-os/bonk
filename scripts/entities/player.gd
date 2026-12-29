@@ -425,6 +425,10 @@ func get_camera() -> Camera3D:
 	return _camera
 
 
+func get_camera_yaw() -> float:
+	return cam_yaw
+
+
 func trigger_attack() -> void:
 	if _is_dead or _is_sliding or not _grounded:
 		return
@@ -1166,6 +1170,17 @@ func _physics_process(delta: float) -> void:
 			_horiz_vel -= radial_dir * outward
 			_velocity.x = _horiz_vel.x
 			_velocity.z = _horiz_vel.y
+
+	if next_pos.y < global_position.y - 0.01:
+		var post_drop_xz: Vector2 = TerrainMath.depenetrate_horizontal(
+			next_pos.x,
+			next_pos.z,
+			next_pos.y,
+			PLAYER_RADIUS,
+			0.35
+		)
+		next_pos.x = post_drop_xz.x
+		next_pos.z = post_drop_xz.y
 
 	var horiz_vel_3d := Vector3(_horiz_vel.x, 0.0, _horiz_vel.y)
 	var final_horiz_spd: float = _horiz_vel.length()

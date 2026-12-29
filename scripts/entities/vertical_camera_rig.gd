@@ -169,8 +169,29 @@ func _physics_process(_delta: float) -> void:
 
 	var down_t: float = clampf((-rad_to_deg(_pitch) - 15.0) / 55.0, 0.0, 1.0)
 	_desired_boom = BOOM_BASE + BOOM_DOWN_EXTRA * down_t
-	var spine: Vector3 = _player.global_position + Vector3(0.0, SPINE_BASE_Y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
+	var raw_spine: Vector3 = _player.global_position + Vector3(0.0, SPINE_BASE_Y + SPINE_DOWN_EXTRA_Y * down_t, 0.0)
+	var spine: Vector3 = raw_spine
 	var b: Basis = Basis.from_euler(Vector3(_pitch, _yaw, 0.0), EULER_ORDER_YXZ)
+
+	# Stage 0: 0.48m clearance depenetration at spine before sweeps so cast_motion_into() never starts embedded.
+	var spine_depen: Vector3 = Vector3.ZERO
+	for _s_iter: int in range(2):
+		_clearance_query.transform = Transform3D(Basis.IDENTITY, spine)
+		var s_rest: Dictionary = space.get_rest_info(_clearance_query)
+		if s_rest.is_empty():
+			break
+		var sn: Vector3 = s_rest["normal"] as Vector3
+		if sn.length_squared() < 0.001:
+			break
+		var sp: Vector3 = s_rest["point"] as Vector3
+		var s_dist: float = (spine - sp).dot(sn)
+		var s_pen: float = (CLEARANCE_RADIUS + CLEARANCE_PAD) - s_dist
+		if s_pen <= 0.001:
+			break
+		spine_depen += sn * s_pen
+		if spine_depen.length_squared() > CLEARANCE_MAX_PUSH * CLEARANCE_MAX_PUSH:
+			spine_depen = spine_depen.normalized() * CLEARANCE_MAX_PUSH
+		spine = raw_spine + spine_depen
 
 	# Stage 1: right shoulder sweep with unscaled orthonormal basis for Jolt safety.
 	_shape_query.transform = Transform3D(Basis.IDENTITY, spine)
@@ -232,7 +253,7 @@ func _physics_process(_delta: float) -> void:
 		if depen_acc.length_squared() > CLEARANCE_MAX_PUSH * CLEARANCE_MAX_PUSH:
 			depen_acc = depen_acc.normalized() * CLEARANCE_MAX_PUSH
 		resolved_cam_pos = spine + b.x * _safe_sh_x + b.z * _safe_boom + depen_acc
-	_safe_depen_offset = depen_acc
+	_safe_depen_offset = spine_depen + depen_acc
 
 
 func _process(delta: float) -> void:

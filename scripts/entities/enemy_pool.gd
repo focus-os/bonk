@@ -86,6 +86,7 @@ var _shadow_mmi: MultiMeshInstance3D
 var _shadow_mm: MultiMesh
 
 var _neighbor_buf: Array[int] = []
+var _active_positions_buf: PackedVector3Array = PackedVector3Array()
 var _rng := RandomNumberGenerator.new()
 var _spawn_timer: float = 0.0
 var _tether_timer: float = TETHER_SCAN_INTERVAL
@@ -131,8 +132,19 @@ func _allocate() -> void:
 	scramble_timer.resize(cap)
 	scramble_vy.resize(cap)
 	enemy_uid.resize(cap)
+	_active_positions_buf.resize(cap)
 	active_count = 0
 	spatial_grid = SpatialGrid.new(cap)
+
+
+func get_active_count() -> int:
+	return active_count
+
+
+func get_active_positions_ref() -> PackedVector3Array:
+	for i: int in range(active_count):
+		_active_positions_buf[i] = Vector3(pos_x[i], pos_y[i], pos_z[i])
+	return _active_positions_buf
 
 
 func _build_multimeshes() -> void:

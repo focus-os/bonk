@@ -532,7 +532,7 @@ const _RING16_SIN := [
 
 
 static func _max_footprint_height(cx: float, cz: float, radius: float) -> float:
-	var eff_r: float = maxf(radius, RAMP_SIDE_CLEARANCE)
+	var eff_r: float = minf(maxf(radius, 0.0), RAMP_SIDE_CLEARANCE)
 	var max_h: float = get_height(cx, cz)
 	for i: int in range(16):
 		var h: float = get_height(cx + _RING16_COS[i] * eff_r, cz + _RING16_SIN[i] * eff_r)
@@ -546,7 +546,8 @@ static func _crosses_steep_step(
 	from_z: float,
 	to_x: float,
 	to_z: float,
-	max_seg_tan: float = 0.75
+	max_seg_tan: float = 0.75,
+	limit_y: float = -1.0e20
 ) -> bool:
 	var dx: float = to_x - from_x
 	var dz: float = to_z - from_z
@@ -558,10 +559,113 @@ static func _crosses_steep_step(
 	for s: int in range(1, 5):
 		var t: float = float(s) * 0.25
 		var cur_h: float = get_height(from_x + dx * t, from_z + dz * t)
-		if cur_h - prev_h > seg_lim:
+		# One-way upward check: never reject crossing over terrain at or below limit_y.
+		if cur_h > limit_y and cur_h - prev_h > seg_lim:
 			return true
 		prev_h = cur_h
 	return false
+
+
+static func depenetrate_horizontal(
+	px: float,
+	pz: float,
+	current_y: float,
+	radius: float,
+	max_step_up: float = 0.85
+) -> Vector2:
+	ensure_initialized()
+	var wall_r: float = minf(maxf(radius, 0.0), RAMP_SIDE_CLEARANCE)
+	var limit_y: float = current_y + max_step_up
+	var bound: float = HALF_WORLD - maxf(radius, 0.25)
+	var rx: float = clampf(px, -bound, bound)
+	var rz: float = clampf(pz, -bound, bound)
+	var center_h: float = get_height(rx, rz)
+
+	# Rescue if player center fell well below an overhanging ramp/cliff top (post-drop side-wall embed).
+	if center_h > limit_y + 0.85:
+		var best_x: float = rx
+		var best_z: float = rz
+		var found_floor: bool = false
+		var rings: Array[float] = [0.25, 0.55, 0.85, 1.20]
+		for rr: float in rings:
+			for i: int in range(16):
+				var tx: float = clampf(rx + _RING16_COS[i] * rr, -bound, bound)
+				var tz: float = clampf(rz + _RING16_SIN[i] * rr, -bound, bound)
+				if get_height(tx, tz) <= limit_y:
+					best_x = tx
+					best_z = tz
+					found_floor = true
+					break
+			if found_floor:
+				break
+		if found_floor:
+			rx = best_x
+			rz = best_z
+			center_h = get_height(rx, rz)
+		else:
+			return Vector2(rx, rz)
+
+	# Push outward cleanly from any adjacent higher vertical wall/ramp side-wall within wall_r (0.55m).
+	for _iter: int in range(3):
+		var push_x: float = 0.0
+		var push_z: float = 0.0
+		var hit_count: int = 0
+		for i: int in range(16):
+			var cx: float = _RING16_COS[i]
+			var sz: float = _RING16_SIN[i]
+			var sx: float = rx + cx * wall_r
+			var sz_pos: float = rz + sz * wall_r
+			var sh: float = get_height(sx, sz_pos)
+			if sh <= limit_y:
+				continue
+			var found_step: bool = false
+			var t_wall: float = 1.0
+			var prev_h: float = center_h
+			for s: int in range(1, 5):
+				var ts: float = float(s) * 0.25
+				var mid_h: float = get_height(rx + cx * wall_r * ts, rz + sz * wall_r * ts)
+				if mid_h > limit_y and mid_h - prev_h > 0.35:
+					t_wall = ts
+					found_step = true
+					break
+				prev_h = mid_h
+			if not found_step:
+				var sn: Vector3 = get_normal(sx, sz_pos)
+				if sn.y >= 0.80:
+					continue
+				t_wall = 0.5
+			var lo: float = maxf(t_wall - 0.25, 0.0)
+			var hi: float = t_wall
+			if found_step:
+				for _b: int in range(4):
+					var mid: float = (lo + hi) * 0.5
+					if get_height(rx + cx * wall_r * mid, rz + sz * wall_r * mid) > limit_y:
+						hi = mid
+					else:
+						lo = mid
+			var pen: float = maxf(wall_r - lo * wall_r + 0.04, 0.0)
+			if pen > 0.001:
+				push_x -= cx * pen
+				push_z -= sz * pen
+				hit_count += 1
+		if hit_count == 0:
+			break
+		var avg_x: float = push_x / float(hit_count)
+		var avg_z: float = push_z / float(hit_count)
+		var push_len: float = sqrt(avg_x * avg_x + avg_z * avg_z)
+		if push_len < 0.002:
+			break
+		var step_d: float = minf(push_len * 1.45, wall_r + 0.18)
+		var nx: float = clampf(rx + (avg_x / push_len) * step_d, -bound, bound)
+		var nz: float = clampf(rz + (avg_z / push_len) * step_d, -bound, bound)
+		var nh: float = get_height(nx, nz)
+		if nh <= limit_y:
+			rx = nx
+			rz = nz
+			center_h = nh
+		else:
+			break
+	return Vector2(rx, rz)
 
 
 static func resolve_horizontal_move(
@@ -574,7 +678,8 @@ static func resolve_horizontal_move(
 	max_step_up: float = 0.85
 ) -> Vector2:
 	ensure_initialized()
-	var eff_r: float = maxf(radius, RAMP_SIDE_CLEARANCE)
+	# Use actual body clearance (0.55m) for wall/side-wall rejection rather than wider 1.32m support radius.
+	var eff_r: float = minf(maxf(radius, 0.0), RAMP_SIDE_CLEARANCE)
 	var limit_y: float = current_y + max_step_up
 	var bound: float = HALF_WORLD - maxf(radius, 0.25)
 	var clamped_to_x: float = clampf(to_x, -bound, bound)
@@ -582,51 +687,52 @@ static func resolve_horizontal_move(
 	var res_x: float = clampf(from_x, -bound, bound)
 	var res_z: float = clampf(from_z, -bound, bound)
 
-	# Resolve X axis independently for smooth wall sliding.
+	# Resolve X axis independently for smooth wall sliding (one-way upward check only).
 	if absf(clamped_to_x - res_x) > 0.00001:
 		var cand_hx: float = _max_footprint_height(clamped_to_x, res_z, eff_r)
-		if (cand_hx <= limit_y and not _crosses_steep_step(res_x, res_z, clamped_to_x, res_z)) or _is_walkable_ramp_step(res_x, res_z, clamped_to_x, res_z, current_y, eff_r, max_step_up, cand_hx):
+		if (cand_hx <= limit_y and not _crosses_steep_step(res_x, res_z, clamped_to_x, res_z, 0.75, limit_y)) or _is_walkable_ramp_step(res_x, res_z, clamped_to_x, res_z, current_y, eff_r, max_step_up, cand_hx):
 			res_x = clamped_to_x
 		else:
 			var from_hx: float = _max_footprint_height(res_x, res_z, eff_r)
 			var from_cx: float = get_height(res_x, res_z)
 			var cand_cx: float = get_height(clamped_to_x, res_z)
-			if cand_hx < from_hx and cand_cx <= limit_y and cand_cx <= from_cx and not _crosses_steep_step(res_x, res_z, clamped_to_x, res_z):
+			if cand_hx < from_hx and cand_cx <= limit_y and cand_cx <= from_cx and not _crosses_steep_step(res_x, res_z, clamped_to_x, res_z, 0.75, limit_y):
 				res_x = clamped_to_x
 			elif from_hx <= limit_y:
 				var lo: float = res_x
 				var hi: float = clamped_to_x
 				for _step: int in range(6):
 					var mid: float = (lo + hi) * 0.5
-					if _max_footprint_height(mid, res_z, eff_r) <= limit_y and not _crosses_steep_step(res_x, res_z, mid, res_z):
+					if _max_footprint_height(mid, res_z, eff_r) <= limit_y and not _crosses_steep_step(res_x, res_z, mid, res_z, 0.75, limit_y):
 						lo = mid
 					else:
 						hi = mid
 				res_x = lo
 
-	# Resolve Z axis independently against updated res_x.
+	# Resolve Z axis independently against updated res_x (one-way upward check only).
 	if absf(clamped_to_z - res_z) > 0.00001:
 		var cand_hz: float = _max_footprint_height(res_x, clamped_to_z, eff_r)
-		if (cand_hz <= limit_y and not _crosses_steep_step(res_x, res_z, res_x, clamped_to_z)) or _is_walkable_ramp_step(res_x, res_z, res_x, clamped_to_z, current_y, eff_r, max_step_up, cand_hz):
+		if (cand_hz <= limit_y and not _crosses_steep_step(res_x, res_z, res_x, clamped_to_z, 0.75, limit_y)) or _is_walkable_ramp_step(res_x, res_z, res_x, clamped_to_z, current_y, eff_r, max_step_up, cand_hz):
 			res_z = clamped_to_z
 		else:
 			var from_hz: float = _max_footprint_height(res_x, res_z, eff_r)
 			var from_cz: float = get_height(res_x, res_z)
 			var cand_cz: float = get_height(res_x, clamped_to_z)
-			if cand_hz < from_hz and cand_cz <= limit_y and cand_cz <= from_cz and not _crosses_steep_step(res_x, res_z, res_x, clamped_to_z):
+			if cand_hz < from_hz and cand_cz <= limit_y and cand_cz <= from_cz and not _crosses_steep_step(res_x, res_z, res_x, clamped_to_z, 0.75, limit_y):
 				res_z = clamped_to_z
 			elif from_hz <= limit_y:
 				var lo: float = res_z
 				var hi: float = clamped_to_z
 				for _step: int in range(6):
 					var mid: float = (lo + hi) * 0.5
-					if _max_footprint_height(res_x, mid, eff_r) <= limit_y and not _crosses_steep_step(res_x, res_z, res_x, mid):
+					if _max_footprint_height(res_x, mid, eff_r) <= limit_y and not _crosses_steep_step(res_x, res_z, res_x, mid, 0.75, limit_y):
 						lo = mid
 					else:
 						hi = mid
 				res_z = lo
 
-	return Vector2(clampf(res_x, -bound, bound), clampf(res_z, -bound, bound))
+	var pushed: Vector2 = depenetrate_horizontal(res_x, res_z, current_y, radius, max_step_up)
+	return Vector2(clampf(pushed.x, -bound, bound), clampf(pushed.y, -bound, bound))
 
 
 static func _is_walkable_ramp_step(
@@ -644,7 +750,7 @@ static func _is_walkable_ramp_step(
 	var step_d: float = sqrt(dx * dx + dz * dz)
 	if step_d <= 0.00001:
 		return false
-	var eff_r: float = maxf(radius, RAMP_SIDE_CLEARANCE)
+	var eff_r: float = minf(maxf(radius, 0.0), RAMP_SIDE_CLEARANCE)
 	var from_c: float = get_height(from_x, from_z)
 	var cand_c: float = get_height(cand_x, cand_z)
 	var max_walk_tan: float = 0.72
@@ -657,10 +763,11 @@ static func _is_walkable_ramp_step(
 	if cand_h > current_y + maxf(max_step_up, (step_d + eff_r) * max_walk_tan + 0.14):
 		return false
 	var cand_n: Vector3 = get_normal(cand_x, cand_z)
-	if cand_n.y < min_walk_ny:
+	# One-way upward: allow stepping down onto lower cliff/ramp drop lips without normal rejection.
+	if cand_c > current_y and cand_n.y < min_walk_ny:
 		return false
 
-	# Sub-step continuity along (from -> cand): reject vertical side-wall jumps and lateral ramp crossings.
+	# Sub-step continuity along (from -> cand): reject vertical side-wall jumps and lateral ramp crossings above limit_y.
 	var move_dir := Vector2(dx / step_d, dz / step_d)
 	var sub_len: float = step_d * 0.25
 	var sub_lim: float = sub_len * max_seg_tan + 0.10
@@ -671,7 +778,7 @@ static func _is_walkable_ramp_step(
 		var sz: float = from_z + dz * t
 		var sh: float = get_height(sx, sz)
 		var dh: float = sh - prev_h
-		if dh > sub_lim:
+		if sh > limit_y and dh > sub_lim:
 			return false
 		var sn: Vector3 = get_normal(sx, sz)
 		if sh > limit_y and sn.y < min_walk_ny:
@@ -685,8 +792,8 @@ static func _is_walkable_ramp_step(
 					return false
 		prev_h = sh
 
-	# Verify all 16 footprint ring samples lie on continuous walkable terrain (>= 0.55m side-wall clearance).
-	var max_foot_h: float = cand_c + eff_r * max_walk_tan + 0.14
+	# Verify all 16 footprint ring samples (at body clearance 0.55m); ignore lower drop-offs.
+	var max_foot_h: float = maxf(cand_c, current_y) + eff_r * max_walk_tan + 0.14
 	var sub_r_lim: float = (eff_r * 0.25) * max_seg_tan + 0.10
 	for i: int in range(16):
 		var ox: float = _RING16_COS[i] * eff_r
@@ -723,7 +830,7 @@ static func _is_footprint_sample_walkable(
 		var sz: float = cand_z + off_z * t
 		var sh: float = get_height(sx, sz)
 		var dh: float = sh - prev_h
-		if dh > sub_r_lim:
+		if sh > limit_y and dh > sub_r_lim:
 			return false
 		var sn: Vector3 = get_normal(sx, sz)
 		if sh > limit_y and sn.y < min_walk_ny:

@@ -28,6 +28,7 @@ const SETTINGS_KEY_MOTION_COMFORT: String = "motion_comfort_scale"
 const SETTINGS_KEY_DYNAMIC_FOV: String = "dynamic_fov_scale"
 const SETTINGS_KEY_STICKY_SLIDE: String = "sticky_slide_enabled"
 const SETTINGS_KEY_AUTO_BHOP: String = "auto_bhop_enabled"
+const SETTINGS_KEY_MINIMAP_NORTH_UP: String = "minimap_north_up"
 const CONTROLS_SCALE_MIN: float = 0.75
 const CONTROLS_SCALE_MAX: float = 1.75
 const CONTROLS_SCALE_STEP: float = 0.05
@@ -94,6 +95,7 @@ var _motion_comfort_scale: float = 1.0
 var _dynamic_fov_scale: float = 1.0
 var _sticky_slide_enabled: bool = true
 var _auto_bhop_enabled: bool = true
+var _minimap_north_up: bool = false
 var _settings_open: bool = false
 var _syncing_settings_ui: bool = false
 var _last_spd_tenths: int = -1
@@ -186,6 +188,8 @@ var _slide_sticky_btn: Button
 var _slide_hold_btn: Button
 var _bhop_auto_btn: Button
 var _bhop_manual_btn: Button
+var _minimap_heading_btn: Button
+var _minimap_north_btn: Button
 
 var _level_up_root: Control
 var _level_up_margin: MarginContainer
@@ -244,6 +248,8 @@ const SPD_COL_GOLD := Color(1.0, 0.84, 0.24, 1.0)
 const SPD_COL_MAG := Color(1.0, 0.36, 0.72, 1.0)
 
 var _speedline_ring: SpeedlineRing = null
+var _minimap_overlay: MinimapOverlay = null
+var _edge_indicator_overlay: EdgeIndicatorOverlay = null
 var _spd_label: Label = null
 var _last_spd_int: int = -1
 var _spd_tier: int = 0
@@ -261,6 +267,10 @@ func _ready() -> void:
 	add_child(_speedline_ring)
 	move_child(_speedline_ring, 0)
 
+	_edge_indicator_overlay = EdgeIndicatorOverlay.new()
+	_edge_indicator_overlay.name = "EdgeIndicatorOverlay"
+	add_child(_edge_indicator_overlay)
+
 	_overlay = _ControlsOverlay.new()
 	_overlay.name = "TouchOverlay"
 	_overlay.host = self
@@ -273,6 +283,12 @@ func _ready() -> void:
 	_build_top_center_hud()
 	_build_shrine_and_toast_hud()
 	_build_top_right_buttons()
+
+	_minimap_overlay = MinimapOverlay.new()
+	_minimap_overlay.name = "MinimapOverlay"
+	_minimap_overlay.set_north_up(_minimap_north_up)
+	add_child(_minimap_overlay)
+
 	_build_settings_overlay()
 	_build_level_up_overlay()
 	_build_game_over_overlay()
@@ -347,12 +363,16 @@ func load_settings() -> float:
 		_dynamic_fov_scale = _quantize_pct_step(float(cfg.get_value(COMFORT_SECTION, SETTINGS_KEY_DYNAMIC_FOV, 1.0)))
 		_sticky_slide_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, true))
 		_auto_bhop_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, true))
+		_minimap_north_up = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, false))
 	else:
 		_controls_scale = CONTROLS_SCALE_DEFAULT
 		_motion_comfort_scale = 1.0
 		_dynamic_fov_scale = 1.0
 		_sticky_slide_enabled = true
 		_auto_bhop_enabled = true
+		_minimap_north_up = false
+	if _minimap_overlay != null:
+		_minimap_overlay.set_north_up(_minimap_north_up)
 	_apply_settings_to_player()
 	_sync_settings_ui()
 	return _controls_scale
@@ -367,6 +387,7 @@ func save_settings() -> Error:
 	cfg.set_value(COMFORT_SECTION, SETTINGS_KEY_DYNAMIC_FOV, _dynamic_fov_scale)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_STICKY_SLIDE, _sticky_slide_enabled)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_AUTO_BHOP, _auto_bhop_enabled)
+	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, _minimap_north_up)
 	return TouchLayoutManager.save_config_atomic(cfg, SETTINGS_PATH)
 
 
@@ -427,6 +448,15 @@ func set_auto_bhop_enabled(enabled: bool, persist: bool = true) -> void:
 		save_settings()
 	_sync_settings_ui()
 	auto_bhop_changed.emit(enabled)
+
+
+func set_minimap_north_up(north_up: bool, persist: bool = true) -> void:
+	_minimap_north_up = north_up
+	if _minimap_overlay != null:
+		_minimap_overlay.set_north_up(north_up)
+	if persist:
+		save_settings()
+	_sync_settings_ui()
 
 
 func get_controls_scale() -> float:
@@ -1394,6 +1424,20 @@ func _build_settings_overlay() -> void:
 	bhop_row.add_child(_bhop_manual_btn)
 	vbox.add_child(bhop_row)
 
+	# Minimap Mode (Heading-Up default / North-Up)
+	var minimap_row := _make_option_row("Minimap")
+	_minimap_heading_btn = _make_toggle_chip("Heading-Up", 98.0)
+	_minimap_heading_btn.pressed.connect(func() -> void:
+		set_minimap_north_up(false, true)
+	)
+	minimap_row.add_child(_minimap_heading_btn)
+	_minimap_north_btn = _make_toggle_chip("North-Up", 98.0)
+	_minimap_north_btn.pressed.connect(func() -> void:
+		set_minimap_north_up(true, true)
+	)
+	minimap_row.add_child(_minimap_north_btn)
+	vbox.add_child(minimap_row)
+
 	var actions_row := HBoxContainer.new()
 	actions_row.add_theme_constant_override("separation", 10)
 	actions_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1416,6 +1460,7 @@ func _build_settings_overlay() -> void:
 		set_dynamic_fov_scale(1.0, true)
 		set_sticky_slide_enabled(true, true)
 		set_auto_bhop_enabled(true, true)
+		set_minimap_north_up(false, true)
 	)
 	actions_row.add_child(_controls_reset_button)
 
@@ -1495,6 +1540,8 @@ func _sync_settings_ui() -> void:
 	_style_toggle_chip(_slide_hold_btn, not _sticky_slide_enabled)
 	_style_toggle_chip(_bhop_auto_btn, _auto_bhop_enabled)
 	_style_toggle_chip(_bhop_manual_btn, not _auto_bhop_enabled)
+	_style_toggle_chip(_minimap_heading_btn, not _minimap_north_up)
+	_style_toggle_chip(_minimap_north_btn, _minimap_north_up)
 	_syncing_settings_ui = false
 
 
@@ -1770,6 +1817,13 @@ func _layout_hud() -> void:
 	var top_bar_bottom: float = xp_top + XP_BAR_HEIGHT
 	_device_base_scale = _compute_device_base_scale(vp_size)
 
+	if _speedline_ring != null:
+		_speedline_ring.sync_viewport_size(vp_size)
+
+	if _edge_indicator_overlay != null:
+		_edge_indicator_overlay.position = Vector2.ZERO
+		_edge_indicator_overlay.size = vp_size
+
 	if _xp_bar_root != null:
 		_xp_bar_root.position = Vector2(insets.x, xp_top)
 		_xp_bar_root.size = Vector2(avail_w, XP_BAR_HEIGHT)
@@ -1813,6 +1867,7 @@ func _layout_hud() -> void:
 		_toast_panel.position = Vector2(t_x, t_y)
 		_toast_panel.size = t_size
 
+	var top_right_bottom: float = top_bar_bottom + 58.0
 	if _top_right_row != null:
 		var row_size: Vector2 = _top_right_row.get_combined_minimum_size()
 		_top_right_row.position = Vector2(
@@ -1820,6 +1875,14 @@ func _layout_hud() -> void:
 			top_bar_bottom + 10.0
 		)
 		_top_right_row.size = row_size
+		top_right_bottom = _top_right_row.position.y + row_size.y
+
+	if _minimap_overlay != null:
+		var mm_sz: float = TouchLayoutManager.dp_clamped_cpx(_overlay, 120.0, 0.22, 0.27)
+		var mm_x: float = vp_size.x - insets.z - mm_sz - 14.0
+		var mm_y: float = top_right_bottom + 10.0
+		_minimap_overlay.position = Vector2(mm_x, mm_y)
+		_minimap_overlay.size = Vector2(mm_sz, mm_sz)
 
 	if _settings_panel != null:
 		var panel_w: float = clampf(avail_w * 0.42, 360.0, 440.0)
@@ -2193,6 +2256,66 @@ func reset_speed_hud() -> void:
 		_spd_label.add_theme_color_override("font_color", SPD_COL_WHITE)
 		_spd_label.text = "SPD 0"
 	_update_spd_text(true)
+
+
+func set_minimap_texture(tex: Texture2D) -> void:
+	if _minimap_overlay != null:
+		_minimap_overlay.set_map_texture(tex)
+
+
+func set_radar_frame_state(
+	player_pos: Vector3,
+	cam_yaw: float,
+	horiz_spd: float,
+	aura_radius_m: float,
+	enemy_positions: PackedVector3Array,
+	enemy_count: int,
+	shrine_pos: PackedVector3Array,
+	shrine_done: PackedByteArray,
+	shrine_count: int,
+	chest_pos: PackedVector3Array,
+	chest_opened: PackedByteArray,
+	chest_count: int,
+	portal_pos: Vector3,
+	portal_valid: bool,
+	portal_active: bool,
+	delta: float
+) -> void:
+	var hide_hud: bool = _settings_open or _game_over_active or _level_up_active
+	if _edge_indicator_overlay != null:
+		_edge_indicator_overlay.visible = not hide_hud
+		if not hide_hud:
+			_edge_indicator_overlay.set_frame_state(
+				_tracked_camera,
+				player_pos,
+				shrine_pos,
+				shrine_done,
+				shrine_count,
+				portal_pos,
+				portal_valid,
+				portal_active
+			)
+	if _minimap_overlay != null:
+		_minimap_overlay.visible = not hide_hud
+		if not hide_hud:
+			_minimap_overlay.set_frame_state(
+				player_pos,
+				cam_yaw,
+				horiz_spd,
+				aura_radius_m,
+				enemy_positions,
+				enemy_count,
+				shrine_pos,
+				shrine_done,
+				shrine_count,
+				chest_pos,
+				chest_opened,
+				chest_count,
+				portal_pos,
+				portal_valid,
+				portal_active,
+				delta
+			)
 
 
 func _update_stats_text() -> void:

@@ -42,6 +42,13 @@ const WARMUP_FADE_DURATION: float = 0.25
 var blob_shadow_layer: BlobShadowLayer
 
 
+var _mm_shrine_pos := PackedVector3Array()
+var _mm_shrine_done := PackedByteArray()
+var _mm_chest_pos := PackedVector3Array()
+var _mm_chest_opened := PackedByteArray()
+var _mm_empty_enemies := PackedVector3Array()
+
+
 func _ready() -> void:
 	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
@@ -152,6 +159,11 @@ func _ready() -> void:
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 	controls.set_run_timer(_run_time)
 	controls.set_gold(run_gold)
+	_mm_shrine_pos.resize(16)
+	_mm_shrine_done.resize(16)
+	_mm_chest_pos.resize(32)
+	_mm_chest_opened.resize(32)
+	controls.set_minimap_texture(MinimapBaker.bake_forest_texture(256))
 
 	# Defer objective spawn to first physics tick so static ground/tree colliders are live for raycasts.
 	_objectives_spawn_pending = true
@@ -207,6 +219,7 @@ func _process(delta: float) -> void:
 			sfx.step_speed_audio(delta, speed_for_fx, grounded_slide)
 		if controls != null:
 			controls.set_speed_visuals(speed_for_fx)
+			_feed_minimap_state(delta, speed_for_fx, paused_ui)
 	if _warmup_layer == null or _warmup_frames_left == 0:
 		if projectile_pool != null and player != null:
 			projectile_pool.sync_kill_aura_visual(player.global_position, player.is_grounded(), delta)
@@ -604,3 +617,62 @@ func restart_game() -> void:
 	controls.set_hud_stats(0, 0)
 	controls.set_run_timer(0.0)
 	controls.set_gold(0)
+	controls.set_minimap_texture(MinimapBaker.bake_forest_texture(256))
+
+
+func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> void:
+	if controls == null or player == null:
+		return
+	var shrine_count: int = 0
+	var chest_count: int = 0
+	var portal_pos: Vector3 = Vector3.ZERO
+	var portal_valid: bool = false
+	var portal_active: bool = false
+	if map_objectives != null:
+		var s_positions: Array[Vector3] = map_objectives.get_shrine_positions()
+		shrine_count = mini(s_positions.size(), _mm_shrine_pos.size())
+		for i: int in range(shrine_count):
+			var st: Dictionary = map_objectives.get_shrine_state(i)
+			_mm_shrine_pos[i] = st.get("position", s_positions[i]) as Vector3
+			_mm_shrine_done[i] = 1 if bool(st.get("completed", false)) else 0
+		var c_positions: Array[Vector3] = map_objectives.get_chest_positions()
+		chest_count = mini(c_positions.size(), _mm_chest_pos.size())
+		for i: int in range(chest_count):
+			var ct: Dictionary = map_objectives.get_chest_state(i)
+			_mm_chest_pos[i] = ct.get("position", c_positions[i]) as Vector3
+			_mm_chest_opened[i] = 1 if bool(ct.get("opened", false)) else 0
+		portal_pos = map_objectives.get_boss_portal_position()
+		portal_valid = portal_pos != Vector3.ZERO or (shrine_count > 0)
+		var raw_portal: Variant = map_objectives.get("_boss_portal")
+		if raw_portal is Dictionary and not (raw_portal as Dictionary).is_empty():
+			portal_valid = true
+			portal_active = bool((raw_portal as Dictionary).get("active", false))
+
+	var enemy_count: int = 0
+	var enemy_positions: PackedVector3Array = _mm_empty_enemies
+	if enemy_pool != null and not paused_ui:
+		enemy_count = enemy_pool.get_active_count()
+		enemy_positions = enemy_pool.get_active_positions_ref()
+
+	var aura_r: float = 3.8
+	if projectile_pool != null:
+		aura_r = projectile_pool.get_kill_aura_radius()
+
+	controls.set_radar_frame_state(
+		player.global_position,
+		player.get_camera_yaw(),
+		speed_for_fx,
+		aura_r,
+		enemy_positions,
+		enemy_count,
+		_mm_shrine_pos,
+		_mm_shrine_done,
+		shrine_count,
+		_mm_chest_pos,
+		_mm_chest_opened,
+		chest_count,
+		portal_pos,
+		portal_valid,
+		portal_active,
+		delta
+	)
