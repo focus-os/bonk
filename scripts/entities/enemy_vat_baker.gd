@@ -62,16 +62,18 @@ static func bake_all() -> Dictionary:
 	var archetypes: Array[Dictionary] = []
 	var total_vat_bytes: int = 0
 	for arch: int in range(ARCH_COUNT):
-		var data: Dictionary = _bake_archetype(arch)
+		var data: Dictionary
+		if arch == ARCH_SWARMER:
+			data = _load_swarmer_lod0()
+			if data.is_empty():
+				data = _bake_archetype(arch)
+		else:
+			data = _bake_archetype(arch)
 		archetypes.append(data)
 		total_vat_bytes += int(data["vat_bytes"])
-	var swarmer_lod0: Dictionary = _load_swarmer_lod0()
-	if not swarmer_lod0.is_empty():
-		total_vat_bytes += int(swarmer_lod0["vat_bytes"])
 	return {
 		"albedo_tex": albedo_tex,
 		"archetypes": archetypes,
-		"swarmer_lod0": swarmer_lod0,
 		"total_vat_bytes": total_vat_bytes,
 	}
 

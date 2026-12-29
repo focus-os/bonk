@@ -10,10 +10,7 @@ const ARCH_BRUTE: int = EnemyVatBaker.ARCH_BRUTE
 const ARCH_ELITE: int = EnemyVatBaker.ARCH_ELITE
 const ARCH_GHOST: int = EnemyVatBaker.ARCH_GHOST
 const ARCH_COUNT: int = EnemyVatBaker.ARCH_COUNT
-const ARCH_CAPS: Array[int] = [360, 80, 60, 20, 400]
-const SWARMER_LOD0_CAP: int = 140
-const SWARMER_LOD1_CAP: int = 220
-const SWARMER_LOD0_DIST_SQ: float = 35.0 * 35.0 # 1225.0
+const ARCH_CAPS: Array[int] = [240, 80, 60, 20, 400]
 
 # Analytical 3-state vertical brain.
 const STATE_CHASE: int = 0
@@ -139,13 +136,7 @@ var _mm_bufs: Array[PackedFloat32Array] = []
 var _vis_counts: PackedInt32Array = PackedInt32Array()
 var _vat_bytes_total: int = 0
 var _warmup_bufs: Array[PackedFloat32Array] = []
-var _swarmer_lod0_mmi: MultiMeshInstance3D = null
-var _swarmer_lod0_mm: MultiMesh = null
-var _swarmer_lod0_mat: ShaderMaterial = null
-var _swarmer_lod0_mesh: ArrayMesh = null
-var _swarmer_lod0_buf: PackedFloat32Array = PackedFloat32Array()
-var _swarmer_lod0_warmup_buf: PackedFloat32Array = PackedFloat32Array()
-var _swarmer_lod0_vis_count: int = 0
+var _swarmer_far_buf: PackedInt32Array = PackedInt32Array()
 
 var _sep_buf: PackedInt32Array = PackedInt32Array()
 var _rng := RandomNumberGenerator.new()
@@ -213,9 +204,9 @@ func _allocate() -> void:
 	enemy_uid.resize(cap)
 
 	_sep_buf.resize(32)
+	_swarmer_far_buf.resize(cap)
 	_vis_counts.resize(ARCH_COUNT)
 	_vis_counts.fill(0)
-	_swarmer_lod0_vis_count = 0
 	active_count = 0
 	spatial_grid = SpatialGrid.new(cap)
 
@@ -236,8 +227,6 @@ func _build_multimeshes() -> void:
 	var baked: Dictionary = EnemyVatBaker.bake_all()
 	var albedo_tex: ImageTexture = baked["albedo_tex"] as ImageTexture
 	var archetypes: Array = baked["archetypes"] as Array
-	var swarmer_lod0: Dictionary = baked.get("swarmer_lod0", {}) as Dictionary
-	var has_lod0: bool = not swarmer_lod0.is_empty()
 	_vat_bytes_total = int(baked["total_vat_bytes"])
 
 	var shader: Shader = load(VAT_SHADER_PATH) as Shader
@@ -250,23 +239,18 @@ func _build_multimeshes() -> void:
 	_arch_meshes.clear()
 	_mm_bufs.clear()
 	_warmup_bufs.clear()
-	_swarmer_lod0_mmi = null
-	_swarmer_lod0_mm = null
-	_swarmer_lod0_mat = null
-	_swarmer_lod0_mesh = null
-	_swarmer_lod0_buf.clear()
-	_swarmer_lod0_warmup_buf.clear()
 
 	for arch: int in range(ARCH_COUNT):
 		var data: Dictionary = archetypes[arch] as Dictionary
 		var mesh: ArrayMesh = data["mesh"] as ArrayMesh
-		var vat_tex: ImageTexture = data["vat_tex"] as ImageTexture
-		var cap: int = SWARMER_LOD1_CAP if (arch == ARCH_SWARMER and has_lod0) else ARCH_CAPS[arch]
+		var vat_tex: Texture2D = data["vat_tex"] as Texture2D
+		var arch_albedo: Texture2D = data.get("albedo_tex", albedo_tex) as Texture2D
+		var cap: int = ARCH_CAPS[arch]
 
 		var mat := ShaderMaterial.new()
 		mat.shader = shader
 		mat.set_shader_parameter("vat_tex", vat_tex)
-		mat.set_shader_parameter("albedo_tex", albedo_tex)
+		mat.set_shader_parameter("albedo_tex", arch_albedo)
 		mat.set_shader_parameter("bbox_min", data["bbox_min"] as Vector3)
 		mat.set_shader_parameter("bbox_size", data["bbox_size"] as Vector3)
 		mat.set_shader_parameter("palette_lut", palette_lut)
@@ -302,44 +286,6 @@ func _build_multimeshes() -> void:
 		_mm_bufs.append(buf)
 		_warmup_bufs.append(warm)
 
-	if has_lod0:
-		var lod0_mesh: ArrayMesh = swarmer_lod0["mesh"] as ArrayMesh
-		var lod0_vat_tex: Texture2D = swarmer_lod0["vat_tex"] as Texture2D
-		var lod0_albedo_tex: Texture2D = swarmer_lod0["albedo_tex"] as Texture2D
-
-		var lod0_mat := ShaderMaterial.new()
-		lod0_mat.shader = shader
-		lod0_mat.set_shader_parameter("vat_tex", lod0_vat_tex)
-		lod0_mat.set_shader_parameter("albedo_tex", lod0_albedo_tex)
-		lod0_mat.set_shader_parameter("bbox_min", swarmer_lod0["bbox_min"] as Vector3)
-		lod0_mat.set_shader_parameter("bbox_size", swarmer_lod0["bbox_size"] as Vector3)
-		lod0_mat.set_shader_parameter("palette_lut", palette_lut)
-		lod0_mat.set_shader_parameter("elite_rim_lut", rim_lut)
-
-		var lod0_mm := MultiMesh.new()
-		lod0_mm.transform_format = MultiMesh.TRANSFORM_3D
-		lod0_mm.use_colors = false
-		lod0_mm.use_custom_data = true
-		lod0_mm.mesh = lod0_mesh
-		lod0_mm.instance_count = SWARMER_LOD0_CAP
-		lod0_mm.visible_instance_count = 0
-		lod0_mm.custom_aabb = MULTIMESH_CUSTOM_AABB
-
-		var lod0_mmi := MultiMeshInstance3D.new()
-		lod0_mmi.name = "EnemyVatMM_0_LOD0"
-		lod0_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-		lod0_mmi.multimesh = lod0_mm
-		lod0_mmi.material_override = lod0_mat
-		lod0_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(lod0_mmi)
-
-		_swarmer_lod0_mesh = lod0_mesh
-		_swarmer_lod0_mat = lod0_mat
-		_swarmer_lod0_mm = lod0_mm
-		_swarmer_lod0_mmi = lod0_mmi
-		_swarmer_lod0_buf.resize(SWARMER_LOD0_CAP * 16)
-		_swarmer_lod0_warmup_buf.resize(SWARMER_LOD0_CAP * 16)
-
 
 func get_skeleton_mesh() -> ArrayMesh:
 	return _arch_meshes[0] if not _arch_meshes.is_empty() else null
@@ -361,13 +307,6 @@ func prepare_warmup(front_pos: Vector3) -> void:
 		wb[12] = 0.0; wb[13] = 0.0; wb[14] = float(arch & 15); wb[15] = 0.0
 		RenderingServer.multimesh_set_buffer(mm.get_rid(), wb)
 		mm.visible_instance_count = 1
-	if _swarmer_lod0_mm != null:
-		_swarmer_lod0_warmup_buf[0] = 0.002; _swarmer_lod0_warmup_buf[1] = 0.0; _swarmer_lod0_warmup_buf[2] = 0.0; _swarmer_lod0_warmup_buf[3] = front_pos.x
-		_swarmer_lod0_warmup_buf[4] = 0.0; _swarmer_lod0_warmup_buf[5] = 0.002; _swarmer_lod0_warmup_buf[6] = 0.0; _swarmer_lod0_warmup_buf[7] = front_pos.y
-		_swarmer_lod0_warmup_buf[8] = 0.0; _swarmer_lod0_warmup_buf[9] = 0.0; _swarmer_lod0_warmup_buf[10] = 0.002; _swarmer_lod0_warmup_buf[11] = front_pos.z
-		_swarmer_lod0_warmup_buf[12] = 0.0; _swarmer_lod0_warmup_buf[13] = 0.0; _swarmer_lod0_warmup_buf[14] = 0.0; _swarmer_lod0_warmup_buf[15] = 0.0
-		RenderingServer.multimesh_set_buffer(_swarmer_lod0_mm.get_rid(), _swarmer_lod0_warmup_buf)
-		_swarmer_lod0_mm.visible_instance_count = 1
 
 
 func finish_warmup() -> void:
@@ -391,8 +330,6 @@ func _sync_multimesh_counts() -> void:
 	for arch: int in range(_arch_mms.size()):
 		if _arch_mms[arch] != null:
 			_arch_mms[arch].visible_instance_count = _vis_counts[arch]
-	if _swarmer_lod0_mm != null:
-		_swarmer_lod0_mm.visible_instance_count = _swarmer_lod0_vis_count
 
 
 func get_desired_enemy_budget(t_sec: float = -1.0) -> int:
@@ -437,7 +374,6 @@ func reset_pool() -> void:
 	total_flank_placements = 0
 	total_scramble_triggers = 0
 	_vis_counts.fill(0)
-	_swarmer_lod0_vis_count = 0
 	spatial_grid.clear()
 	_sync_multimesh_counts()
 
@@ -1093,8 +1029,8 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 	var cam_fwd: Vector3 = (-cam.global_transform.basis.z) if has_cam else Vector3.FORWARD
 
 	_vis_counts.fill(0)
-	_swarmer_lod0_vis_count = 0
-	var has_lod0: bool = _swarmer_lod0_mm != null
+	var swarmer_cap: int = ARCH_CAPS[ARCH_SWARMER]
+	var far_count: int = 0
 	if shadow_layer != null:
 		shadow_layer.set_enemy_shadows_begin()
 
@@ -1111,25 +1047,16 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 			continue
 
 		var arch: int = e_arch[i]
-		var buf: PackedFloat32Array
-		var k: int
-		if arch == ARCH_SWARMER and has_lod0:
-			if d_sq < SWARMER_LOD0_DIST_SQ and _swarmer_lod0_vis_count < SWARMER_LOD0_CAP:
-				k = _swarmer_lod0_vis_count
-				_swarmer_lod0_vis_count = k + 1
-				buf = _swarmer_lod0_buf
-			else:
-				k = _vis_counts[0]
-				if k >= SWARMER_LOD1_CAP:
-					continue
-				_vis_counts[0] = k + 1
-				buf = _mm_bufs[0]
-		else:
-			k = _vis_counts[arch]
-			if k >= ARCH_CAPS[arch]:
-				continue
-			_vis_counts[arch] = k + 1
-			buf = _mm_bufs[arch]
+		if arch == ARCH_SWARMER and d_sq >= NEAR_DIST_SQ:
+			_swarmer_far_buf[far_count] = i
+			far_count += 1
+			continue
+
+		var k: int = _vis_counts[arch]
+		if k >= ARCH_CAPS[arch]:
+			continue
+		_vis_counts[arch] = k + 1
+		var buf: PackedFloat32Array = _mm_bufs[arch]
 
 		var sc: float = e_scale[i]
 		var yaw: float = e_yaw[i]
@@ -1165,6 +1092,55 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 			var g_n: Vector3 = TerrainMath.get_normal(rp.x, rp.z)
 			shadow_layer.push_enemy_shadow(rp, g_y, g_n, _arch_shadow_radius(arch) * sc)
 
+	var swarmer_k: int = _vis_counts[ARCH_SWARMER]
+	if swarmer_k < swarmer_cap and far_count > 0:
+		var swarmer_buf: PackedFloat32Array = _mm_bufs[ARCH_SWARMER]
+		var swarmer_shadow_rad: float = _arch_shadow_radius(ARCH_SWARMER)
+		var fi: int = 0
+		while swarmer_k < swarmer_cap and fi < far_count:
+			var idx: int = _swarmer_far_buf[fi]
+			fi += 1
+			var stride_f: float = float(maxi(e_tick_stride[idx], 1))
+			var t: float = clampf((float(sim_tick - e_last_tick[idx]) + alpha) / stride_f, 0.0, 1.0)
+			var rp: Vector3 = e_prev_pos[idx].lerp(e_pos[idx], t)
+			var d_sq: float = (rp - cam_pos).length_squared()
+
+			var sc: float = e_scale[idx]
+			var yaw: float = e_yaw[idx]
+			var cy: float = cos(yaw) * sc
+			var sy: float = sin(yaw) * sc
+			var row: int = _compute_vat_row(ARCH_SWARMER, e_state[idx], e_anim_t[idx])
+			var flash_f: float = clampf(e_hit_flash[idx] / HIT_FLASH_DURATION, 0.0, 1.0)
+			var flags: int = e_flags[idx]
+			var tint_id: int = flags & 15
+			var elite_mod: int = (flags >> 4) & 7
+			var packed_id: float = float(elite_mod * 16 + tint_id)
+
+			var base: int = swarmer_k * 16
+			swarmer_buf[base] = cy
+			swarmer_buf[base + 1] = 0.0
+			swarmer_buf[base + 2] = sy
+			swarmer_buf[base + 3] = rp.x
+			swarmer_buf[base + 4] = 0.0
+			swarmer_buf[base + 5] = sc
+			swarmer_buf[base + 6] = 0.0
+			swarmer_buf[base + 7] = rp.y
+			swarmer_buf[base + 8] = -sy
+			swarmer_buf[base + 9] = 0.0
+			swarmer_buf[base + 10] = cy
+			swarmer_buf[base + 11] = rp.z
+			swarmer_buf[base + 12] = float(row)
+			swarmer_buf[base + 13] = flash_f
+			swarmer_buf[base + 14] = packed_id
+			swarmer_buf[base + 15] = e_rim_pulse[idx]
+			swarmer_k += 1
+
+			if shadow_layer != null and d_sq <= SHADOW_DIST_SQ:
+				var g_y: float = TerrainMath.get_height(rp.x, rp.z)
+				var g_n: Vector3 = TerrainMath.get_normal(rp.x, rp.z)
+				shadow_layer.push_enemy_shadow(rp, g_y, g_n, swarmer_shadow_rad * sc)
+		_vis_counts[ARCH_SWARMER] = swarmer_k
+
 	for arch: int in range(_arch_mms.size()):
 		var mm: MultiMesh = _arch_mms[arch]
 		if mm == null:
@@ -1173,11 +1149,6 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		if count > 0:
 			RenderingServer.multimesh_set_buffer(mm.get_rid(), _mm_bufs[arch])
 		mm.visible_instance_count = count
-
-	if has_lod0:
-		if _swarmer_lod0_vis_count > 0:
-			RenderingServer.multimesh_set_buffer(_swarmer_lod0_mm.get_rid(), _swarmer_lod0_buf)
-		_swarmer_lod0_mm.visible_instance_count = _swarmer_lod0_vis_count
 
 	if shadow_layer != null:
 		shadow_layer.commit_enemy_shadows()
