@@ -121,10 +121,12 @@ var _slam_ring_mat: StandardMaterial3D
 var _neighbor_buf: Array[int] = []
 var _hit_idx_buf: Array[int] = []
 var _rng := RandomNumberGenerator.new()
+var _vertical_targeter: VerticalTargeter = null
 
 
 func _init() -> void:
 	_allocate()
+	_vertical_targeter = VerticalTargeter.new()
 	apply_upgrades(UpgradeConfig.default_levels())
 
 
@@ -727,7 +729,17 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 		var fire_dir_x: float = fallback_dir.x
 		var fire_dir_z: float = fallback_dir.z
 		if enemy_pool.active_count > 0:
-			var target_idx: int = enemy_pool.spatial_grid.find_nearest(player_pos.x, player_pos.z, _bolt_range)
+			var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state if is_inside_tree() else null
+			var cam: Camera3D = get_viewport().get_camera_3d() if get_viewport() != null else null
+			var cam_fwd_xz := Vector3(fallback_dir.x, 0.0, fallback_dir.z)
+			if cam != null:
+				var cf: Vector3 = -cam.global_transform.basis.z
+				cam_fwd_xz = Vector3(cf.x, 0.0, cf.z)
+			var target_idx: int = -1
+			if _vertical_targeter != null:
+				target_idx = _vertical_targeter.find_target(player_pos, cam_fwd_xz, _bolt_range, enemy_pool, space, true)
+			else:
+				target_idx = enemy_pool.spatial_grid.find_nearest(player_pos.x, player_pos.z, _bolt_range)
 			if target_idx >= 0 and target_idx < enemy_pool.active_count:
 				fire_dir_x = enemy_pool.pos_x[target_idx] - player_pos.x
 				fire_dir_z = enemy_pool.pos_z[target_idx] - player_pos.z

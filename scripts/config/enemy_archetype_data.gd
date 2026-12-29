@@ -61,29 +61,75 @@ static func _make(
 
 static func build_forest_stage1_presets() -> Dictionary:
 	return {
+		"goblin": _make(
+			"goblin", Role.SWARMER, 0, 0,
+			7.0, 15.0, 5.0, 1, 0.0, 0.84, 1.0, false, false, 0.0,
+			Vector3i(0, 12, 24), "Goblin"
+		),
+		"slime": _make(
+			"slime", Role.SWARMER, 0, 1,
+			6.0, 8.0, 6.5, 1, 0.0, 0.80, 1.0, false, false, 0.0,
+			Vector3i(0, 12, 24), "Slime"
+		),
+		"ghoul": _make(
+			"ghoul", Role.SWARMER, 0, 2,
+			9.0, 12.0, 9.0, 1, 0.0, 0.82, 1.0, false, false, 0.0,
+			Vector3i(0, 12, 24), "Ghoul"
+		),
+		"bee": _make(
+			"bee", Role.SWARMER, 0, 3,
+			10.0, 15.0, 6.5, 1, 0.0, 0.78, 1.0, true, false, 0.0,
+			Vector3i(0, 12, 24), "Bee"
+		),
+		"strong_goblin": _make(
+			"strong_goblin", Role.SWARMER, 0, 0,
+			15.0, 25.0, 5.5, 2, 0.0, 0.90, 1.0, false, false, 0.0,
+			Vector3i(0, 12, 24), "Strong Goblin"
+		),
+		"boomer_spider": _make(
+			"boomer_spider", Role.SWARMER, 0, 2,
+			18.0, 30.0, 6.0, 2, 0.0, 0.88, 1.0, false, false, 0.0,
+			Vector3i(0, 12, 24), "Boomer Spider"
+		),
 		"skeleton": _make(
 			"skeleton", Role.SWARMER, 0, 0,
-			12.0, 12.0, 5.6, 1, 0.0, 0.84, 1.0, false, false, 0.0,
+			20.0, 20.0, 5.5, 2, 0.0, 0.84, 1.0, false, false, 0.0,
 			Vector3i(0, 12, 24), "Skeleton"
 		),
+		"golem": _make(
+			"golem", Role.BRUTE, 2, 6,
+			20.0, 20.0, 5.0, 3, 1.0, 1.10, 0.45, false, false, 1.5,
+			Vector3i(0, 16, 32), "Golem"
+		),
+		"armored_skeleton": _make(
+			"armored_skeleton", Role.BRUTE, 2, 7,
+			30.0, 25.0, 4.0, 3, 0.0, 1.05, 0.55, false, false, 1.5,
+			Vector3i(0, 16, 32), "Armored Skeleton"
+		),
+		"goblin_tank": _make(
+			"goblin_tank", Role.BRUTE, 2, 6,
+			40.0, 30.0, 5.0, 4, 1.0, 1.18, 0.45, false, false, 3.0,
+			Vector3i(0, 16, 32), "Goblin Tank"
+		),
+		# Dormant for Stage 2 (excluded from Forest Stage 1 active spawns).
 		"mage": _make(
 			"mage", Role.RANGED_MAGE, 1, 4,
-			15.0, 24.0, 5.0, 2, 0.0, 0.62, 0.0, false, false, 0.5,
+			15.0, 24.0, 5.0, 2, 0.0, 0.62, 0.0, false, false, 99.0,
 			Vector3i(0, 16, 32), "Arcane Mage"
 		),
 		"brute": _make(
 			"brute", Role.BRUTE, 2, 6,
-			32.0, 26.0, 4.4, 3, 1.8, 1.1, 0.45, false, false, 1.0,
-			Vector3i(0, 16, 32), "Basalt Brute"
+			20.0, 20.0, 5.0, 3, 1.0, 1.10, 0.45, false, false, 1.5,
+			Vector3i(0, 16, 32), "Golem"
 		),
 		"stone_golem": _make(
 			"stone_golem", Role.MINIBOSS, 3, 6,
-			250.0, 40.0, 5.5, 0, 3.5, 1.35, 0.75, false, true, 3.0,
+			1000.0, 40.0, 5.5, 0, 3.5, 1.35, 0.75, false, true, 3.0,
 			Vector3i(0, 20, 40), "Stone Golem"
 		),
 		"chunkham": _make(
 			"chunkham", Role.MINIBOSS, 3, 12,
-			280.0, 40.0, 6.0, 0, 3.5, 1.4, 0.75, false, true, 8.0,
+			4500.0, 40.0, 6.0, 0, 3.5, 1.4, 0.75, false, true, 8.0,
 			Vector3i(0, 20, 40), "Chunkham the Terrible"
 		),
 	}

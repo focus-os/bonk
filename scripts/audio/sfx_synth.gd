@@ -57,18 +57,21 @@ const XP_COOLDOWN_MS: int = 35
 const XP_COMBO_RESET_MS: int = 350
 const ENEMY_CAST_COOLDOWN_MS: int = 120
 const TELEGRAPH_POP_COOLDOWN_MS: int = 90
+const REAR_WARNING_COOLDOWN_MS: int = 350
 
 var _poly_hit_player: AudioStreamPlayer = null
 var _poly_kill_player: AudioStreamPlayer = null
 var _poly_xp_player: AudioStreamPlayer = null
 var _poly_cast_player: AudioStreamPlayer = null
 var _poly_pop_player: AudioStreamPlayer = null
+var _poly_warn_player: AudioStreamPlayer = null
 var _last_bonk_ms: int = -1000
 var _last_kill_ms: int = -1000
 var _last_xp_ms: int = -1000
 var _last_xp_combo_ms: int = -1000
 var _last_cast_ms: int = -1000
 var _last_pop_ms: int = -1000
+var _last_rear_warn_ms: int = -1000
 
 
 func _ready() -> void:
@@ -162,6 +165,8 @@ func _ensure_baked() -> void:
 	_clips["bhop_cue"] = _bake_bhop_cue()
 	_clips["enemy_cast"] = _bake_enemy_cast()
 	_clips["telegraph_pop"] = _bake_telegraph_pop()
+	_clips["shield_break"] = _bake_shield_break()
+	_clips["rear_warning"] = _bake_rear_warning()
 
 
 func _build_player_pool() -> void:
@@ -182,6 +187,7 @@ func _build_poly_players() -> void:
 	_poly_xp_player = _make_poly_player("PolyXpPlayer", 6)
 	_poly_cast_player = _make_poly_player("PolyCastPlayer", 4)
 	_poly_pop_player = _make_poly_player("PolyPopPlayer", 4)
+	_poly_warn_player = _make_poly_player("PolyWarnPlayer", 2)
 
 
 func _make_poly_player(node_name: String, max_voices: int) -> AudioStreamPlayer:
@@ -461,6 +467,24 @@ func play_telegraph_pop() -> void:
 	_play_poly(_poly_pop_player, "telegraph_pop", pitch, -2.0)
 
 
+func play_shield_break() -> void:
+	if _muted:
+		return
+	var pitch: float = _rng.randf_range(0.95, 1.08)
+	_play_clip("shield_break", pitch, -1.0)
+
+
+func play_rear_warning() -> void:
+	if _muted:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if (now_ms - _last_rear_warn_ms) < REAR_WARNING_COOLDOWN_MS:
+		return
+	_last_rear_warn_ms = now_ms
+	var pitch: float = _rng.randf_range(0.90, 1.12)
+	_play_poly(_poly_warn_player, "rear_warning", pitch, -2.5)
+
+
 func play_jump_slam() -> void:
 	_play_clip("jump_slam", _rng.randf_range(0.96, 1.04), 1.5)
 
@@ -612,6 +636,60 @@ func _bake_telegraph_pop() -> AudioStreamWAV:
 		lp_noise = lerpf(lp_noise, raw, 0.30)
 		var env: float = pow(1.0 - t, 2.0)
 		samples[i] = tanh((sin(phase) * 0.75 + lp_noise * 0.55) * env * 1.25) * 0.80
+	return _make_wav(samples)
+
+
+func _bake_shield_break() -> AudioStreamWAV:
+	# Short crystalline glass-shatter burst (0.24 s).
+	var count: int = int(MIX_RATE * 0.24)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4109
+	var ph1: float = 0.0
+	var ph2: float = 0.0
+	var ph3: float = 0.0
+	var prev_n: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(count)
+		var f1: float = lerpf(2800.0, 920.0, pow(t, 0.55))
+		var f2: float = lerpf(4150.0, 1480.0, pow(t, 0.70))
+		var f3: float = lerpf(1620.0, 480.0, pow(t, 0.50))
+		ph1 += TAU * f1 / float(MIX_RATE)
+		ph2 += TAU * f2 / float(MIX_RATE)
+		ph3 += TAU * f3 / float(MIX_RATE)
+		var raw_n: float = rng.randf_range(-1.0, 1.0)
+		var hp_n: float = raw_n - prev_n * 0.82
+		prev_n = raw_n
+		var crackle: float = 1.0 if ((i % 410) < 90) else 0.35
+		var env: float = pow(1.0 - t, 1.9)
+		var shard: float = (sin(ph1) * 0.32 + sin(ph2) * 0.24 + sin(ph3) * 0.18) * crackle
+		samples[i] = tanh((shard + hp_n * 0.42 * pow(1.0 - t, 1.2)) * env * 1.45) * 0.78
+	return _make_wav(samples)
+
+
+func _bake_rear_warning() -> AudioStreamWAV:
+	# Short dry rattle/growl warning cue (0.18 s).
+	var count: int = int(MIX_RATE * 0.18)
+	var samples := PackedFloat32Array()
+	samples.resize(count)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 9053
+	var ph_low: float = 0.0
+	var ph_rat: float = 0.0
+	var bp_prev: float = 0.0
+	for i: int in range(count):
+		var t: float = float(i) / float(count)
+		var f_growl: float = lerpf(135.0, 88.0, t)
+		ph_low += TAU * f_growl / float(MIX_RATE)
+		ph_rat += TAU * 38.0 / float(MIX_RATE)
+		var rattle_gate: float = 0.35 + 0.65 * maxf(0.0, sin(ph_rat))
+		var raw_n: float = rng.randf_range(-1.0, 1.0)
+		var bp_n: float = lerpf(bp_prev, raw_n, 0.38) - bp_prev * 0.35
+		bp_prev = bp_n
+		var env: float = sin(t * PI) * pow(1.0 - t, 0.45)
+		var sig: float = sin(ph_low) * 0.50 + bp_n * 0.65 * rattle_gate
+		samples[i] = tanh(sig * env * 1.35) * 0.72
 	return _make_wav(samples)
 
 

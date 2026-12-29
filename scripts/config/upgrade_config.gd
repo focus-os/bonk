@@ -153,17 +153,13 @@ const DEFINITIONS: Dictionary = {
 
 
 static func xp_for_level(level: int) -> int:
-	var lv: int = maxi(level, 1)
-	var prev: float = float(lv - 1)
-	return int(35.0 + prev * 30.0 + pow(prev, 1.75) * 10.0)
+	if level <= 1:
+		return 7
+	return roundi(5.0 + 5.325 * pow(float(level), 1.065))
 
 
-static func xp_per_kill(elapsed_time: float) -> int:
-	if elapsed_time >= 240.0:
-		return 5
-	if elapsed_time >= 120.0:
-		return 4
-	return BASE_XP_PER_KILL
+static func xp_per_kill(_elapsed_time: float = 0.0, is_elite_or_miniboss: bool = false) -> int:
+	return 10 if is_elite_or_miniboss else 1
 
 
 static func default_levels() -> Dictionary:
@@ -195,7 +191,11 @@ static func get_level_description(upgrade_id: String, target_level: int) -> Stri
 
 static func get_bonk_bolt_stats(level: int) -> Dictionary:
 	var idx: int = clampi(level - 1, 0, BONK_BOLT_STATS.size() - 1)
-	return BONK_BOLT_STATS[idx]
+	var stats: Dictionary = BONK_BOLT_STATS[idx]
+	if idx == 0 and float(stats.get("damage", 0.0)) < 11.0:
+		stats = stats.duplicate()
+		stats["damage"] = 11.0
+	return stats
 
 
 static func get_kill_aura_stats(level: int) -> Dictionary:

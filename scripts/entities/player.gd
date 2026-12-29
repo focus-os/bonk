@@ -12,6 +12,8 @@ signal run_puff_requested(world_pos: Vector3, move_dir: Vector3)
 signal speed_streak_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
 signal bhop_dust_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: float)
 signal sticky_slide_disarmed()
+signal shield_changed(current_shield: float, max_shield: float)
+signal shield_broken()
 
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
@@ -118,7 +120,12 @@ const AUTO_TURN_COOLDOWN: float = 0.45
 const AUTO_TURN_RATE: float = 1.0
 
 const BASE_MAX_HP: float = 100.0
-const INVULN_DURATION: float = 0.45
+const INVULN_DURATION: float = 0.30
+const BASE_MAX_SHIELD: float = 15.0
+const SHIELD_RECHARGE_DELAY: float = 4.0
+const SHIELD_RECHARGE_FRAC: float = 0.30
+const BASE_HP_REGEN_PER_MIN: float = 24.0
+const BASE_PLAYER_DAMAGE: float = 8.0
 const HIT_FLASH_DURATION: float = 0.16
 const HERO_MODEL_PATH: String = "res://assets/models/gladius.glb"
 const HERO_RIM_SHADER_PATH: String = "res://scripts/shaders/hero_rim.gdshader"
@@ -136,6 +143,17 @@ const SHADOW_HOVER_Y: float = 0.04
 
 var max_hp: float = BASE_MAX_HP
 var hp: float = BASE_MAX_HP
+var max_shield: float = BASE_MAX_SHIELD
+var shield: float = BASE_MAX_SHIELD
+var shield_recharge_delay: float = SHIELD_RECHARGE_DELAY
+var _shield_delay_timer: float = 0.0
+var hp_regen_per_min: float = BASE_HP_REGEN_PER_MIN
+var _hp_regen_accum: float = 0.0
+var raw_armor: float = 0.0
+var raw_evasion: float = 0.0
+var level: int = 1
+var player_base_damage: float = BASE_PLAYER_DAMAGE + 1.0
+var _evasion_rng := RandomNumberGenerator.new()
 var max_jumps: int = MAX_JUMPS
 var invuln_timer: float = 0.0
 var move_speed_mult: float = 1.0
@@ -239,6 +257,7 @@ var _prev_gladius_vis: bool = true
 
 func _ready() -> void:
 	_shake_rng.seed = 77193
+	_evasion_rng.seed = 88231
 	_build_visuals()
 	_build_shadow()
 	_build_camera()
@@ -252,6 +271,7 @@ func _ready() -> void:
 	reset_camera()
 	_update_shadow()
 	hp_changed.emit(hp, max_hp)
+	shield_changed.emit(shield, max_shield)
 
 
 func set_move_input(direction: Vector2) -> void:
@@ -449,6 +469,55 @@ func apply_max_hp_bonus(bonus: float) -> void:
 	hp_changed.emit(hp, max_hp)
 
 
+func on_level_up(new_level: int) -> void:
+	level = maxi(new_level, 1)
+	max_hp += 2.0
+	var micro_heal: float = max_hp * 0.10
+	hp = minf(hp + micro_heal, max_hp)
+	player_base_damage = BASE_PLAYER_DAMAGE + float(level)
+	hp_changed.emit(hp, max_hp)
+
+
+func heal_hp(amount: float) -> void:
+	if amount <= 0.0 or hp <= 0.0 or _is_dead:
+		return
+	var prev_hp: float = hp
+	hp = minf(hp + amount, max_hp)
+	if hp > prev_hp:
+		hp_changed.emit(hp, max_hp)
+
+
+func get_shield() -> float:
+	return shield
+
+
+func get_max_shield() -> float:
+	return max_shield
+
+
+func get_player_base_damage() -> float:
+	return player_base_damage
+
+
+func _step_sustain(dt: float) -> void:
+	if _is_dead or hp <= 0.0:
+		return
+	if hp_regen_per_min > 0.0 and hp < max_hp:
+		_hp_regen_accum += (hp_regen_per_min / 60.0) * dt
+		if _hp_regen_accum >= 0.01:
+			var tick_heal: float = minf(_hp_regen_accum, max_hp - hp)
+			_hp_regen_accum -= tick_heal
+			hp = minf(hp + tick_heal, max_hp)
+			hp_changed.emit(hp, max_hp)
+	else:
+		_hp_regen_accum = 0.0
+	if _shield_delay_timer > 0.0:
+		_shield_delay_timer = maxf(_shield_delay_timer - dt, 0.0)
+	elif max_shield > 0.0 and shield < max_shield:
+		shield = minf(shield + max_shield * SHIELD_RECHARGE_FRAC * dt, max_shield)
+		shield_changed.emit(shield, max_shield)
+
+
 func add_screen_shake(intensity: float, duration: float = 0.14) -> void:
 	if duration <= 0.0 or intensity <= 0.0:
 		return
@@ -458,16 +527,49 @@ func add_screen_shake(intensity: float, duration: float = 0.14) -> void:
 		_shake_timer = duration
 
 
-func take_damage(amount: float) -> bool:
+func take_damage(amount: float, is_boss_hit: bool = false) -> bool:
 	if hp <= 0.0 or invuln_timer > 0.0 or amount <= 0.0:
 		return false
-	hp = maxf(hp - amount, 0.0)
-	invuln_timer = maxf(INVULN_DURATION, 0.38)
+
+	# Hyperbolic evasion check (asymptotic cap 99.9%).
+	if raw_evasion > 0.0:
+		var ev_val: float = maxf(raw_evasion, 0.0)
+		var evasion_chance: float = (ev_val / (ev_val + 1.0)) * 0.999
+		if _evasion_rng.randf() < evasion_chance:
+			return false
+
+	# Hyperbolic armor DR (alpha = 0.50 on boss/miniboss hits, 1.0 otherwise).
+	var armor_val: float = maxf(raw_armor, 0.0)
+	var armor_dr: float = (armor_val / (armor_val + 0.75)) * 0.999
+	var alpha: float = 0.50 if is_boss_hit else 1.0
+	var damage_taken: float = maxf(1.0, amount * (1.0 - alpha * armor_dr))
+
+	_shield_delay_timer = shield_recharge_delay
+
+	# One-Shot Overflow Gate: any hit while shield > 0.0 NEVER overflows into HP.
+	if shield > 0.0:
+		var prev_shield: float = shield
+		shield = maxf(shield - damage_taken, 0.0)
+		invuln_timer = INVULN_DURATION
+		_hit_flash_timer = HIT_FLASH_DURATION
+		_apply_hit_flash(1.0)
+		add_screen_shake(0.24, 0.12)
+		shield_changed.emit(shield, max_shield)
+		damaged.emit(prev_shield - shield)
+		if shield <= 0.0:
+			shield_broken.emit()
+		if _grounded and not _is_sliding and _anim_map.has("hit"):
+			_hit_anim_timer = HIT_ANIM_DURATION
+			_set_anim_clip(str(_anim_map["hit"]), true)
+		return true
+
+	hp = maxf(hp - damage_taken, 0.0)
+	invuln_timer = INVULN_DURATION
 	_hit_flash_timer = HIT_FLASH_DURATION
 	_apply_hit_flash(1.0)
 	add_screen_shake(0.32, 0.16)
 	hp_changed.emit(hp, max_hp)
-	damaged.emit(amount)
+	damaged.emit(damage_taken)
 	if hp <= 0.0:
 		_is_dead = true
 		_attack_anim_timer = 0.0
@@ -521,6 +623,16 @@ func reset_player() -> void:
 	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS
 	max_hp = BASE_MAX_HP
 	hp = BASE_MAX_HP
+	max_shield = BASE_MAX_SHIELD
+	shield = BASE_MAX_SHIELD
+	shield_recharge_delay = SHIELD_RECHARGE_DELAY
+	_shield_delay_timer = 0.0
+	hp_regen_per_min = BASE_HP_REGEN_PER_MIN
+	_hp_regen_accum = 0.0
+	raw_armor = 0.0
+	raw_evasion = 0.0
+	level = 1
+	player_base_damage = BASE_PLAYER_DAMAGE + 1.0
 	invuln_timer = 0.0
 	_hit_flash_timer = 0.0
 	_is_dead = false
@@ -543,6 +655,7 @@ func reset_player() -> void:
 	reset_camera()
 	_update_shadow()
 	hp_changed.emit(hp, max_hp)
+	shield_changed.emit(shield, max_shield)
 
 
 func reset_camera() -> void:
@@ -710,6 +823,8 @@ func _process(delta: float) -> void:
 	var dt: float = minf(delta, 0.05)
 	if _is_dead:
 		_step_anim_12fps("death", dt, 1.0)
+	else:
+		_step_sustain(dt)
 	if _cam_rig != null:
 		_camera = _cam_rig.get_camera()
 	if _cam_juice != null and _camera != null:
