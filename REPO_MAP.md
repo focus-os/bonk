@@ -8,6 +8,9 @@
 │   ├── audio/
 │   │   └── sfx_synth.gd
 │   ├── combat/
+│   │   ├── build_catalog.gd
+│   │   ├── build_manager.gd
+│   │   ├── player_stats_cache.gd
 │   │   ├── spawn_director.gd
 │   │   └── vertical_targeter.gd
 │   ├── config/
@@ -16,6 +19,10 @@
 │   │   ├── objective_config.gd
 │   │   ├── stage_wave_timeline.gd
 │   │   └── upgrade_config.gd
+│   ├── data/
+│   │   ├── build_types.gd
+│   │   ├── tome_data.gd
+│   │   └── weapon_data.gd
 │   ├── entities/
 │   │   ├── camera_juice.gd
 │   │   ├── elder_bark_boss.gd
@@ -29,7 +36,8 @@
 │   │   ├── projectile_pool.gd
 │   │   ├── retro_sword.gd
 │   │   ├── vertical_camera_rig.gd
-│   │   └── vfx_pool.gd
+│   │   ├── vfx_pool.gd
+│   │   └── weapon_pool.gd
 │   ├── shaders/
 │   │   ├── hero_rim.gdshader
 │   │   ├── kill_aura_wispy.gdshader
@@ -82,6 +90,12 @@
 ## GDScript
 ### scripts/audio/sfx_synth.gd (class_name SfxSynth; extends Node)
 - _ready:L77-L84, _process:L87-L88, _exit_tree:L91-L113, _ensure_master_limiter:L116-L127, _ensure_wind_bus:L130-L147, _ensure_baked:L150-L169, _build_player_pool:L172-L181, _build_poly_players:L184-L190, _make_poly_player:L193-L203, _build_speed_audio_players:L206-L233, set_muted:L236-L252, is_muted:L255-L256, step_speed_audio:L259-L284, play_bhop_cue:L287-L291, reset_speed_audio:L294-L304, _bake_wind_loop:L307-L321, _bake_slide_loop:L324-L339, _bake_bhop_cue:L342-L355, _apply_loop_crossfade:L358-L364, get_clip:L368-L372, get_clip_names:L375-L376, _play_clip:L379-L393, _play_poly:L396-L407, play_bonk_hit:L410-L418, play_enemy_kill:L421-L429, play_xp_pickup:L432-L445, play_enemy_cast:L448-L456, play_telegraph_pop:L459-L467, play_shield_break:L470-L474, play_rear_warning:L477-L485, play_jump_slam:L488-L489, play_level_up:L492-L493, play_player_hurt:L496-L497, play_gold_pickup:L500-L504, play_shrine_complete:L507-L508, play_chest_open:L511-L512, _make_wav:L515-L534, _bake_bonk_hit:L537-L550, _bake_enemy_kill:L553-L568, _bake_xp_pickup:L571-L585, _bake_jump_slam:L588-L606, _bake_enemy_cast:L609-L620, _bake_telegraph_pop:L623-L639, _bake_shield_break:L642-L668, _bake_rear_warning:L671-L693, _bake_level_up:L696-L718, _bake_player_hurt:L721-L736, _bake_gold_pickup:L739-L751, _bake_shrine_complete:L754-L774, _bake_chest_open:L777-L797
+### scripts/combat/build_catalog.gd (class_name BuildCatalog; extends RefCounted)
+- ensure_initialized:L25-L30, get_weapon:L33-L35, get_tome:L38-L40, get_all_weapon_ids:L43-L45, get_all_tome_ids:L48-L50, get_rarity_weights:L53-L60, get_rarity_probs:L63-L73, roll_rarity:L76-L87, _make_weapon:L90-L141, _reg_weapon:L144-L146, _register_weapons:L149-L245, _reg_tome:L248-L265, _register_tomes:L268-L289
+### scripts/combat/build_manager.gd (class_name BuildManager; extends RefCounted)
+- _init:L54-L57, set_seed:L60-L61, reset_run:L64-L81, has_weapon:L84-L85, has_tome:L88-L89, get_weapon_state:L92-L93, get_tome_level:L96-L99, get_refresh_cost:L102-L103, get_banish_cost:L106-L107, get_skip_cost:L110-L111, get_current_offers:L114-L115, is_banished:L118-L119, _equip_weapon:L122-L147, _equip_tome:L150-L168, sync_stats:L171-L178, add_permanent_stat_mod:L181-L188, set_player_level:L191-L192, get_weapon_effective_damage:L195-L200, get_weapon_effective_cooldown:L203-L208, get_weapon_effective_size:L211-L216, get_weapon_effective_proj_count:L219-L225, get_weapon_effective_bounces:L228-L234, get_weapon_effective_duration:L237-L242, get_weapon_effective_proj_speed:L245-L250, get_weapon_effective_knockback:L253-L258, _collect_eligible_candidates:L261-L292, _round2:L295-L296, _build_weapon_offer:L299-L344, _build_tome_offer:L347-L369, _build_offer_from_cand:L372-L380, _deal_hand:L383-L427, roll_level_up_offers:L430-L431, refresh_offers:L434-L441, banish_offer_at:L444-L481, skip_level_up:L484-L496, apply_offer:L499-L549, _shrine_base_for_stat:L552-L575, _make_stat_offer:L578-L593, roll_shrine_offers:L596-L609, roll_chest_reward:L612-L618, get_hud_slots_snapshot:L621-L648
+### scripts/combat/player_stats_cache.gd (class_name PlayerStatsCache; extends RefCounted)
+- _init:L24-L30, reset_to_defaults:L33-L59, clear_modifiers:L62-L68, set_level:L71-L73, set_base:L76-L80, add_modifier:L83-L95, recompute_if_dirty:L98-L115, get_stat:L118-L123, get_luck_pct:L126-L127, get_final_buffer:L130-L133, roll_overcrit:L136-L146, calc_hit_damage:L149-L169, roll_lifesteal_heal:L172-L178, mitigate_incoming_damage:L181-L184, roll_evasion:L187-L190
 ### scripts/combat/spawn_director.gd (class_name SpawnDirector; extends RefCounted)
 - _init:L44-L45, set_timeline:L48-L50, _reset_event_flags:L53-L56, reset_for_stage:L59-L73, add_difficulty:L76-L77, add_boss_curse:L80-L81, start_final_swarm_grace:L84-L87, is_swarm_event_active:L90-L91, get_active_swarm_card:L94-L97, get_normal_spawn_rate_mult:L100-L105, get_ghost_tier_index:L108-L115, get_target_and_cap:L118-L127, calc_enemy_hp:L130-L149, calc_enemy_damage:L152-L162, step_director:L165-L243
 ### scripts/combat/vertical_targeter.gd (class_name VerticalTargeter; extends RefCounted)
@@ -90,11 +104,15 @@
 ### scripts/config/enemy_archetype_data.gd (class_name EnemyArchetypeData; extends Resource; @export L6-L21)
 - _make:L24-L59, build_forest_stage1_presets:L62-L135
 ### scripts/config/objective_config.gd (class_name ObjectiveConfig; extends RefCounted)
-- get_chest_cost:L110-L111, gold_per_kill:L114-L126, get_shrine_buff:L129-L132, roll_shrine_choices:L135-L144, roll_chest_buff:L147-L150
+- get_chest_cost:L114-L118, gold_per_kill:L121-L133, get_shrine_buff:L136-L139, roll_shrine_choices:L142-L151, roll_chest_buff:L154-L157
 ### scripts/config/stage_wave_timeline.gd (class_name StageWaveTimeline; extends Resource; @export L8-L15)
 - build_forest_stage1:L23-L38
 ### scripts/config/upgrade_config.gd (class_name UpgradeConfig; extends RefCounted)
 - xp_for_level:L155-L158, xp_per_kill:L161-L162, default_levels:L165-L174, get_definition:L177-L180, get_level_description:L183-L189, get_bonk_bolt_stats:L192-L198, get_kill_aura_stats:L201-L203, get_jump_slam_stats:L206-L208, get_move_speed_mult:L211-L213, get_pickup_radius:L216-L218, get_global_damage_mult:L221-L223, roll_choices:L226-L287
+### scripts/data/build_types.gd (class_name BuildTypes; extends RefCounted)
+- get_rarity_mult:L111-L113, get_rarity_name:L116-L118, get_rarity_color:L121-L123, get_stat_name:L126-L129, is_integer_stat:L132-L133
+### scripts/data/tome_data.gd (class_name TomeData; extends Resource; @export L4-L10)
+### scripts/data/weapon_data.gd (class_name WeaponData; extends Resource; @export L4-L26)
 ### scripts/entities/camera_juice.gd (class_name CameraJuice; extends Node; @export L20-L21)
 - get_roll_deg:L30-L31, get_dip_y:L34-L35, _compute_base_fov:L38-L47, trigger_landing_dip:L50-L52, trigger_bhop_kick:L55-L56, reset:L59-L68, step_juice:L71-L105
 ### scripts/entities/elder_bark_boss.gd (class_name ElderBarkBoss; extends Node3D)
@@ -121,6 +139,8 @@
 - _init:L71-L123, setup:L126-L132, get_camera:L135-L136, get_current_boom:L139-L140, set_angles:L143-L149, set_distance_scale:L152-L153, _get_aspect_framing:L156-L168, snap_after_teleport:L171-L185, _physics_process:L188-L285, _process:L288-L347, _apply_rig_transform:L350-L361
 ### scripts/entities/vfx_pool.gd (class_name VfxPool; extends Node3D)
 - _init:L49-L50, _ready:L53-L56, _allocate:L59-L83, _build_multimesh:L86-L139, _build_puff_sphere_mesh:L142-L176, _add_flat_tri:L179-L191, _build_streak_mesh:L194-L218, _sync_multimesh_count:L221-L225, prepare_warmup:L228-L237, finish_warmup:L240-L241, reset_pool:L244-L247, _alloc_slot:L250-L262, spawn_puff:L265-L289, spawn_ring:L292-L306, spawn_run_puff:L309-L325, spawn_slide_puff:L328-L344, spawn_bhop_landing_dust:L347-L372, _alloc_streak_slot:L375-L386, spawn_speed_streak:L389-L425, _swap_pop:L428-L441, _swap_pop_streak:L444-L458, step_vfx:L461-L532
+### scripts/entities/weapon_pool.gd (class_name WeaponPool; extends Node3D)
+- _ready:L198-L200, _ensure_initialized:L203-L209, _allocate_buffers:L212-L270, _make_mmi:L273-L290, _make_unshaded_mat:L293-L303, _build_crescent_mesh:L306-L339, _build_ground_ring_mesh:L342-L372, _build_beam_prism_mesh:L375-L389, _build_multimeshes:L392-L436, _build_aura_visual:L439-L465, prepare_warmup:L468-L478, finish_warmup:L481-L482, reset_pool:L485-L500, _sync_all_visibility:L503-L510, _basis_from_up:L513-L521, sync_aura_visual:L524-L537, step_weapons:L540-L607, _has_any_target:L610-L613, _fire_weapon:L616-L719, _pick_aim_dir:L722-L758, _spawn_projectile:L761-L783, _spawn_melee_arc:L786-L808, _spawn_orbital:L811-L833, _spawn_ground_aoe:L836-L858, _spawn_beam:L861-L870, _spawn_ricochet:L873-L897, _spawn_sparks:L900-L914, _has_uid:L917-L921, _record_uid:L924-L927, _eval_and_apply_enemy_hit:L930-L956, _eval_and_apply_boss_hit:L959-L983, _apply_sphere_aoe:L986-L1015, _apply_slow:L1018-L1032, _step_slows:L1035-L1058, _fire_lightning_chain:L1061-L1141, _step_projectiles:L1144-L1220, _pop_proj:L1223-L1239, _step_melee_arcs:L1242-L1296, _pop_melee:L1299-L1312, _step_orbitals:L1315-L1363, _pop_orbital:L1366-L1380, _step_ground_aoes:L1383-L1413, _pop_aoe:L1416-L1427, _step_beams:L1430-L1456, _step_ricochets:L1459-L1536, _find_ricochet_target_dir:L1539-L1564, _pop_ricochet:L1567-L1582, _step_sparks:L1585-L1606
 ### scripts/main.gd (extends Node3D)
 - _ready:L64-L212, _begin_shader_warmup:L215-L250, _process:L253-L296, _physics_process:L299-L390, _trigger_pot_break_fx:L393-L411, _on_spawn_burst_requested:L414-L419, _on_player_damaged:L422-L424, _on_player_jumped:L427-L437, _on_player_mantled:L440-L443, _on_player_slide_puff:L446-L449, _on_player_run_puff:L452-L455, _on_player_speed_streak:L458-L461, _on_player_bhop_dust:L464-L467, _on_player_landed:L470-L475, _on_player_died:L478-L486, _on_enemy_hit:L489-L492, _on_hazard_hit_player:L495-L498, _on_telegraph_detonated:L501-L503, _on_miniboss_spawned:L506-L508, _trigger_micro_hitstop:L511-L519, _on_player_shield_broken:L522-L525, _on_heart_collected:L528-L532, _on_miniboss_killed:L535-L543, _grant_miniboss_free_upgrade:L546-L551, _on_enemy_killed:L554-L572, _on_jump_slam_triggered:L575-L578, _on_xp_collected:L581-L588, _on_gold_collected:L591-L596, _apply_combined_stats:L599-L605, _apply_shrine_buff:L608-L627, _on_shrine_completed:L630-L644, _on_shrine_buff_selected:L647-L659, _on_chest_opened:L662-L674, _grant_free_chest_rewards:L677-L695, _on_interact_pressed:L698-L701, _on_boss_portal_discovered:L704-L706, _on_boss_summon_requested:L709-L720, _on_boss_curse_activated:L723-L731, _on_all_bosses_defeated:L734-L744, _on_stage_extract_requested:L747-L766, _on_continue_overtime_pressed:L769-L780, _try_trigger_level_up:L783-L810, _on_upgrade_selected:L813-L837, restart_game:L840-L923, _feed_minimap_state:L926-L1054
 ### scripts/tools/bake_skeleton_vat.gd (extends SceneTree)

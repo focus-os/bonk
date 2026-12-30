@@ -1,0 +1,1606 @@
+class_name WeaponPool
+extends Node3D
+
+signal weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int)
+signal weapon_fired(weapon_id: StringName)
+
+const MULTIMESH_CUSTOM_AABB := AABB(Vector3(-320.0, -40.0, -320.0), Vector3(640.0, 200.0, 640.0))
+
+const MAX_PROJ: int = 256
+const MAX_MELEE: int = 64
+const MAX_ORBIT: int = 64
+const MAX_AOE: int = 64
+const MAX_BEAM: int = 64
+const MAX_RICO: int = 64
+const MAX_SPARKS: int = 64
+
+const HIT_DEDUP_STRIDE: int = 8
+const MELEE_DEDUP_STRIDE: int = 16
+const ORBIT_HIT_COOLDOWN: float = 0.55
+const RICO_BOUNCE_RANGE: float = 16.0
+const CHAIN_JUMP_RANGE: float = 14.0
+const GROUND_DISC_LIFT_Y: float = 0.08
+const SKY_BOLT_HEIGHT: float = 20.0
+const MAX_SLOW_TRACK: int = 128
+const FROST_SLOW_DUR: float = 1.6
+
+const PROJ_KIND_FIRESTAFF: int = 0
+const PROJ_KIND_BOW: int = 1
+const AOE_KIND_FLAME: int = 0
+const AOE_KIND_FROST: int = 1
+const RICO_KIND_BONE: int = 0
+const RICO_KIND_REVOLVER: int = 1
+
+var _targeter: VerticalTargeter = VerticalTargeter.new()
+var _sim_time: float = 0.0
+var _initialized: bool = false
+var _last_player_pos: Vector3 = Vector3.ZERO
+var _has_last_player_pos: bool = false
+
+# 6 archetype MultiMeshes + 1 hit-spark MultiMesh.
+var _proj_mmi: MultiMeshInstance3D
+var _proj_mm: MultiMesh
+var _melee_mmi: MultiMeshInstance3D
+var _melee_mm: MultiMesh
+var _orbit_mmi: MultiMeshInstance3D
+var _orbit_mm: MultiMesh
+var _aoe_mmi: MultiMeshInstance3D
+var _aoe_mm: MultiMesh
+var _beam_mmi: MultiMeshInstance3D
+var _beam_mm: MultiMesh
+var _rico_mmi: MultiMeshInstance3D
+var _rico_mm: MultiMesh
+var _spark_mmi: MultiMeshInstance3D
+var _spark_mm: MultiMesh
+
+# KillAura visual (shown only when Aura weapon is equipped).
+var _aura_root: Node3D
+var _aura_quad: MeshInstance3D
+var _aura_rim: MeshInstance3D
+var _aura_rim_mat: ShaderMaterial
+var _aura_radius: float = 4.8
+var _aura_pulse: float = 0.0
+var _aura_equipped: bool = false
+
+# 1. Ballistic Projectile SoA (Firestaff, Bow).
+var _p_count: int = 0
+var _p_kind: PackedByteArray = PackedByteArray()
+var _p_pos_x: PackedFloat32Array = PackedFloat32Array()
+var _p_pos_y: PackedFloat32Array = PackedFloat32Array()
+var _p_pos_z: PackedFloat32Array = PackedFloat32Array()
+var _p_vel_x: PackedFloat32Array = PackedFloat32Array()
+var _p_vel_y: PackedFloat32Array = PackedFloat32Array()
+var _p_vel_z: PackedFloat32Array = PackedFloat32Array()
+var _p_life: PackedFloat32Array = PackedFloat32Array()
+var _p_dmg: PackedFloat32Array = PackedFloat32Array()
+var _p_size: PackedFloat32Array = PackedFloat32Array()
+var _p_aoe: PackedFloat32Array = PackedFloat32Array()
+var _p_kb: PackedFloat32Array = PackedFloat32Array()
+var _p_crit: PackedFloat32Array = PackedFloat32Array()
+var _p_cdmg: PackedFloat32Array = PackedFloat32Array()
+var _p_boss_mask: PackedInt32Array = PackedInt32Array()
+var _p_hit_uids: PackedInt32Array = PackedInt32Array()
+var _p_hit_head: PackedByteArray = PackedByteArray()
+
+# 2. Melee Arc SoA (Sword).
+var _m_count: int = 0
+var _m_pos_x: PackedFloat32Array = PackedFloat32Array()
+var _m_pos_y: PackedFloat32Array = PackedFloat32Array()
+var _m_pos_z: PackedFloat32Array = PackedFloat32Array()
+var _m_yaw: PackedFloat32Array = PackedFloat32Array()
+var _m_life: PackedFloat32Array = PackedFloat32Array()
+var _m_max_life: PackedFloat32Array = PackedFloat32Array()
+var _m_radius: PackedFloat32Array = PackedFloat32Array()
+var _m_dmg: PackedFloat32Array = PackedFloat32Array()
+var _m_kb: PackedFloat32Array = PackedFloat32Array()
+var _m_crit: PackedFloat32Array = PackedFloat32Array()
+var _m_cdmg: PackedFloat32Array = PackedFloat32Array()
+var _m_swing_dir: PackedFloat32Array = PackedFloat32Array()
+var _m_boss_mask: PackedInt32Array = PackedInt32Array()
+var _m_hit_uids: PackedInt32Array = PackedInt32Array()
+var _m_hit_head: PackedByteArray = PackedByteArray()
+
+# 3. Orbital SoA (Chunkers).
+var _o_count: int = 0
+var _o_angle: PackedFloat32Array = PackedFloat32Array()
+var _o_ang_spd: PackedFloat32Array = PackedFloat32Array()
+var _o_orbit_r: PackedFloat32Array = PackedFloat32Array()
+var _o_boulder_r: PackedFloat32Array = PackedFloat32Array()
+var _o_life: PackedFloat32Array = PackedFloat32Array()
+var _o_dmg: PackedFloat32Array = PackedFloat32Array()
+var _o_kb: PackedFloat32Array = PackedFloat32Array()
+var _o_crit: PackedFloat32Array = PackedFloat32Array()
+var _o_cdmg: PackedFloat32Array = PackedFloat32Array()
+var _o_boss_cd: PackedFloat32Array = PackedFloat32Array()
+var _o_hit_uids: PackedInt32Array = PackedInt32Array()
+var _o_hit_times: PackedFloat32Array = PackedFloat32Array()
+var _o_hit_head: PackedByteArray = PackedByteArray()
+
+# 4. Ground AoE & Trails SoA (Flamewalker, Frostwalker).
+var _a_count: int = 0
+var _a_kind: PackedByteArray = PackedByteArray()
+var _a_pos_x: PackedFloat32Array = PackedFloat32Array()
+var _a_pos_y: PackedFloat32Array = PackedFloat32Array()
+var _a_pos_z: PackedFloat32Array = PackedFloat32Array()
+var _a_nx: PackedFloat32Array = PackedFloat32Array()
+var _a_ny: PackedFloat32Array = PackedFloat32Array()
+var _a_nz: PackedFloat32Array = PackedFloat32Array()
+var _a_radius: PackedFloat32Array = PackedFloat32Array()
+var _a_life: PackedFloat32Array = PackedFloat32Array()
+var _a_max_life: PackedFloat32Array = PackedFloat32Array()
+var _a_tick_cd: PackedFloat32Array = PackedFloat32Array()
+var _a_tick_interval: PackedFloat32Array = PackedFloat32Array()
+var _a_dmg: PackedFloat32Array = PackedFloat32Array()
+var _a_kb: PackedFloat32Array = PackedFloat32Array()
+var _a_crit: PackedFloat32Array = PackedFloat32Array()
+var _a_cdmg: PackedFloat32Array = PackedFloat32Array()
+var _a_slow: PackedFloat32Array = PackedFloat32Array()
+
+# 5. Chain / Beam SoA (Lightning Staff).
+var _b_count: int = 0
+var _b_ax: PackedFloat32Array = PackedFloat32Array()
+var _b_ay: PackedFloat32Array = PackedFloat32Array()
+var _b_az: PackedFloat32Array = PackedFloat32Array()
+var _b_bx: PackedFloat32Array = PackedFloat32Array()
+var _b_by: PackedFloat32Array = PackedFloat32Array()
+var _b_bz: PackedFloat32Array = PackedFloat32Array()
+var _b_life: PackedFloat32Array = PackedFloat32Array()
+var _b_max_life: PackedFloat32Array = PackedFloat32Array()
+var _b_width: PackedFloat32Array = PackedFloat32Array()
+
+# 6. Ricochet SoA (Bone, Revolver).
+var _r_count: int = 0
+var _r_kind: PackedByteArray = PackedByteArray()
+var _r_pos_x: PackedFloat32Array = PackedFloat32Array()
+var _r_pos_y: PackedFloat32Array = PackedFloat32Array()
+var _r_pos_z: PackedFloat32Array = PackedFloat32Array()
+var _r_vel_x: PackedFloat32Array = PackedFloat32Array()
+var _r_vel_y: PackedFloat32Array = PackedFloat32Array()
+var _r_vel_z: PackedFloat32Array = PackedFloat32Array()
+var _r_speed: PackedFloat32Array = PackedFloat32Array()
+var _r_life: PackedFloat32Array = PackedFloat32Array()
+var _r_bounces_left: PackedInt32Array = PackedInt32Array()
+var _r_dmg: PackedFloat32Array = PackedFloat32Array()
+var _r_size: PackedFloat32Array = PackedFloat32Array()
+var _r_kb: PackedFloat32Array = PackedFloat32Array()
+var _r_crit: PackedFloat32Array = PackedFloat32Array()
+var _r_cdmg: PackedFloat32Array = PackedFloat32Array()
+var _r_spin: PackedFloat32Array = PackedFloat32Array()
+var _r_boss_mask: PackedInt32Array = PackedInt32Array()
+var _r_hit_uids: PackedInt32Array = PackedInt32Array()
+var _r_hit_head: PackedByteArray = PackedByteArray()
+
+# Hit-spark SoA (MAX_SPARKS = 64).
+var _s_count: int = 0
+var _s_pos_x: PackedFloat32Array = PackedFloat32Array()
+var _s_pos_y: PackedFloat32Array = PackedFloat32Array()
+var _s_pos_z: PackedFloat32Array = PackedFloat32Array()
+var _s_vel_x: PackedFloat32Array = PackedFloat32Array()
+var _s_vel_y: PackedFloat32Array = PackedFloat32Array()
+var _s_vel_z: PackedFloat32Array = PackedFloat32Array()
+var _s_life: PackedFloat32Array = PackedFloat32Array()
+var _s_max_life: PackedFloat32Array = PackedFloat32Array()
+var _s_r: PackedFloat32Array = PackedFloat32Array()
+var _s_g: PackedFloat32Array = PackedFloat32Array()
+var _s_b: PackedFloat32Array = PackedFloat32Array()
+
+# Scratch buffer for chain-beam dedup (zero heap alloc).
+var _chain_visited: PackedInt32Array = PackedInt32Array()
+
+# Lightweight non-invasive slow tracker for Frostwalker.
+var _slow_count: int = 0
+var _slow_uid: PackedInt32Array = PackedInt32Array()
+var _slow_hint_idx: PackedInt32Array = PackedInt32Array()
+var _slow_timer: PackedFloat32Array = PackedFloat32Array()
+var _slow_orig_speed: PackedFloat32Array = PackedFloat32Array()
+
+
+func _ready() -> void:
+	physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_ensure_initialized()
+
+
+func _ensure_initialized() -> void:
+	if _initialized:
+		return
+	_initialized = true
+	_allocate_buffers()
+	_build_multimeshes()
+	_build_aura_visual()
+
+
+func _allocate_buffers() -> void:
+	_p_kind.resize(MAX_PROJ)
+	_p_pos_x.resize(MAX_PROJ); _p_pos_y.resize(MAX_PROJ); _p_pos_z.resize(MAX_PROJ)
+	_p_vel_x.resize(MAX_PROJ); _p_vel_y.resize(MAX_PROJ); _p_vel_z.resize(MAX_PROJ)
+	_p_life.resize(MAX_PROJ); _p_dmg.resize(MAX_PROJ); _p_size.resize(MAX_PROJ)
+	_p_aoe.resize(MAX_PROJ); _p_kb.resize(MAX_PROJ)
+	_p_crit.resize(MAX_PROJ); _p_cdmg.resize(MAX_PROJ)
+	_p_boss_mask.resize(MAX_PROJ)
+	_p_hit_uids.resize(MAX_PROJ * HIT_DEDUP_STRIDE)
+	_p_hit_head.resize(MAX_PROJ)
+
+	_m_pos_x.resize(MAX_MELEE); _m_pos_y.resize(MAX_MELEE); _m_pos_z.resize(MAX_MELEE)
+	_m_yaw.resize(MAX_MELEE); _m_life.resize(MAX_MELEE); _m_max_life.resize(MAX_MELEE)
+	_m_radius.resize(MAX_MELEE); _m_dmg.resize(MAX_MELEE); _m_kb.resize(MAX_MELEE)
+	_m_crit.resize(MAX_MELEE); _m_cdmg.resize(MAX_MELEE); _m_swing_dir.resize(MAX_MELEE)
+	_m_boss_mask.resize(MAX_MELEE)
+	_m_hit_uids.resize(MAX_MELEE * MELEE_DEDUP_STRIDE)
+	_m_hit_head.resize(MAX_MELEE)
+
+	_o_angle.resize(MAX_ORBIT); _o_ang_spd.resize(MAX_ORBIT)
+	_o_orbit_r.resize(MAX_ORBIT); _o_boulder_r.resize(MAX_ORBIT)
+	_o_life.resize(MAX_ORBIT); _o_dmg.resize(MAX_ORBIT); _o_kb.resize(MAX_ORBIT)
+	_o_crit.resize(MAX_ORBIT); _o_cdmg.resize(MAX_ORBIT); _o_boss_cd.resize(MAX_ORBIT)
+	_o_hit_uids.resize(MAX_ORBIT * HIT_DEDUP_STRIDE)
+	_o_hit_times.resize(MAX_ORBIT * HIT_DEDUP_STRIDE)
+	_o_hit_head.resize(MAX_ORBIT)
+
+	_a_kind.resize(MAX_AOE)
+	_a_pos_x.resize(MAX_AOE); _a_pos_y.resize(MAX_AOE); _a_pos_z.resize(MAX_AOE)
+	_a_nx.resize(MAX_AOE); _a_ny.resize(MAX_AOE); _a_nz.resize(MAX_AOE)
+	_a_radius.resize(MAX_AOE); _a_life.resize(MAX_AOE); _a_max_life.resize(MAX_AOE)
+	_a_tick_cd.resize(MAX_AOE); _a_tick_interval.resize(MAX_AOE)
+	_a_dmg.resize(MAX_AOE); _a_kb.resize(MAX_AOE)
+	_a_crit.resize(MAX_AOE); _a_cdmg.resize(MAX_AOE); _a_slow.resize(MAX_AOE)
+
+	_b_ax.resize(MAX_BEAM); _b_ay.resize(MAX_BEAM); _b_az.resize(MAX_BEAM)
+	_b_bx.resize(MAX_BEAM); _b_by.resize(MAX_BEAM); _b_bz.resize(MAX_BEAM)
+	_b_life.resize(MAX_BEAM); _b_max_life.resize(MAX_BEAM); _b_width.resize(MAX_BEAM)
+
+	_r_kind.resize(MAX_RICO)
+	_r_pos_x.resize(MAX_RICO); _r_pos_y.resize(MAX_RICO); _r_pos_z.resize(MAX_RICO)
+	_r_vel_x.resize(MAX_RICO); _r_vel_y.resize(MAX_RICO); _r_vel_z.resize(MAX_RICO)
+	_r_speed.resize(MAX_RICO); _r_life.resize(MAX_RICO); _r_bounces_left.resize(MAX_RICO)
+	_r_dmg.resize(MAX_RICO); _r_size.resize(MAX_RICO); _r_kb.resize(MAX_RICO)
+	_r_crit.resize(MAX_RICO); _r_cdmg.resize(MAX_RICO); _r_spin.resize(MAX_RICO)
+	_r_boss_mask.resize(MAX_RICO)
+	_r_hit_uids.resize(MAX_RICO * HIT_DEDUP_STRIDE)
+	_r_hit_head.resize(MAX_RICO)
+
+	_s_pos_x.resize(MAX_SPARKS); _s_pos_y.resize(MAX_SPARKS); _s_pos_z.resize(MAX_SPARKS)
+	_s_vel_x.resize(MAX_SPARKS); _s_vel_y.resize(MAX_SPARKS); _s_vel_z.resize(MAX_SPARKS)
+	_s_life.resize(MAX_SPARKS); _s_max_life.resize(MAX_SPARKS)
+	_s_r.resize(MAX_SPARKS); _s_g.resize(MAX_SPARKS); _s_b.resize(MAX_SPARKS)
+
+	_chain_visited.resize(32)
+	_slow_uid.resize(MAX_SLOW_TRACK)
+	_slow_hint_idx.resize(MAX_SLOW_TRACK)
+	_slow_timer.resize(MAX_SLOW_TRACK)
+	_slow_orig_speed.resize(MAX_SLOW_TRACK)
+
+
+func _make_mmi(node_name: String, mesh: Mesh, max_count: int, mat: Material) -> Array:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = mesh
+	mm.instance_count = max_count
+	mm.visible_instance_count = 0
+	mm.custom_aabb = MULTIMESH_CUSTOM_AABB
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.visible = false
+	add_child(mmi)
+	return [mmi, mm]
+
+
+func _make_unshaded_mat(alpha: bool = false, double_sided: bool = false, additive: bool = false) -> StandardMaterial3D:
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.vertex_color_use_as_albedo = true
+	if alpha:
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	if double_sided:
+		mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if additive:
+		mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	return mat
+
+
+func _build_crescent_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 12
+	var half_arc: float = deg_to_rad(56.0)
+	var r_inner: float = 0.42
+	var r_outer: float = 1.0
+	for i: int in range(segs):
+		var t0: float = float(i) / float(segs)
+		var t1: float = float(i + 1) / float(segs)
+		var a0: float = lerpf(-half_arc, half_arc, t0)
+		var a1: float = lerpf(-half_arc, half_arc, t1)
+		var taper0: float = sin(t0 * PI)
+		var taper1: float = sin(t1 * PI)
+		var ri0: float = lerpf(r_outer * 0.92, r_inner, taper0)
+		var ri1: float = lerpf(r_outer * 0.92, r_inner, taper1)
+		var c0: float = sin(a0); var s0: float = -cos(a0)
+		var c1: float = sin(a1); var s1: float = -cos(a1)
+
+		var v_in0 := Vector3(c0 * ri0, 0.0, s0 * ri0)
+		var v_out0 := Vector3(c0 * r_outer, 0.0, s0 * r_outer)
+		var v_in1 := Vector3(c1 * ri1, 0.0, s1 * ri1)
+		var v_out1 := Vector3(c1 * r_outer, 0.0, s1 * r_outer)
+
+		var col_in := Color(1.0, 1.0, 1.0, 0.15)
+		var col_out := Color(1.0, 1.0, 1.0, 0.95)
+		st.set_color(col_in); st.add_vertex(v_in0)
+		st.set_color(col_out); st.add_vertex(v_out0)
+		st.set_color(col_out); st.add_vertex(v_out1)
+
+		st.set_color(col_in); st.add_vertex(v_in0)
+		st.set_color(col_out); st.add_vertex(v_out1)
+		st.set_color(col_in); st.add_vertex(v_in1)
+	return st.commit()
+
+
+func _build_ground_ring_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 20
+	var r_mid: float = 0.72
+	var r_outer: float = 1.0
+	var col_center := Color(1.0, 1.0, 1.0, 0.22)
+	var col_mid := Color(1.0, 1.0, 1.0, 0.42)
+	var col_edge := Color(1.0, 1.0, 1.0, 0.92)
+	var center := Vector3(0.0, 0.0, 0.0)
+	for i: int in range(segs):
+		var a0: float = float(i) / float(segs) * TAU
+		var a1: float = float(i + 1) / float(segs) * TAU
+		var c0: float = cos(a0); var s0: float = sin(a0)
+		var c1: float = cos(a1); var s1: float = sin(a1)
+		var m0 := Vector3(c0 * r_mid, 0.0, s0 * r_mid)
+		var m1 := Vector3(c1 * r_mid, 0.0, s1 * r_mid)
+		var o0 := Vector3(c0 * r_outer, 0.0, s0 * r_outer)
+		var o1 := Vector3(c1 * r_outer, 0.0, s1 * r_outer)
+		# Inner disc
+		st.set_color(col_center); st.add_vertex(center)
+		st.set_color(col_mid); st.add_vertex(m1)
+		st.set_color(col_mid); st.add_vertex(m0)
+		# Outer rim
+		st.set_color(col_mid); st.add_vertex(m0)
+		st.set_color(col_mid); st.add_vertex(m1)
+		st.set_color(col_edge); st.add_vertex(o1)
+		st.set_color(col_mid); st.add_vertex(m0)
+		st.set_color(col_edge); st.add_vertex(o1)
+		st.set_color(col_edge); st.add_vertex(o0)
+	return st.commit()
+
+
+func _build_beam_prism_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 6
+	var r: float = 0.5
+	for i: int in range(segs):
+		var a0: float = float(i) / float(segs) * TAU
+		var a1: float = float(i + 1) / float(segs) * TAU
+		var p00 := Vector3(cos(a0) * r, sin(a0) * r, 0.0)
+		var p10 := Vector3(cos(a1) * r, sin(a1) * r, 0.0)
+		var p11 := Vector3(cos(a1) * r, sin(a1) * r, 1.0)
+		var p01 := Vector3(cos(a0) * r, sin(a0) * r, 1.0)
+		st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
+		st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
+	return st.commit()
+
+
+func _build_multimeshes() -> void:
+	# 1. Ballistic Projectiles (Firestaff sphere & Bow elongated bolt)
+	var proj_mesh := SphereMesh.new()
+	proj_mesh.radius = 0.30
+	proj_mesh.height = 0.60
+	proj_mesh.radial_segments = 8
+	proj_mesh.rings = 5
+	var p_pair: Array = _make_mmi("ProjMultiMesh", proj_mesh, MAX_PROJ, _make_unshaded_mat(false, false, false))
+	_proj_mmi = p_pair[0]; _proj_mm = p_pair[1]
+
+	# 2. Melee Arcs (Sword crescent)
+	var m_pair: Array = _make_mmi("MeleeArcMultiMesh", _build_crescent_mesh(), MAX_MELEE, _make_unshaded_mat(true, true, true))
+	_melee_mmi = m_pair[0]; _melee_mm = m_pair[1]
+
+	# 3. Orbitals (Chunkers faceted boulders)
+	var orbit_mesh := SphereMesh.new()
+	orbit_mesh.radius = 0.55
+	orbit_mesh.height = 1.05
+	orbit_mesh.radial_segments = 6
+	orbit_mesh.rings = 4
+	var o_pair: Array = _make_mmi("OrbitalMultiMesh", orbit_mesh, MAX_ORBIT, _make_unshaded_mat(false, false, false))
+	_orbit_mmi = o_pair[0]; _orbit_mm = o_pair[1]
+
+	# 4. Ground AoE & Trails (Flamewalker, Frostwalker)
+	var a_pair: Array = _make_mmi("GroundAoEMultiMesh", _build_ground_ring_mesh(), MAX_AOE, _make_unshaded_mat(true, true, true))
+	_aoe_mmi = a_pair[0]; _aoe_mm = a_pair[1]
+
+	# 5. Chain & Beam (Lightning Staff)
+	var b_pair: Array = _make_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, _make_unshaded_mat(true, false, true))
+	_beam_mmi = b_pair[0]; _beam_mm = b_pair[1]
+
+	# 6. Ricochet (Bone, Revolver)
+	var rico_mesh := BoxMesh.new()
+	rico_mesh.size = Vector3(0.24, 0.16, 0.72)
+	var r_pair: Array = _make_mmi("RicochetMultiMesh", rico_mesh, MAX_RICO, _make_unshaded_mat(false, false, false))
+	_rico_mmi = r_pair[0]; _rico_mm = r_pair[1]
+
+	# Hit Sparks (MAX_SPARKS = 64)
+	var spark_mesh := SphereMesh.new()
+	spark_mesh.radius = 0.18
+	spark_mesh.height = 0.36
+	spark_mesh.radial_segments = 4
+	spark_mesh.rings = 2
+	var s_pair: Array = _make_mmi("HitSparkMultiMesh", spark_mesh, MAX_SPARKS, _make_unshaded_mat(true, false, true))
+	_spark_mmi = s_pair[0]; _spark_mm = s_pair[1]
+
+
+func _build_aura_visual() -> void:
+	_aura_root = Node3D.new()
+	_aura_root.name = "KillAuraVisual"
+	_aura_root.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_aura_root.visible = false
+	add_child(_aura_root)
+
+	var quad_mat := StandardMaterial3D.new()
+	quad_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	quad_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	quad_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	quad_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	quad_mat.albedo_texture = KillAura.build_pixel_ring_texture()
+	quad_mat.albedo_color = Color(1.0, 1.0, 1.0, 0.90)
+
+	_aura_quad = MeshInstance3D.new()
+	_aura_quad.mesh = KillAura.build_circle_quad_mesh()
+	_aura_quad.material_override = quad_mat
+	_aura_quad.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_aura_root.add_child(_aura_quad)
+
+	_aura_rim_mat = KillAura.build_wispy_rim_material()
+	_aura_rim = MeshInstance3D.new()
+	_aura_rim.mesh = KillAura.build_wispy_rim_mesh()
+	_aura_rim.material_override = _aura_rim_mat
+	_aura_rim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_aura_root.add_child(_aura_rim)
+
+
+func prepare_warmup() -> void:
+	_ensure_initialized()
+	var tiny := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.05), Vector3(0.0, -25.0, 0.0))
+	var mmis: Array[MultiMeshInstance3D] = [_proj_mmi, _melee_mmi, _orbit_mmi, _aoe_mmi, _beam_mmi, _rico_mmi, _spark_mmi]
+	for mmi: MultiMeshInstance3D in mmis:
+		mmi.multimesh.set_instance_transform(0, tiny)
+		mmi.multimesh.set_instance_color(0, Color.WHITE)
+		mmi.multimesh.visible_instance_count = 1
+		mmi.visible = true
+	_aura_root.visible = true
+	_aura_root.position = Vector3(0.0, -25.0, 0.0)
+
+
+func finish_warmup() -> void:
+	reset_pool()
+
+
+func reset_pool() -> void:
+	_ensure_initialized()
+	_p_count = 0
+	_m_count = 0
+	_o_count = 0
+	_a_count = 0
+	_b_count = 0
+	_r_count = 0
+	_s_count = 0
+	_slow_count = 0
+	_has_last_player_pos = false
+	_aura_equipped = false
+	_aura_pulse = 0.0
+	_sync_all_visibility()
+	if _aura_root != null:
+		_aura_root.visible = false
+
+
+func _sync_all_visibility() -> void:
+	_proj_mm.visible_instance_count = _p_count; _proj_mmi.visible = _p_count > 0
+	_melee_mm.visible_instance_count = _m_count; _melee_mmi.visible = _m_count > 0
+	_orbit_mm.visible_instance_count = _o_count; _orbit_mmi.visible = _o_count > 0
+	_aoe_mm.visible_instance_count = _a_count; _aoe_mmi.visible = _a_count > 0
+	_beam_mm.visible_instance_count = _b_count; _beam_mmi.visible = _b_count > 0
+	_rico_mm.visible_instance_count = _r_count; _rico_mmi.visible = _r_count > 0
+	_spark_mm.visible_instance_count = _s_count; _spark_mmi.visible = _s_count > 0
+
+
+static func _basis_from_up(up: Vector3, yaw: float) -> Basis:
+	var n: Vector3 = up.normalized()
+	var fwd := Vector3(-sin(yaw), 0.0, -cos(yaw))
+	var right: Vector3 = fwd.cross(n)
+	if right.length_squared() < 0.0001:
+		right = Vector3(1.0, 0.0, 0.0).cross(n)
+	right = right.normalized()
+	var aligned_fwd: Vector3 = n.cross(right).normalized()
+	return Basis(right, n, aligned_fwd)
+
+
+func sync_aura_visual(player_pos: Vector3, delta: float) -> void:
+	if _aura_root == null:
+		return
+	_aura_root.visible = _aura_equipped
+	if not _aura_equipped:
+		return
+	_aura_pulse = maxf(0.0, _aura_pulse - delta * 4.0)
+	var gy: float = TerrainMath.get_height(player_pos.x, player_pos.z)
+	var n: Vector3 = TerrainMath.get_normal(player_pos.x, player_pos.z)
+	_aura_root.position = Vector3(player_pos.x, gy + GROUND_DISC_LIFT_Y, player_pos.z)
+	var b: Basis = _basis_from_up(n, _sim_time * 0.35)
+	_aura_root.basis = b.scaled(Vector3(_aura_radius, 1.0, _aura_radius))
+	if _aura_rim_mat != null:
+		_aura_rim_mat.set_shader_parameter("pulse_boost", _aura_pulse)
+
+
+func step_weapons(
+	delta: float,
+	player_pos: Vector3,
+	_player_vel: Vector3,
+	cam: Camera3D,
+	build_mgr: BuildManager,
+	enemy_pool: EnemyPool,
+	boss_ctrl: ElderBarkBoss
+) -> void:
+	_ensure_initialized()
+	if delta <= 0.0 or build_mgr == null:
+		return
+	_sim_time += delta
+
+	var cam_fwd := Vector3(0.0, 0.0, -1.0)
+	if cam != null:
+		var cf: Vector3 = -cam.global_transform.basis.z
+		cf.y = 0.0
+		if cf.length_squared() > 0.0001:
+			cam_fwd = cf.normalized()
+
+	var move_dist: float = 0.0
+	if _has_last_player_pos:
+		var dx: float = player_pos.x - _last_player_pos.x
+		var dz: float = player_pos.z - _last_player_pos.z
+		move_dist = sqrt(dx * dx + dz * dz)
+	_last_player_pos = player_pos
+	_has_last_player_pos = true
+
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state if is_inside_tree() else null
+	_step_slows(delta, enemy_pool)
+
+	# Fire equipped weapons.
+	_aura_equipped = build_mgr.has_weapon(&"aura")
+	if _aura_equipped:
+		_aura_radius = build_mgr.get_weapon_effective_size(&"aura")
+
+	for wid: StringName in build_mgr.weapon_order:
+		var wdata: WeaponData = BuildCatalog.get_weapon(wid)
+		if wdata == null:
+			continue
+		var st: Dictionary = build_mgr.weapons[wid]
+		if wdata.stride_trigger_dist > 0.0:
+			var acc: float = float(st["stride_accum"]) + move_dist
+			if acc >= wdata.stride_trigger_dist:
+				acc = fmod(acc, wdata.stride_trigger_dist)
+				_fire_weapon(wid, wdata, st, player_pos, cam_fwd, build_mgr, enemy_pool, boss_ctrl, space)
+			st["stride_accum"] = acc
+		else:
+			var cd: float = float(st["cooldown_timer"]) - delta
+			if cd <= 0.0:
+				var fired: bool = _fire_weapon(wid, wdata, st, player_pos, cam_fwd, build_mgr, enemy_pool, boss_ctrl, space)
+				var eff_cd: float = build_mgr.get_weapon_effective_cooldown(wid)
+				st["cooldown_timer"] = eff_cd if fired else 0.10
+			else:
+				st["cooldown_timer"] = cd
+
+	# Step all 6 pools + sparks.
+	_step_projectiles(delta, build_mgr, enemy_pool, boss_ctrl)
+	_step_melee_arcs(delta, player_pos, build_mgr, enemy_pool, boss_ctrl)
+	_step_orbitals(delta, player_pos, build_mgr, enemy_pool, boss_ctrl)
+	_step_ground_aoes(delta, build_mgr, enemy_pool, boss_ctrl)
+	_step_beams(delta)
+	_step_ricochets(delta, build_mgr, enemy_pool, boss_ctrl)
+	_step_sparks(delta)
+
+	sync_aura_visual(player_pos, delta)
+	_sync_all_visibility()
+
+
+func _has_any_target(enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> bool:
+	if enemy_pool != null and enemy_pool.get_active_count() > 0:
+		return true
+	return boss_ctrl != null and boss_ctrl.is_any_alive()
+
+
+func _fire_weapon(
+	wid: StringName,
+	wdata: WeaponData,
+	st: Dictionary,
+	player_pos: Vector3,
+	cam_fwd: Vector3,
+	build_mgr: BuildManager,
+	enemy_pool: EnemyPool,
+	boss_ctrl: ElderBarkBoss,
+	space: PhysicsDirectSpaceState3D
+) -> bool:
+	var dmg: float = build_mgr.get_weapon_effective_damage(wid)
+	var size: float = build_mgr.get_weapon_effective_size(wid)
+	var proj_cnt: int = build_mgr.get_weapon_effective_proj_count(wid)
+	var bounces: int = build_mgr.get_weapon_effective_bounces(wid)
+	var dur: float = build_mgr.get_weapon_effective_duration(wid)
+	var spd: float = build_mgr.get_weapon_effective_proj_speed(wid)
+	var kb: float = build_mgr.get_weapon_effective_knockback(wid)
+	var extra_crit: float = float(st["extra_crit"])
+	var extra_cdmg: float = float(st["extra_crit_dmg"])
+
+	match wid:
+		&"sword":
+			var target_dir: Vector3 = _pick_aim_dir(player_pos, cam_fwd, wdata.max_range * size, false, enemy_pool, boss_ctrl, space)
+			var base_yaw: float = atan2(-target_dir.x, -target_dir.z)
+			var swing_sign: float = 1.0 if float(st["swing_phase"]) >= 0.0 else -1.0
+			st["swing_phase"] = -swing_sign
+			for k: int in range(proj_cnt):
+				var yaw_off: float = 0.0 if proj_cnt == 1 else (float(k) * TAU / float(proj_cnt))
+				_spawn_melee_arc(player_pos, base_yaw + yaw_off, wdata.max_range * size, dur, dmg, kb, extra_crit, extra_cdmg, swing_sign)
+			weapon_fired.emit(wid)
+			return true
+
+		&"firestaff", &"bow":
+			if not _has_any_target(enemy_pool, boss_ctrl):
+				return false
+			var aim_dir: Vector3 = _pick_aim_dir(player_pos, cam_fwd, wdata.max_range, wdata.needs_los, enemy_pool, boss_ctrl, space)
+			if aim_dir.length_squared() < 0.0001:
+				return false
+			var kind: int = PROJ_KIND_FIRESTAFF if wid == &"firestaff" else PROJ_KIND_BOW
+			var aoe_r: float = (wdata.aoe_radius * size) if kind == PROJ_KIND_FIRESTAFF else 0.0
+			var spread_rad: float = deg_to_rad(10.0)
+			for k: int in range(proj_cnt):
+				var off: float = 0.0 if proj_cnt == 1 else (float(k) - 0.5 * float(proj_cnt - 1)) * spread_rad
+				var d: Vector3 = aim_dir.rotated(Vector3.UP, off)
+				_spawn_projectile(kind, player_pos + Vector3(0.0, 1.15, 0.0), d, spd, dur, dmg, size, aoe_r, kb, extra_crit, extra_cdmg)
+			weapon_fired.emit(wid)
+			return true
+
+		&"chunkers":
+			var base_ang: float = _sim_time * 0.7
+			for k: int in range(proj_cnt):
+				var ang: float = base_ang + float(k) * (TAU / float(maxi(proj_cnt, 1)))
+				_spawn_orbital(ang, spd, 3.6 + 0.55 * size, 0.55 * size, dur, dmg, kb, extra_crit, extra_cdmg)
+			weapon_fired.emit(wid)
+			return true
+
+		&"aura":
+			_aura_radius = size
+			var hits: int = _apply_sphere_aoe(player_pos, size, dmg, kb, extra_crit, extra_cdmg, 0.0, build_mgr, enemy_pool, boss_ctrl, KillAura.COLOR_ICY_BLUE)
+			if hits > 0:
+				_aura_pulse = 1.0
+				weapon_fired.emit(wid)
+			return true
+
+		&"flamewalker":
+			for k: int in range(proj_cnt):
+				var ang: float = float(k) * (TAU / float(maxi(proj_cnt, 1))) + _sim_time
+				var r_off: float = 0.0 if proj_cnt == 1 else 0.85 * size
+				var pos := Vector3(player_pos.x + cos(ang) * r_off, player_pos.y, player_pos.z + sin(ang) * r_off)
+				_spawn_ground_aoe(AOE_KIND_FLAME, pos, size, dur, 0.35, dmg, kb, extra_crit, extra_cdmg, 0.0)
+			weapon_fired.emit(wid)
+			return true
+
+		&"frostwalker":
+			_spawn_ground_aoe(AOE_KIND_FROST, player_pos, size, maxf(dur, 0.45), maxf(dur, 0.45), dmg, kb, extra_crit, extra_cdmg, wdata.slow_frac)
+			_apply_sphere_aoe(player_pos, size, dmg, kb, extra_crit, extra_cdmg, wdata.slow_frac, build_mgr, enemy_pool, boss_ctrl, wdata.color)
+			weapon_fired.emit(wid)
+			return true
+
+		&"lightning_staff":
+			if not _has_any_target(enemy_pool, boss_ctrl):
+				return false
+			for _k: int in range(proj_cnt):
+				_fire_lightning_chain(player_pos, wdata.max_range, bounces, size, dmg, kb, extra_crit, extra_cdmg, build_mgr, enemy_pool, boss_ctrl)
+			weapon_fired.emit(wid)
+			return true
+
+		&"bone", &"revolver":
+			if not _has_any_target(enemy_pool, boss_ctrl):
+				return false
+			var aim_dir_r: Vector3 = _pick_aim_dir(player_pos, cam_fwd, wdata.max_range, wdata.needs_los, enemy_pool, boss_ctrl, space)
+			if aim_dir_r.length_squared() < 0.0001:
+				return false
+			var r_kind: int = RICO_KIND_BONE if wid == &"bone" else RICO_KIND_REVOLVER
+			var r_spread: float = deg_to_rad(8.0)
+			for k: int in range(proj_cnt):
+				var off_r: float = 0.0 if proj_cnt == 1 else (float(k) - 0.5 * float(proj_cnt - 1)) * r_spread
+				var dr: Vector3 = aim_dir_r.rotated(Vector3.UP, off_r)
+				_spawn_ricochet(r_kind, player_pos + Vector3(0.0, 1.15, 0.0), dr, spd, dur, bounces, dmg, size, kb, extra_crit, extra_cdmg)
+			weapon_fired.emit(wid)
+			return true
+
+	return false
+
+
+func _pick_aim_dir(
+	player_pos: Vector3,
+	cam_fwd: Vector3,
+	max_range: float,
+	needs_los: bool,
+	enemy_pool: EnemyPool,
+	boss_ctrl: ElderBarkBoss,
+	space: PhysicsDirectSpaceState3D
+) -> Vector3:
+	var best_idx: int = -1
+	if enemy_pool != null and enemy_pool.get_active_count() > 0:
+		best_idx = _targeter.find_target(player_pos, cam_fwd, max_range, enemy_pool, space, needs_los)
+	if best_idx >= 0:
+		var tx: float = enemy_pool.pos_x[best_idx] - player_pos.x
+		var ty: float = (enemy_pool.pos_y[best_idx] + 0.9) - (player_pos.y + 1.15)
+		var tz: float = enemy_pool.pos_z[best_idx] - player_pos.z
+		var d := Vector3(tx, ty, tz)
+		if d.length_squared() > 0.0001:
+			return d.normalized()
+
+	# Check alive Elder Bark bosses if no regular enemy target found.
+	if boss_ctrl != null and boss_ctrl.is_any_alive():
+		var best_dsq: float = max_range * max_range
+		var best_vec := Vector3.ZERO
+		for b: Dictionary in boss_ctrl._bosses:
+			if not bool(b["alive"]):
+				continue
+			var bp: Vector3 = b["pos"]
+			var v := Vector3(bp.x - player_pos.x, (bp.y + 2.0) - (player_pos.y + 1.15), bp.z - player_pos.z)
+			var dsq: float = v.x * v.x + v.z * v.z
+			if dsq < best_dsq and dsq > 0.0001:
+				best_dsq = dsq
+				best_vec = v
+		if best_vec.length_squared() > 0.0001:
+			return best_vec.normalized()
+
+	return cam_fwd if cam_fwd.length_squared() > 0.0001 else Vector3(0.0, 0.0, -1.0)
+
+
+func _spawn_projectile(
+	kind: int, pos: Vector3, dir: Vector3, speed: float, life: float,
+	dmg: float, size: float, aoe_r: float, kb: float, crit: float, cdmg: float
+) -> void:
+	if _p_count >= MAX_PROJ:
+		return
+	var i: int = _p_count
+	_p_count += 1
+	_p_kind[i] = kind
+	_p_pos_x[i] = pos.x; _p_pos_y[i] = pos.y; _p_pos_z[i] = pos.z
+	_p_vel_x[i] = dir.x * speed; _p_vel_y[i] = dir.y * speed; _p_vel_z[i] = dir.z * speed
+	_p_life[i] = life
+	_p_dmg[i] = dmg
+	_p_size[i] = size
+	_p_aoe[i] = aoe_r
+	_p_kb[i] = kb
+	_p_crit[i] = crit
+	_p_cdmg[i] = cdmg
+	_p_boss_mask[i] = 0
+	_p_hit_head[i] = 0
+	var base: int = i * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_p_hit_uids[base + k] = 0
+
+
+func _spawn_melee_arc(
+	pos: Vector3, yaw: float, radius: float, life: float,
+	dmg: float, kb: float, crit: float, cdmg: float, swing_dir: float
+) -> void:
+	if _m_count >= MAX_MELEE:
+		return
+	var i: int = _m_count
+	_m_count += 1
+	_m_pos_x[i] = pos.x; _m_pos_y[i] = pos.y + 1.05; _m_pos_z[i] = pos.z
+	_m_yaw[i] = yaw
+	_m_life[i] = life
+	_m_max_life[i] = maxf(life, 0.05)
+	_m_radius[i] = radius
+	_m_dmg[i] = dmg
+	_m_kb[i] = kb
+	_m_crit[i] = crit
+	_m_cdmg[i] = cdmg
+	_m_swing_dir[i] = swing_dir
+	_m_boss_mask[i] = 0
+	_m_hit_head[i] = 0
+	var base: int = i * MELEE_DEDUP_STRIDE
+	for k: int in range(MELEE_DEDUP_STRIDE):
+		_m_hit_uids[base + k] = 0
+
+
+func _spawn_orbital(
+	angle: float, ang_spd: float, orbit_r: float, boulder_r: float,
+	life: float, dmg: float, kb: float, crit: float, cdmg: float
+) -> void:
+	if _o_count >= MAX_ORBIT:
+		return
+	var i: int = _o_count
+	_o_count += 1
+	_o_angle[i] = angle
+	_o_ang_spd[i] = ang_spd
+	_o_orbit_r[i] = orbit_r
+	_o_boulder_r[i] = boulder_r
+	_o_life[i] = life
+	_o_dmg[i] = dmg
+	_o_kb[i] = kb
+	_o_crit[i] = crit
+	_o_cdmg[i] = cdmg
+	_o_boss_cd[i] = 0.0
+	_o_hit_head[i] = 0
+	var base: int = i * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_o_hit_uids[base + k] = 0
+		_o_hit_times[base + k] = 0.0
+
+
+func _spawn_ground_aoe(
+	kind: int, pos: Vector3, radius: float, life: float, tick_interval: float,
+	dmg: float, kb: float, crit: float, cdmg: float, slow: float
+) -> void:
+	if _a_count >= MAX_AOE:
+		return
+	var i: int = _a_count
+	_a_count += 1
+	var gy: float = TerrainMath.get_height(pos.x, pos.z)
+	var n: Vector3 = TerrainMath.get_normal(pos.x, pos.z)
+	_a_kind[i] = kind
+	_a_pos_x[i] = pos.x; _a_pos_y[i] = gy + GROUND_DISC_LIFT_Y; _a_pos_z[i] = pos.z
+	_a_nx[i] = n.x; _a_ny[i] = n.y; _a_nz[i] = n.z
+	_a_radius[i] = radius
+	_a_life[i] = life
+	_a_max_life[i] = maxf(life, 0.05)
+	_a_tick_cd[i] = 0.05 if kind == AOE_KIND_FLAME else 999.0
+	_a_tick_interval[i] = maxf(tick_interval, 0.1)
+	_a_dmg[i] = dmg
+	_a_kb[i] = kb
+	_a_crit[i] = crit
+	_a_cdmg[i] = cdmg
+	_a_slow[i] = slow
+
+
+func _spawn_beam(a: Vector3, b: Vector3, life: float, width: float) -> void:
+	if _b_count >= MAX_BEAM:
+		return
+	var i: int = _b_count
+	_b_count += 1
+	_b_ax[i] = a.x; _b_ay[i] = a.y; _b_az[i] = a.z
+	_b_bx[i] = b.x; _b_by[i] = b.y; _b_bz[i] = b.z
+	_b_life[i] = life
+	_b_max_life[i] = maxf(life, 0.05)
+	_b_width[i] = width
+
+
+func _spawn_ricochet(
+	kind: int, pos: Vector3, dir: Vector3, speed: float, life: float,
+	bounces: int, dmg: float, size: float, kb: float, crit: float, cdmg: float
+) -> void:
+	if _r_count >= MAX_RICO:
+		return
+	var i: int = _r_count
+	_r_count += 1
+	_r_kind[i] = kind
+	_r_pos_x[i] = pos.x; _r_pos_y[i] = pos.y; _r_pos_z[i] = pos.z
+	_r_vel_x[i] = dir.x * speed; _r_vel_y[i] = dir.y * speed; _r_vel_z[i] = dir.z * speed
+	_r_speed[i] = speed
+	_r_life[i] = life
+	_r_bounces_left[i] = bounces
+	_r_dmg[i] = dmg
+	_r_size[i] = size
+	_r_kb[i] = kb
+	_r_crit[i] = crit
+	_r_cdmg[i] = cdmg
+	_r_spin[i] = 0.0
+	_r_boss_mask[i] = 0
+	_r_hit_head[i] = 0
+	var base: int = i * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_r_hit_uids[base + k] = 0
+
+
+func _spawn_sparks(pos: Vector3, col: Color, count: int) -> void:
+	for k: int in range(count):
+		if _s_count >= MAX_SPARKS:
+			return
+		var i: int = _s_count
+		_s_count += 1
+		var ang: float = randf() * TAU
+		var spd: float = randf_range(3.5, 9.5)
+		_s_pos_x[i] = pos.x; _s_pos_y[i] = pos.y; _s_pos_z[i] = pos.z
+		_s_vel_x[i] = cos(ang) * spd
+		_s_vel_y[i] = randf_range(2.5, 7.0)
+		_s_vel_z[i] = sin(ang) * spd
+		_s_life[i] = randf_range(0.14, 0.26)
+		_s_max_life[i] = _s_life[i]
+		_s_r[i] = col.r; _s_g[i] = col.g; _s_b[i] = col.b
+
+
+func _has_uid(buf: PackedInt32Array, base: int, stride: int, uid: int) -> bool:
+	for k: int in range(stride):
+		if buf[base + k] == uid:
+			return true
+	return false
+
+
+func _record_uid(buf: PackedInt32Array, head_buf: PackedByteArray, idx: int, stride: int, uid: int) -> void:
+	var h: int = head_buf[idx]
+	buf[idx * stride + h] = uid
+	head_buf[idx] = (h + 1) % stride
+
+
+func _eval_and_apply_enemy_hit(
+	e_idx: int,
+	base_dmg: float,
+	extra_crit: float,
+	extra_cdmg: float,
+	dir_x: float,
+	dir_z: float,
+	kb: float,
+	slow_frac: float,
+	build_mgr: BuildManager,
+	enemy_pool: EnemyPool,
+	spark_col: Color
+) -> void:
+	var stats: PlayerStatsCache = build_mgr.stats
+	var is_elite: bool = enemy_pool.is_elite_or_miniboss(e_idx)
+	var cond: float = (1.0 + stats.get_stat(BuildTypes.StatId.ELITE_DMG)) if is_elite else 1.0
+	var hit: Dictionary = stats.calc_hit_damage(base_dmg, extra_crit, extra_cdmg, cond)
+	var dmg: float = float(hit["damage"])
+	var crits: int = int(hit["crits"])
+	var hp_pos := Vector3(enemy_pool.pos_x[e_idx], enemy_pool.pos_y[e_idx] + 1.0, enemy_pool.pos_z[e_idx])
+	var uid: int = enemy_pool.enemy_uid[e_idx]
+	var killed: bool = enemy_pool.damage_enemy(e_idx, dmg, dir_x, dir_z, kb)
+	if not killed and slow_frac > 0.0:
+		_apply_slow(uid, e_idx, slow_frac, FROST_SLOW_DUR, enemy_pool)
+	var heal: int = stats.roll_lifesteal_heal()
+	_spawn_sparks(hp_pos, spark_col, 2)
+	weapon_hit.emit(hp_pos, dmg, crits, heal)
+
+
+func _eval_and_apply_boss_hit(
+	boss_ctrl: ElderBarkBoss,
+	boss_pos: Vector3,
+	base_dmg: float,
+	extra_crit: float,
+	extra_cdmg: float,
+	kb_dir: Vector3,
+	kb: float,
+	build_mgr: BuildManager,
+	spark_col: Color,
+	sphere_r: float = 0.05
+) -> int:
+	var stats: PlayerStatsCache = build_mgr.stats
+	var cond: float = 1.0 + stats.get_stat(BuildTypes.StatId.ELITE_DMG)
+	var hit: Dictionary = stats.calc_hit_damage(base_dmg, extra_crit, extra_cdmg, cond)
+	var dmg: float = float(hit["damage"])
+	var crits: int = int(hit["crits"])
+	var res: Dictionary = boss_ctrl.damage_boss_in_sphere(boss_pos, sphere_r, dmg, kb_dir, kb)
+	var hits: int = int(res.get("hits", 0))
+	if hits > 0:
+		var hpos: Vector3 = res.get("hit_pos", boss_pos + Vector3(0.0, 2.0, 0.0))
+		var heal: int = stats.roll_lifesteal_heal()
+		_spawn_sparks(hpos, spark_col, 3)
+		weapon_hit.emit(hpos, dmg, crits, heal)
+	return hits
+
+
+func _apply_sphere_aoe(
+	center: Vector3,
+	radius: float,
+	base_dmg: float,
+	kb: float,
+	extra_crit: float,
+	extra_cdmg: float,
+	slow_frac: float,
+	build_mgr: BuildManager,
+	enemy_pool: EnemyPool,
+	boss_ctrl: ElderBarkBoss,
+	spark_col: Color
+) -> int:
+	var hits: int = 0
+	var r_sq: float = radius * radius
+	if enemy_pool != null:
+		var cnt: int = enemy_pool.get_active_count()
+		for i: int in range(cnt - 1, -1, -1):
+			var dx: float = enemy_pool.pos_x[i] - center.x
+			var dz: float = enemy_pool.pos_z[i] - center.z
+			var dsq: float = dx * dx + dz * dz
+			if dsq > r_sq:
+				continue
+			if absf(enemy_pool.pos_y[i] - center.y) > maxf(radius, 3.0):
+				continue
+			_eval_and_apply_enemy_hit(i, base_dmg, extra_crit, extra_cdmg, dx, dz, kb, slow_frac, build_mgr, enemy_pool, spark_col)
+			hits += 1
+	if boss_ctrl != null and boss_ctrl.is_any_alive():
+		hits += _eval_and_apply_boss_hit(boss_ctrl, center, base_dmg, extra_crit, extra_cdmg, Vector3.ZERO, kb, build_mgr, spark_col, radius)
+	return hits
+
+
+func _apply_slow(uid: int, hint_idx: int, slow_frac: float, dur: float, enemy_pool: EnemyPool) -> void:
+	for s: int in range(_slow_count):
+		if _slow_uid[s] == uid:
+			_slow_timer[s] = maxf(_slow_timer[s], dur)
+			return
+	if _slow_count >= MAX_SLOW_TRACK:
+		return
+	var s_idx: int = _slow_count
+	_slow_count += 1
+	var orig: float = enemy_pool.e_speed[hint_idx]
+	_slow_uid[s_idx] = uid
+	_slow_hint_idx[s_idx] = hint_idx
+	_slow_timer[s_idx] = dur
+	_slow_orig_speed[s_idx] = orig
+	enemy_pool.e_speed[hint_idx] = orig * (1.0 - clampf(slow_frac, 0.0, 0.8))
+
+
+func _step_slows(delta: float, enemy_pool: EnemyPool) -> void:
+	if _slow_count <= 0 or enemy_pool == null:
+		_slow_count = 0
+		return
+	var active: int = enemy_pool.get_active_count()
+	for s: int in range(_slow_count - 1, -1, -1):
+		_slow_timer[s] -= delta
+		if _slow_timer[s] <= 0.0:
+			var uid: int = _slow_uid[s]
+			var hint: int = _slow_hint_idx[s]
+			if hint >= 0 and hint < active and enemy_pool.enemy_uid[hint] == uid:
+				enemy_pool.e_speed[hint] = _slow_orig_speed[s]
+			else:
+				for j: int in range(active):
+					if enemy_pool.enemy_uid[j] == uid:
+						enemy_pool.e_speed[j] = _slow_orig_speed[s]
+						break
+			_slow_count -= 1
+			var last: int = _slow_count
+			if s < last:
+				_slow_uid[s] = _slow_uid[last]
+				_slow_hint_idx[s] = _slow_hint_idx[last]
+				_slow_timer[s] = _slow_timer[last]
+				_slow_orig_speed[s] = _slow_orig_speed[last]
+
+
+func _fire_lightning_chain(
+	player_pos: Vector3,
+	max_range: float,
+	bounces: int,
+	size: float,
+	base_dmg: float,
+	kb: float,
+	extra_crit: float,
+	extra_cdmg: float,
+	build_mgr: BuildManager,
+	enemy_pool: EnemyPool,
+	boss_ctrl: ElderBarkBoss
+) -> void:
+	var visited_count: int = 0
+	var max_hops: int = mini(1 + bounces, _chain_visited.size())
+	var origin: Vector3 = player_pos
+	var boss_mask: int = 0
+	var beam_col := Color(0.56, 0.88, 1.0, 1.0)
+	var width: float = 0.24 * size
+
+	for hop: int in range(max_hops):
+		var search_r: float = max_range if hop == 0 else CHAIN_JUMP_RANGE
+		var r_sq: float = search_r * search_r
+		var best_e: int = -1
+		var best_dsq: float = r_sq
+		var target_pos := Vector3.ZERO
+		var found_boss: int = -1
+
+		if enemy_pool != null:
+			var cnt: int = enemy_pool.get_active_count()
+			for i: int in range(cnt):
+				var uid: int = enemy_pool.enemy_uid[i]
+				var skip: bool = false
+				for v: int in range(visited_count):
+					if _chain_visited[v] == uid:
+						skip = true
+						break
+				if skip:
+					continue
+				var dx: float = enemy_pool.pos_x[i] - origin.x
+				var dz: float = enemy_pool.pos_z[i] - origin.z
+				var dsq: float = dx * dx + dz * dz
+				if dsq < best_dsq:
+					best_dsq = dsq
+					best_e = i
+
+		if best_e < 0 and boss_ctrl != null and boss_ctrl.is_any_alive():
+			var bi: int = 0
+			for b: Dictionary in boss_ctrl._bosses:
+				if bi < 31 and bool(b["alive"]) and (boss_mask & (1 << bi)) == 0:
+					var bp: Vector3 = b["pos"]
+					var dsq_b: float = (bp.x - origin.x) * (bp.x - origin.x) + (bp.z - origin.z) * (bp.z - origin.z)
+					if dsq_b < best_dsq:
+						best_dsq = dsq_b
+						found_boss = bi
+						target_pos = bp + Vector3(0.0, 2.0, 0.0)
+				bi += 1
+
+		if best_e >= 0:
+			var uid_hit: int = enemy_pool.enemy_uid[best_e]
+			if visited_count < _chain_visited.size():
+				_chain_visited[visited_count] = uid_hit
+				visited_count += 1
+			target_pos = Vector3(enemy_pool.pos_x[best_e], enemy_pool.pos_y[best_e] + 1.0, enemy_pool.pos_z[best_e])
+			if hop == 0:
+				_spawn_beam(target_pos + Vector3(0.0, SKY_BOLT_HEIGHT, 0.0), target_pos, 0.22, width * 1.4)
+			else:
+				_spawn_beam(origin, target_pos, 0.20, width)
+			_eval_and_apply_enemy_hit(best_e, base_dmg, extra_crit, extra_cdmg, target_pos.x - origin.x, target_pos.z - origin.z, kb, 0.0, build_mgr, enemy_pool, beam_col)
+			origin = target_pos
+		elif found_boss >= 0:
+			boss_mask |= (1 << found_boss)
+			if hop == 0:
+				_spawn_beam(target_pos + Vector3(0.0, SKY_BOLT_HEIGHT, 0.0), target_pos, 0.22, width * 1.4)
+			else:
+				_spawn_beam(origin, target_pos, 0.20, width)
+			var bp_raw: Vector3 = (boss_ctrl._bosses[found_boss] as Dictionary)["pos"]
+			_eval_and_apply_boss_hit(boss_ctrl, bp_raw, base_dmg, extra_crit, extra_cdmg, target_pos - origin, kb, build_mgr, beam_col)
+			origin = target_pos
+		else:
+			break
+
+
+func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
+	for i: int in range(_p_count - 1, -1, -1):
+		_p_life[i] -= delta
+		if _p_life[i] <= 0.0:
+			_pop_proj(i)
+			continue
+		_p_pos_x[i] += _p_vel_x[i] * delta
+		_p_pos_y[i] += _p_vel_y[i] * delta
+		_p_pos_z[i] += _p_vel_z[i] * delta
+
+		var px: float = _p_pos_x[i]; var py: float = _p_pos_y[i]; var pz: float = _p_pos_z[i]
+		var gy: float = TerrainMath.get_height(px, pz)
+		var kind: int = _p_kind[i]
+		var sz: float = _p_size[i]
+		var hit_r: float = 0.85 + 0.35 * sz
+		var hit_r_sq: float = hit_r * hit_r
+		var destroyed: bool = false
+
+		if py <= gy + 0.15:
+			if kind == PROJ_KIND_FIRESTAFF:
+				_apply_sphere_aoe(Vector3(px, gy, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14))
+			destroyed = true
+
+		if not destroyed and enemy_pool != null:
+			var base: int = i * HIT_DEDUP_STRIDE
+			var cnt: int = enemy_pool.get_active_count()
+			for e: int in range(cnt - 1, -1, -1):
+				var dx: float = enemy_pool.pos_x[e] - px
+				var dz: float = enemy_pool.pos_z[e] - pz
+				if dx * dx + dz * dz > hit_r_sq:
+					continue
+				if absf(enemy_pool.pos_y[e] + 0.9 - py) > 1.8:
+					continue
+				var uid: int = enemy_pool.enemy_uid[e]
+				if kind == PROJ_KIND_BOW and _has_uid(_p_hit_uids, base, HIT_DEDUP_STRIDE, uid):
+					continue
+				if kind == PROJ_KIND_FIRESTAFF:
+					_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14))
+					destroyed = true
+					break
+				else:
+					_record_uid(_p_hit_uids, _p_hit_head, i, HIT_DEDUP_STRIDE, uid)
+					_eval_and_apply_enemy_hit(e, _p_dmg[i], _p_crit[i], _p_cdmg[i], _p_vel_x[i], _p_vel_z[i], _p_kb[i], 0.0, build_mgr, enemy_pool, Color(0.76, 0.94, 0.42))
+
+		if not destroyed and boss_ctrl != null and boss_ctrl.is_any_alive():
+			var b_idx: int = 0
+			for b: Dictionary in boss_ctrl._bosses:
+				if b_idx < 31 and bool(b["alive"]) and (_p_boss_mask[i] & (1 << b_idx)) == 0:
+					var bp: Vector3 = b["pos"]
+					var br: float = ElderBarkBoss.HIT_RADIUS + hit_r
+					var dx_b: float = bp.x - px; var dz_b: float = bp.z - pz
+					if dx_b * dx_b + dz_b * dz_b <= br * br and py >= bp.y - 1.0 and py <= bp.y + ElderBarkBoss.HEIGHT_TOP + 1.0:
+						if kind == PROJ_KIND_FIRESTAFF:
+							_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14))
+							destroyed = true
+							break
+						else:
+							_p_boss_mask[i] |= (1 << b_idx)
+							_eval_and_apply_boss_hit(boss_ctrl, bp, _p_dmg[i], _p_crit[i], _p_cdmg[i], Vector3(_p_vel_x[i], 0.0, _p_vel_z[i]), _p_kb[i], build_mgr, Color(0.76, 0.94, 0.42))
+				b_idx += 1
+
+		if destroyed:
+			_pop_proj(i)
+
+	for i: int in range(_p_count):
+		var kind: int = _p_kind[i]
+		var sz: float = _p_size[i]
+		var pos := Vector3(_p_pos_x[i], _p_pos_y[i], _p_pos_z[i])
+		if kind == PROJ_KIND_FIRESTAFF:
+			_proj_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sz), pos))
+			_proj_mm.set_instance_color(i, Color(1.0, 0.46, 0.14, 1.0))
+		else:
+			var vel := Vector3(_p_vel_x[i], _p_vel_y[i], _p_vel_z[i])
+			var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
+			var b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.45 * sz, 0.45 * sz, 2.2 * sz))
+			_proj_mm.set_instance_transform(i, Transform3D(b, pos))
+			_proj_mm.set_instance_color(i, Color(0.78, 0.96, 0.46, 1.0))
+
+
+func _pop_proj(i: int) -> void:
+	_p_count -= 1
+	var last: int = _p_count
+	if i >= last:
+		return
+	_p_kind[i] = _p_kind[last]
+	_p_pos_x[i] = _p_pos_x[last]; _p_pos_y[i] = _p_pos_y[last]; _p_pos_z[i] = _p_pos_z[last]
+	_p_vel_x[i] = _p_vel_x[last]; _p_vel_y[i] = _p_vel_y[last]; _p_vel_z[i] = _p_vel_z[last]
+	_p_life[i] = _p_life[last]; _p_dmg[i] = _p_dmg[last]; _p_size[i] = _p_size[last]
+	_p_aoe[i] = _p_aoe[last]; _p_kb[i] = _p_kb[last]
+	_p_crit[i] = _p_crit[last]; _p_cdmg[i] = _p_cdmg[last]
+	_p_boss_mask[i] = _p_boss_mask[last]
+	_p_hit_head[i] = _p_hit_head[last]
+	var dst_b: int = i * HIT_DEDUP_STRIDE
+	var src_b: int = last * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_p_hit_uids[dst_b + k] = _p_hit_uids[src_b + k]
+
+
+func _step_melee_arcs(delta: float, player_pos: Vector3, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
+	const CONE_COS: float = 0.25 # ~75° half-angle wide cleave
+	for i: int in range(_m_count - 1, -1, -1):
+		_m_life[i] -= delta
+		if _m_life[i] <= 0.0:
+			_pop_melee(i)
+			continue
+		_m_pos_x[i] = player_pos.x
+		_m_pos_y[i] = player_pos.y + 1.05
+		_m_pos_z[i] = player_pos.z
+
+		var r: float = _m_radius[i]
+		var r_sq: float = r * r
+		var yaw: float = _m_yaw[i]
+		var fx: float = -sin(yaw); var fz: float = -cos(yaw)
+		var base: int = i * MELEE_DEDUP_STRIDE
+
+		if enemy_pool != null:
+			var cnt: int = enemy_pool.get_active_count()
+			for e: int in range(cnt - 1, -1, -1):
+				var dx: float = enemy_pool.pos_x[e] - player_pos.x
+				var dz: float = enemy_pool.pos_z[e] - player_pos.z
+				var dsq: float = dx * dx + dz * dz
+				if dsq > r_sq or absf(enemy_pool.pos_y[e] - player_pos.y) > 3.0:
+					continue
+				if dsq > 1.0:
+					var inv: float = 1.0 / sqrt(dsq)
+					if (dx * inv * fx + dz * inv * fz) < CONE_COS:
+						continue
+				var uid: int = enemy_pool.enemy_uid[e]
+				if _has_uid(_m_hit_uids, base, MELEE_DEDUP_STRIDE, uid):
+					continue
+				_record_uid(_m_hit_uids, _m_hit_head, i, MELEE_DEDUP_STRIDE, uid)
+				_eval_and_apply_enemy_hit(e, _m_dmg[i], _m_crit[i], _m_cdmg[i], dx, dz, _m_kb[i], 0.0, build_mgr, enemy_pool, Color(0.92, 0.96, 1.0))
+
+		if boss_ctrl != null and boss_ctrl.is_any_alive():
+			var b_idx: int = 0
+			for b: Dictionary in boss_ctrl._bosses:
+				if b_idx < 31 and bool(b["alive"]) and (_m_boss_mask[i] & (1 << b_idx)) == 0:
+					var bp: Vector3 = b["pos"]
+					var dx_b: float = bp.x - player_pos.x; var dz_b: float = bp.z - player_pos.z
+					var br: float = r + ElderBarkBoss.HIT_RADIUS
+					if dx_b * dx_b + dz_b * dz_b <= br * br and absf(bp.y - player_pos.y) <= 4.5:
+						_m_boss_mask[i] |= (1 << b_idx)
+						_eval_and_apply_boss_hit(boss_ctrl, bp, _m_dmg[i], _m_crit[i], _m_cdmg[i], Vector3(dx_b, 0.0, dz_b), _m_kb[i], build_mgr, Color(0.92, 0.96, 1.0))
+				b_idx += 1
+
+	for i: int in range(_m_count):
+		var prog: float = 1.0 - (_m_life[i] / _m_max_life[i])
+		var sweep_yaw: float = _m_yaw[i] + (prog - 0.5) * 0.95 * _m_swing_dir[i]
+		var r: float = _m_radius[i]
+		var alpha: float = clampf(1.0 - prog, 0.0, 1.0)
+		var b: Basis = Basis(Vector3.UP, sweep_yaw).scaled(Vector3(r, 1.0, r))
+		_melee_mm.set_instance_transform(i, Transform3D(b, Vector3(_m_pos_x[i], _m_pos_y[i], _m_pos_z[i])))
+		_melee_mm.set_instance_color(i, Color(0.88, 0.94, 1.0, alpha * 0.85))
+
+
+func _pop_melee(i: int) -> void:
+	_m_count -= 1
+	var last: int = _m_count
+	if i >= last:
+		return
+	_m_pos_x[i] = _m_pos_x[last]; _m_pos_y[i] = _m_pos_y[last]; _m_pos_z[i] = _m_pos_z[last]
+	_m_yaw[i] = _m_yaw[last]; _m_life[i] = _m_life[last]; _m_max_life[i] = _m_max_life[last]
+	_m_radius[i] = _m_radius[last]; _m_dmg[i] = _m_dmg[last]; _m_kb[i] = _m_kb[last]
+	_m_crit[i] = _m_crit[last]; _m_cdmg[i] = _m_cdmg[last]; _m_swing_dir[i] = _m_swing_dir[last]
+	_m_boss_mask[i] = _m_boss_mask[last]; _m_hit_head[i] = _m_hit_head[last]
+	var dst_b: int = i * MELEE_DEDUP_STRIDE
+	var src_b: int = last * MELEE_DEDUP_STRIDE
+	for k: int in range(MELEE_DEDUP_STRIDE):
+		_m_hit_uids[dst_b + k] = _m_hit_uids[src_b + k]
+
+
+func _step_orbitals(delta: float, player_pos: Vector3, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
+	for i: int in range(_o_count - 1, -1, -1):
+		_o_life[i] -= delta
+		if _o_life[i] <= 0.0:
+			_pop_orbital(i)
+			continue
+		_o_angle[i] += _o_ang_spd[i] * delta
+		_o_boss_cd[i] = maxf(0.0, _o_boss_cd[i] - delta)
+		var ox: float = player_pos.x + cos(_o_angle[i]) * _o_orbit_r[i]
+		var oz: float = player_pos.z + sin(_o_angle[i]) * _o_orbit_r[i]
+		var oy: float = TerrainMath.get_height(ox, oz) + 1.05
+		var br: float = _o_boulder_r[i] + 0.75
+		var br_sq: float = br * br
+		var base: int = i * HIT_DEDUP_STRIDE
+
+		if enemy_pool != null:
+			var cnt: int = enemy_pool.get_active_count()
+			for e: int in range(cnt - 1, -1, -1):
+				var dx: float = enemy_pool.pos_x[e] - ox
+				var dz: float = enemy_pool.pos_z[e] - oz
+				if dx * dx + dz * dz > br_sq or absf(enemy_pool.pos_y[e] + 0.9 - oy) > 2.2:
+					continue
+				var uid: int = enemy_pool.enemy_uid[e]
+				var blocked: bool = false
+				for k: int in range(HIT_DEDUP_STRIDE):
+					if _o_hit_uids[base + k] == uid and _sim_time < _o_hit_times[base + k]:
+						blocked = true
+						break
+				if blocked:
+					continue
+				var h: int = _o_hit_head[i]
+				_o_hit_uids[base + h] = uid
+				_o_hit_times[base + h] = _sim_time + ORBIT_HIT_COOLDOWN
+				_o_hit_head[i] = (h + 1) % HIT_DEDUP_STRIDE
+				_eval_and_apply_enemy_hit(e, _o_dmg[i], _o_crit[i], _o_cdmg[i], ox - player_pos.x, oz - player_pos.z, _o_kb[i], 0.0, build_mgr, enemy_pool, Color(0.76, 0.64, 0.50))
+
+		if _o_boss_cd[i] <= 0.0 and boss_ctrl != null and boss_ctrl.is_any_alive():
+			var hits: int = _eval_and_apply_boss_hit(boss_ctrl, Vector3(ox, oy, oz), _o_dmg[i], _o_crit[i], _o_cdmg[i], Vector3(ox - player_pos.x, 0.0, oz - player_pos.z), _o_kb[i], build_mgr, Color(0.76, 0.64, 0.50), _o_boulder_r[i])
+			if hits > 0:
+				_o_boss_cd[i] = ORBIT_HIT_COOLDOWN
+
+	for i: int in range(_o_count):
+		var ox: float = player_pos.x + cos(_o_angle[i]) * _o_orbit_r[i]
+		var oz: float = player_pos.z + sin(_o_angle[i]) * _o_orbit_r[i]
+		var oy: float = TerrainMath.get_height(ox, oz) + 1.05
+		var s: float = _o_boulder_r[i] / 0.55
+		var b: Basis = Basis(Vector3.UP, _o_angle[i] * 2.0).rotated(Vector3.RIGHT, _sim_time * 3.0).scaled(Vector3.ONE * s)
+		_orbit_mm.set_instance_transform(i, Transform3D(b, Vector3(ox, oy, oz)))
+		_orbit_mm.set_instance_color(i, Color(0.72, 0.62, 0.50, 1.0))
+
+
+func _pop_orbital(i: int) -> void:
+	_o_count -= 1
+	var last: int = _o_count
+	if i >= last:
+		return
+	_o_angle[i] = _o_angle[last]; _o_ang_spd[i] = _o_ang_spd[last]
+	_o_orbit_r[i] = _o_orbit_r[last]; _o_boulder_r[i] = _o_boulder_r[last]
+	_o_life[i] = _o_life[last]; _o_dmg[i] = _o_dmg[last]; _o_kb[i] = _o_kb[last]
+	_o_crit[i] = _o_crit[last]; _o_cdmg[i] = _o_cdmg[last]; _o_boss_cd[i] = _o_boss_cd[last]
+	_o_hit_head[i] = _o_hit_head[last]
+	var dst_b: int = i * HIT_DEDUP_STRIDE
+	var src_b: int = last * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_o_hit_uids[dst_b + k] = _o_hit_uids[src_b + k]
+		_o_hit_times[dst_b + k] = _o_hit_times[src_b + k]
+
+
+func _step_ground_aoes(delta: float, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
+	for i: int in range(_a_count - 1, -1, -1):
+		_a_life[i] -= delta
+		if _a_life[i] <= 0.0:
+			_pop_aoe(i)
+			continue
+		if _a_kind[i] == AOE_KIND_FLAME:
+			_a_tick_cd[i] -= delta
+			if _a_tick_cd[i] <= 0.0:
+				_a_tick_cd[i] = _a_tick_interval[i]
+				_apply_sphere_aoe(
+					Vector3(_a_pos_x[i], _a_pos_y[i], _a_pos_z[i]),
+					_a_radius[i], _a_dmg[i], _a_kb[i], _a_crit[i], _a_cdmg[i], _a_slow[i],
+					build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.42, 0.12)
+				)
+
+	for i: int in range(_a_count):
+		var prog: float = 1.0 - (_a_life[i] / _a_max_life[i])
+		var kind: int = _a_kind[i]
+		var r: float = _a_radius[i]
+		var alpha: float = clampf(1.0 - prog, 0.0, 1.0)
+		var col: Color
+		if kind == AOE_KIND_FLAME:
+			col = Color(1.0, 0.36 + 0.15 * sin(_sim_time * 12.0 + float(i)), 0.08, alpha * 0.65)
+		else:
+			r *= lerpf(0.25, 1.0, prog)
+			col = Color(0.42, 0.86, 1.0, alpha * 0.72)
+		var n := Vector3(_a_nx[i], _a_ny[i], _a_nz[i])
+		var b: Basis = _basis_from_up(n, 0.0).scaled(Vector3(r, 1.0, r))
+		_aoe_mm.set_instance_transform(i, Transform3D(b, Vector3(_a_pos_x[i], _a_pos_y[i], _a_pos_z[i])))
+		_aoe_mm.set_instance_color(i, col)
+
+
+func _pop_aoe(i: int) -> void:
+	_a_count -= 1
+	var last: int = _a_count
+	if i >= last:
+		return
+	_a_kind[i] = _a_kind[last]
+	_a_pos_x[i] = _a_pos_x[last]; _a_pos_y[i] = _a_pos_y[last]; _a_pos_z[i] = _a_pos_z[last]
+	_a_nx[i] = _a_nx[last]; _a_ny[i] = _a_ny[last]; _a_nz[i] = _a_nz[last]
+	_a_radius[i] = _a_radius[last]; _a_life[i] = _a_life[last]; _a_max_life[i] = _a_max_life[last]
+	_a_tick_cd[i] = _a_tick_cd[last]; _a_tick_interval[i] = _a_tick_interval[last]
+	_a_dmg[i] = _a_dmg[last]; _a_kb[i] = _a_kb[last]
+	_a_crit[i] = _a_crit[last]; _a_cdmg[i] = _a_cdmg[last]; _a_slow[i] = _a_slow[last]
+
+
+func _step_beams(delta: float) -> void:
+	for i: int in range(_b_count - 1, -1, -1):
+		_b_life[i] -= delta
+		if _b_life[i] <= 0.0:
+			_b_count -= 1
+			var last: int = _b_count
+			if i < last:
+				_b_ax[i] = _b_ax[last]; _b_ay[i] = _b_ay[last]; _b_az[i] = _b_az[last]
+				_b_bx[i] = _b_bx[last]; _b_by[i] = _b_by[last]; _b_bz[i] = _b_bz[last]
+				_b_life[i] = _b_life[last]; _b_max_life[i] = _b_max_life[last]; _b_width[i] = _b_width[last]
+
+	for i: int in range(_b_count):
+		var a := Vector3(_b_ax[i], _b_ay[i], _b_az[i])
+		var b := Vector3(_b_bx[i], _b_by[i], _b_bz[i])
+		var diff: Vector3 = b - a
+		var dist: float = diff.length()
+		if dist < 0.01:
+			continue
+		var z_axis: Vector3 = diff / dist
+		var ref_up: Vector3 = Vector3.UP if absf(z_axis.y) < 0.98 else Vector3.RIGHT
+		var x_axis: Vector3 = ref_up.cross(z_axis).normalized()
+		var y_axis: Vector3 = z_axis.cross(x_axis).normalized()
+		var alpha: float = clampf(_b_life[i] / _b_max_life[i], 0.0, 1.0)
+		var w: float = _b_width[i] * lerpf(0.35, 1.0, alpha)
+		var basis := Basis(x_axis * w, y_axis * w, z_axis * dist)
+		_beam_mm.set_instance_transform(i, Transform3D(basis, a))
+		_beam_mm.set_instance_color(i, Color(0.68, 0.94, 1.0, alpha))
+
+
+func _step_ricochets(delta: float, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
+	for i: int in range(_r_count - 1, -1, -1):
+		_r_life[i] -= delta
+		if _r_life[i] <= 0.0:
+			_pop_ricochet(i)
+			continue
+		_r_pos_x[i] += _r_vel_x[i] * delta
+		_r_pos_y[i] += _r_vel_y[i] * delta
+		_r_pos_z[i] += _r_vel_z[i] * delta
+		_r_spin[i] += delta * 14.0
+
+		var px: float = _r_pos_x[i]; var py: float = _r_pos_y[i]; var pz: float = _r_pos_z[i]
+		var hit_r: float = 0.85 + 0.25 * _r_size[i]
+		var hit_r_sq: float = hit_r * hit_r
+		var base: int = i * HIT_DEDUP_STRIDE
+		var hit_pos := Vector3(px, py, pz)
+		var did_hit: bool = false
+		var col: Color = Color(0.95, 0.92, 0.82) if _r_kind[i] == RICO_KIND_BONE else Color(1.0, 0.84, 0.36)
+
+		if enemy_pool != null:
+			var cnt: int = enemy_pool.get_active_count()
+			for e: int in range(cnt - 1, -1, -1):
+				var dx: float = enemy_pool.pos_x[e] - px
+				var dz: float = enemy_pool.pos_z[e] - pz
+				if dx * dx + dz * dz > hit_r_sq or absf(enemy_pool.pos_y[e] + 0.9 - py) > 1.8:
+					continue
+				var uid: int = enemy_pool.enemy_uid[e]
+				if _has_uid(_r_hit_uids, base, HIT_DEDUP_STRIDE, uid):
+					continue
+				_record_uid(_r_hit_uids, _r_hit_head, i, HIT_DEDUP_STRIDE, uid)
+				hit_pos = Vector3(enemy_pool.pos_x[e], enemy_pool.pos_y[e] + 1.0, enemy_pool.pos_z[e])
+				_eval_and_apply_enemy_hit(e, _r_dmg[i], _r_crit[i], _r_cdmg[i], _r_vel_x[i], _r_vel_z[i], _r_kb[i], 0.0, build_mgr, enemy_pool, col)
+				did_hit = true
+				break
+
+		if not did_hit and boss_ctrl != null and boss_ctrl.is_any_alive():
+			var b_idx: int = 0
+			for b: Dictionary in boss_ctrl._bosses:
+				if b_idx < 31 and bool(b["alive"]) and (_r_boss_mask[i] & (1 << b_idx)) == 0:
+					var bp: Vector3 = b["pos"]
+					var br: float = ElderBarkBoss.HIT_RADIUS + hit_r
+					if (bp.x - px) * (bp.x - px) + (bp.z - pz) * (bp.z - pz) <= br * br and py >= bp.y - 1.0 and py <= bp.y + ElderBarkBoss.HEIGHT_TOP + 1.0:
+						_r_boss_mask[i] |= (1 << b_idx)
+						hit_pos = bp + Vector3(0.0, 2.0, 0.0)
+						_eval_and_apply_boss_hit(boss_ctrl, bp, _r_dmg[i], _r_crit[i], _r_cdmg[i], Vector3(_r_vel_x[i], 0.0, _r_vel_z[i]), _r_kb[i], build_mgr, col)
+						did_hit = true
+						break
+				b_idx += 1
+
+		if did_hit:
+			if _r_bounces_left[i] > 0:
+				_r_bounces_left[i] -= 1
+				var next_dir: Vector3 = _find_ricochet_target_dir(hit_pos, base, _r_boss_mask[i], enemy_pool, boss_ctrl)
+				if next_dir.length_squared() > 0.0001:
+					_r_vel_x[i] = next_dir.x * _r_speed[i]
+					_r_vel_y[i] = next_dir.y * _r_speed[i]
+					_r_vel_z[i] = next_dir.z * _r_speed[i]
+					_r_life[i] = maxf(_r_life[i], 0.85)
+				else:
+					_pop_ricochet(i)
+			else:
+				_pop_ricochet(i)
+		elif py <= TerrainMath.get_height(px, pz) + 0.12:
+			_pop_ricochet(i)
+
+	for i: int in range(_r_count):
+		var pos := Vector3(_r_pos_x[i], _r_pos_y[i], _r_pos_z[i])
+		var sz: float = _r_size[i]
+		if _r_kind[i] == RICO_KIND_BONE:
+			var b: Basis = Basis(Vector3.UP, _r_spin[i]).rotated(Vector3.RIGHT, _r_spin[i] * 0.5).scaled(Vector3.ONE * sz)
+			_rico_mm.set_instance_transform(i, Transform3D(b, pos))
+			_rico_mm.set_instance_color(i, Color(0.95, 0.92, 0.82, 1.0))
+		else:
+			var vel := Vector3(_r_vel_x[i], _r_vel_y[i], _r_vel_z[i])
+			var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
+			var b2: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.5 * sz, 0.5 * sz, 1.35 * sz))
+			_rico_mm.set_instance_transform(i, Transform3D(b2, pos))
+			_rico_mm.set_instance_color(i, Color(1.0, 0.84, 0.34, 1.0))
+
+
+func _find_ricochet_target_dir(origin: Vector3, base: int, boss_mask: int, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> Vector3:
+	var best_dsq: float = RICO_BOUNCE_RANGE * RICO_BOUNCE_RANGE
+	var best_vec := Vector3.ZERO
+	if enemy_pool != null:
+		var cnt: int = enemy_pool.get_active_count()
+		for e: int in range(cnt):
+			var uid: int = enemy_pool.enemy_uid[e]
+			if _has_uid(_r_hit_uids, base, HIT_DEDUP_STRIDE, uid):
+				continue
+			var v := Vector3(enemy_pool.pos_x[e] - origin.x, (enemy_pool.pos_y[e] + 1.0) - origin.y, enemy_pool.pos_z[e] - origin.z)
+			var dsq: float = v.x * v.x + v.z * v.z
+			if dsq < best_dsq and dsq > 0.0001:
+				best_dsq = dsq
+				best_vec = v
+	if best_vec.length_squared() < 0.0001 and boss_ctrl != null and boss_ctrl.is_any_alive():
+		var bi: int = 0
+		for b: Dictionary in boss_ctrl._bosses:
+			if bi < 31 and bool(b["alive"]) and (boss_mask & (1 << bi)) == 0:
+				var bp: Vector3 = b["pos"]
+				var v2 := Vector3(bp.x - origin.x, (bp.y + 2.0) - origin.y, bp.z - origin.z)
+				var dsq2: float = v2.x * v2.x + v2.z * v2.z
+				if dsq2 < best_dsq and dsq2 > 0.0001:
+					best_dsq = dsq2
+					best_vec = v2
+			bi += 1
+	return best_vec.normalized() if best_vec.length_squared() > 0.0001 else Vector3.ZERO
+
+
+func _pop_ricochet(i: int) -> void:
+	_r_count -= 1
+	var last: int = _r_count
+	if i >= last:
+		return
+	_r_kind[i] = _r_kind[last]
+	_r_pos_x[i] = _r_pos_x[last]; _r_pos_y[i] = _r_pos_y[last]; _r_pos_z[i] = _r_pos_z[last]
+	_r_vel_x[i] = _r_vel_x[last]; _r_vel_y[i] = _r_vel_y[last]; _r_vel_z[i] = _r_vel_z[last]
+	_r_speed[i] = _r_speed[last]; _r_life[i] = _r_life[last]; _r_bounces_left[i] = _r_bounces_left[last]
+	_r_dmg[i] = _r_dmg[last]; _r_size[i] = _r_size[last]; _r_kb[i] = _r_kb[last]
+	_r_crit[i] = _r_crit[last]; _r_cdmg[i] = _r_cdmg[last]; _r_spin[i] = _r_spin[last]
+	_r_boss_mask[i] = _r_boss_mask[last]; _r_hit_head[i] = _r_hit_head[last]
+	var dst_b: int = i * HIT_DEDUP_STRIDE
+	var src_b: int = last * HIT_DEDUP_STRIDE
+	for k: int in range(HIT_DEDUP_STRIDE):
+		_r_hit_uids[dst_b + k] = _r_hit_uids[src_b + k]
+
+
+func _step_sparks(delta: float) -> void:
+	for i: int in range(_s_count - 1, -1, -1):
+		_s_life[i] -= delta
+		if _s_life[i] <= 0.0:
+			_s_count -= 1
+			var last: int = _s_count
+			if i < last:
+				_s_pos_x[i] = _s_pos_x[last]; _s_pos_y[i] = _s_pos_y[last]; _s_pos_z[i] = _s_pos_z[last]
+				_s_vel_x[i] = _s_vel_x[last]; _s_vel_y[i] = _s_vel_y[last]; _s_vel_z[i] = _s_vel_z[last]
+				_s_life[i] = _s_life[last]; _s_max_life[i] = _s_max_life[last]
+				_s_r[i] = _s_r[last]; _s_g[i] = _s_g[last]; _s_b[i] = _s_b[last]
+			continue
+		_s_vel_y[i] -= 18.0 * delta
+		_s_pos_x[i] += _s_vel_x[i] * delta
+		_s_pos_y[i] += _s_vel_y[i] * delta
+		_s_pos_z[i] += _s_vel_z[i] * delta
+
+	for i: int in range(_s_count):
+		var a: float = clampf(_s_life[i] / _s_max_life[i], 0.0, 1.0)
+		var b: Basis = Basis.IDENTITY.scaled(Vector3.ONE * lerpf(0.2, 1.0, a))
+		_spark_mm.set_instance_transform(i, Transform3D(b, Vector3(_s_pos_x[i], _s_pos_y[i], _s_pos_z[i])))
+		_spark_mm.set_instance_color(i, Color(_s_r[i], _s_g[i], _s_b[i], a))

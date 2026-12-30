@@ -9,14 +9,18 @@ const SHRINE_RADIUS: float = 3.2
 const SHRINE_CHARGE_TIME: float = 3.0
 const SHRINE_DECAY_RATE: float = 0.16
 
-const CHEST_BASE_COST: int = 25
-const CHEST_COST_STEP: int = 20
+const CHEST_BASE_COST: int = 30
+const CHEST_COST_STEP: int = 42
+const CHEST_COSTS: Array[int] = [30, 72, 115, 159, 206, 256, 309, 366, 427, 495, 569, 952]
+const CHEST_LATE_GROWTH: float = 1.2102
 const CHEST_INTERACT_RADIUS: float = 2.4
 const CHEST_LOCK_IN_TIME: float = 0.30
 const CHEST_LABEL_RANGE: float = 15.0
 
-const GOLD_DROP_MIN: int = 4
-const GOLD_DROP_MAX: int = 7
+const GOLD_DROP_MIN: int = 1
+const GOLD_DROP_MAX: int = 2
+const GOLD_DROP_ELITE: int = 12
+const GOLD_DROP_MINIBOSS: int = 40
 
 # Procedural placement constraints (zero hardcoded map coordinates).
 const MIN_DIST_FROM_SPAWN: float = 46.0
@@ -108,22 +112,25 @@ const SHRINE_BUFFS: Dictionary = {
 
 
 static func get_chest_cost(chests_opened: int) -> int:
-	return CHEST_BASE_COST + maxi(chests_opened, 0) * CHEST_COST_STEP
+	var n: int = maxi(chests_opened, 0)
+	if n < CHEST_COSTS.size():
+		return CHEST_COSTS[n]
+	return roundi(float(CHEST_COSTS[CHEST_COSTS.size() - 1]) * pow(CHEST_LATE_GROWTH, float(n - (CHEST_COSTS.size() - 1))))
 
 
-static func gold_per_kill(elapsed_time: float, rng: RandomNumberGenerator = null) -> int:
-	var bonus: int = 0
-	if elapsed_time >= 240.0:
-		bonus = 3
-	elif elapsed_time >= 120.0:
-		bonus = 2
-	elif elapsed_time >= 60.0:
-		bonus = 1
-	var lo: int = GOLD_DROP_MIN + bonus
-	var hi: int = GOLD_DROP_MAX + bonus
+static func gold_per_kill(
+	_elapsed_time: float,
+	rng: RandomNumberGenerator = null,
+	is_elite: bool = false,
+	is_miniboss: bool = false
+) -> int:
+	if is_miniboss:
+		return GOLD_DROP_MINIBOSS
+	if is_elite:
+		return GOLD_DROP_ELITE
 	if rng != null:
-		return rng.randi_range(lo, hi)
-	return randi_range(lo, hi)
+		return rng.randi_range(GOLD_DROP_MIN, GOLD_DROP_MAX)
+	return randi_range(GOLD_DROP_MIN, GOLD_DROP_MAX)
 
 
 static func get_shrine_buff(buff_id: String) -> Dictionary:
