@@ -11,6 +11,8 @@ signal upgrade_selected(upgrade_id: String)
 signal shrine_buff_selected(buff_id: String)
 signal mute_toggled(muted: bool)
 signal settings_closed()
+signal interact_pressed()
+signal continue_overtime_pressed()
 
 signal controls_scale_changed(scale: float)
 signal jump_held_changed(held: bool)
@@ -142,9 +144,14 @@ var _xp: int = 0
 var _xp_to_next: int = 35
 var _muted: bool = false
 var _game_over_active: bool = false
+var _stage_clear_active: bool = false
 var _level_up_active: bool = false
 var _modal_is_shrine: bool = false
 var _toast_timer: float = 0.0
+var _event_banner_timer: float = 0.0
+var _interact_active: bool = false
+var _interact_last_label: String = ""
+var _interact_last_accent := Color(1.0, 0.36, 0.26, 1.0)
 
 var _overlay: _ControlsOverlay
 var _xp_bar_root: Control
@@ -177,6 +184,13 @@ var _shrine_bar_fill: ColorRect
 var _shrine_bar_label: Label
 var _toast_panel: PanelContainer
 var _toast_label: Label
+var _event_banner_panel: PanelContainer
+var _event_banner_label: Label
+var _interact_button: Button
+var _stage_clear_root: Control
+var _stage_clear_stats_label: Label
+var _stage_clear_continue_button: Button
+var _stage_clear_replay_button: Button
 
 var _top_right_row: HBoxContainer
 var _mute_button: Button
@@ -305,6 +319,7 @@ func _ready() -> void:
 	_build_settings_overlay()
 	_build_level_up_overlay()
 	_build_game_over_overlay()
+	_build_stage_clear_overlay()
 
 	_layout_hud()
 	_update_stats_text()
@@ -664,7 +679,7 @@ func set_gold(amount: int) -> void:
 func set_shrine_progress(active: bool, progress: float) -> void:
 	if _shrine_bar_panel == null:
 		return
-	_shrine_bar_panel.visible = active and not _game_over_active and not _level_up_active
+	_shrine_bar_panel.visible = active and not _game_over_active and not _stage_clear_active and not _level_up_active
 	if active:
 		var clamped: float = clampf(progress, 0.0, 1.0)
 		if _shrine_bar_fill != null:
@@ -690,6 +705,50 @@ func hide_toast() -> void:
 	_toast_timer = 0.0
 	if _toast_panel != null:
 		_toast_panel.visible = false
+
+
+func show_event_banner(text: String, color: Color = Color(1.0, 0.36, 0.24), duration: float = 3.5) -> void:
+	if _event_banner_panel == null or _event_banner_label == null:
+		return
+	_event_banner_label.text = text
+	_event_banner_label.add_theme_color_override("font_color", color.lightened(0.32))
+	var sb := _event_banner_panel.get_theme_stylebox("panel") as StyleBoxFlat
+	if sb != null:
+		sb.border_color = Color(color.r, color.g, color.b, 0.94)
+		sb.bg_color = Color(color.r * 0.14, color.g * 0.10, color.b * 0.12, 0.92)
+	_event_banner_panel.visible = not _game_over_active and not _stage_clear_active
+	_event_banner_timer = maxf(duration, 0.3)
+	_layout_hud()
+
+
+func hide_event_banner() -> void:
+	_event_banner_timer = 0.0
+	if _event_banner_panel != null:
+		_event_banner_panel.visible = false
+
+
+func set_interact_prompt(active: bool, label: String = "", accent_color: Color = Color(1.0, 0.36, 0.26)) -> void:
+	var show_btn: bool = active and (label != "") and not _game_over_active and not _stage_clear_active and not _level_up_active and not _settings_open
+	var changed: bool = (show_btn != _interact_active) or (show_btn and label != _interact_last_label) or (show_btn and not accent_color.is_equal_approx(_interact_last_accent))
+	if not changed:
+		return
+	_interact_active = show_btn
+	_interact_last_label = label
+	_interact_last_accent = accent_color
+	if _interact_button == null:
+		return
+	_interact_button.visible = show_btn
+	if show_btn:
+		_interact_button.text = label
+		var sb_n := _interact_button.get_theme_stylebox("normal") as StyleBoxFlat
+		if sb_n != null:
+			sb_n.border_color = Color(accent_color.r, accent_color.g, accent_color.b, 0.96)
+			sb_n.bg_color = Color(accent_color.r * 0.22 + 0.05, accent_color.g * 0.18 + 0.05, accent_color.b * 0.20 + 0.07, 0.92)
+		var sb_p := _interact_button.get_theme_stylebox("pressed") as StyleBoxFlat
+		if sb_p != null:
+			sb_p.border_color = accent_color.lightened(0.28)
+			sb_p.bg_color = Color(accent_color.r * 0.48 + 0.08, accent_color.g * 0.40 + 0.08, accent_color.b * 0.42 + 0.10, 0.98)
+		_layout_hud()
 
 
 const REAR_ARC_SEGMENTS: int = 9
@@ -782,7 +841,7 @@ func set_miniboss_bar(
 ) -> void:
 	if _miniboss_bar_container == null:
 		return
-	var show_bar: bool = active and (not _game_over_active)
+	var show_bar: bool = active and (not _game_over_active) and (not _stage_clear_active)
 	if _miniboss_bar_container.visible != show_bar:
 		_miniboss_bar_container.visible = show_bar
 	if not show_bar:
@@ -808,10 +867,13 @@ func show_shrine_buff_modal(choices: Array[Dictionary]) -> void:
 
 
 func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: String, sub_text: String, header_color: Color) -> void:
+	if _game_over_active or _stage_clear_active:
+		return
 	if _settings_open:
 		close_settings()
 	_level_up_active = true
 	_modal_is_shrine = is_shrine
+	set_interact_prompt(false)
 	reset_touch_state()
 	if _shrine_bar_panel != null:
 		_shrine_bar_panel.visible = false
@@ -842,9 +904,9 @@ func hide_level_up() -> void:
 	_modal_is_shrine = false
 	if _level_up_root != null:
 		_level_up_root.visible = false
-	if _burst_button != null and not _game_over_active and not _settings_open:
+	if _burst_button != null and not _game_over_active and not _stage_clear_active and not _settings_open:
 		_burst_button.disabled = false
-	if _settings_button != null and not _game_over_active:
+	if _settings_button != null and not _game_over_active and not _stage_clear_active:
 		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
@@ -861,6 +923,8 @@ func show_game_over(final_kills: int) -> void:
 	_kills = final_kills
 	hide_level_up()
 	hide_toast()
+	hide_event_banner()
+	set_interact_prompt(false)
 	if _shrine_bar_panel != null:
 		_shrine_bar_panel.visible = false
 	reset_touch_state()
@@ -886,13 +950,63 @@ func hide_game_over() -> void:
 	_game_over_active = false
 	_damage_flash_timer = 0.0
 	hide_toast()
+	hide_event_banner()
 	if _shrine_bar_panel != null:
 		_shrine_bar_panel.visible = false
 	if _game_over_root != null:
 		_game_over_root.visible = false
-	if _burst_button != null and not _level_up_active and not _settings_open:
+	if _burst_button != null and not _level_up_active and not _stage_clear_active and not _settings_open:
 		_burst_button.disabled = false
-	if _settings_button != null and not _level_up_active:
+	if _settings_button != null and not _level_up_active and not _stage_clear_active:
+		_settings_button.disabled = false
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func show_stage_clear(stats: Dictionary) -> void:
+	if _settings_open:
+		close_settings()
+	_stage_clear_active = true
+	hide_level_up()
+	hide_toast()
+	hide_event_banner()
+	set_interact_prompt(false)
+	if _shrine_bar_panel != null:
+		_shrine_bar_panel.visible = false
+	if _miniboss_bar_container != null:
+		_miniboss_bar_container.visible = false
+	reset_touch_state()
+
+	var time_s: float = float(stats.get("time_sec", _run_time_sec))
+	var lv: int = int(stats.get("level", _level))
+	var kills_v: int = int(stats.get("kills", _kills))
+	var gold_v: int = int(stats.get("gold", _gold))
+	var curses_v: int = int(stats.get("boss_curses", 0))
+	if _stage_clear_stats_label != null:
+		_stage_clear_stats_label.text = "Time: %s  •  Level %d\nKills: %d  •  Gold: %dG\nBoss Curses Cleared: %d" % [
+			_format_time(time_s),
+			lv,
+			kills_v,
+			gold_v,
+			curses_v,
+		]
+	if _stage_clear_root != null:
+		_stage_clear_root.visible = true
+	if _burst_button != null:
+		_burst_button.disabled = true
+	if _settings_button != null:
+		_settings_button.disabled = true
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func hide_stage_clear() -> void:
+	_stage_clear_active = false
+	if _stage_clear_root != null:
+		_stage_clear_root.visible = false
+	if _burst_button != null and not _game_over_active and not _level_up_active and not _settings_open:
+		_burst_button.disabled = false
+	if _settings_button != null and not _game_over_active and not _level_up_active:
 		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
@@ -1267,6 +1381,73 @@ func _build_shrine_and_toast_hud() -> void:
 	_toast_panel.add_child(_toast_label)
 
 	add_child(_toast_panel)
+
+	_event_banner_panel = PanelContainer.new()
+	_event_banner_panel.name = "EventBanner"
+	_event_banner_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_banner_panel.visible = false
+
+	var eb_style := StyleBoxFlat.new()
+	eb_style.bg_color = Color(0.14, 0.06, 0.08, 0.92)
+	eb_style.border_color = Color(1.0, 0.34, 0.24, 0.94)
+	eb_style.set_border_width_all(2)
+	eb_style.set_corner_radius_all(12)
+	eb_style.content_margin_left = 22.0
+	eb_style.content_margin_right = 22.0
+	eb_style.content_margin_top = 8.0
+	eb_style.content_margin_bottom = 8.0
+	_event_banner_panel.add_theme_stylebox_override("panel", eb_style)
+
+	_event_banner_label = Label.new()
+	_event_banner_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_event_banner_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_event_banner_label.add_theme_font_size_override("font_size", 20)
+	_event_banner_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.80, 1.0))
+	_event_banner_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.92))
+	_event_banner_label.add_theme_constant_override("shadow_offset_x", 1)
+	_event_banner_label.add_theme_constant_override("shadow_offset_y", 1)
+	_event_banner_panel.add_child(_event_banner_label)
+
+	add_child(_event_banner_panel)
+
+	_interact_button = Button.new()
+	_interact_button.name = "InteractButton"
+	_interact_button.text = "INTERACT"
+	_interact_button.focus_mode = Control.FOCUS_NONE
+	_interact_button.visible = false
+	_interact_button.custom_minimum_size = Vector2(180.0, 52.0)
+	_interact_button.add_theme_font_size_override("font_size", 15)
+	_interact_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.98))
+	_interact_button.add_theme_color_override("font_hover_color", Color(1.0, 1.0, 1.0, 1.0))
+	_interact_button.add_theme_color_override("font_pressed_color", Color(1.0, 1.0, 1.0, 1.0))
+
+	var ib_normal := StyleBoxFlat.new()
+	ib_normal.bg_color = Color(0.24, 0.12, 0.14, 0.92)
+	ib_normal.border_color = Color(1.0, 0.34, 0.26, 0.96)
+	ib_normal.set_border_width_all(2)
+	ib_normal.set_corner_radius_all(24)
+	ib_normal.content_margin_left = 18.0
+	ib_normal.content_margin_right = 18.0
+	ib_normal.content_margin_top = 10.0
+	ib_normal.content_margin_bottom = 10.0
+
+	var ib_pressed := StyleBoxFlat.new()
+	ib_pressed.bg_color = Color(0.56, 0.20, 0.22, 0.98)
+	ib_pressed.border_color = Color(1.0, 0.62, 0.56, 1.0)
+	ib_pressed.set_border_width_all(2)
+	ib_pressed.set_corner_radius_all(24)
+	ib_pressed.content_margin_left = 18.0
+	ib_pressed.content_margin_right = 18.0
+	ib_pressed.content_margin_top = 10.0
+	ib_pressed.content_margin_bottom = 10.0
+
+	_interact_button.add_theme_stylebox_override("normal", ib_normal)
+	_interact_button.add_theme_stylebox_override("hover", ib_normal)
+	_interact_button.add_theme_stylebox_override("pressed", ib_pressed)
+	_interact_button.pressed.connect(func() -> void:
+		interact_pressed.emit()
+	)
+	add_child(_interact_button)
 
 
 func _build_top_right_buttons() -> void:
@@ -2033,6 +2214,106 @@ func _build_game_over_overlay() -> void:
 	add_child(_game_over_root)
 
 
+func _build_stage_clear_overlay() -> void:
+	_stage_clear_root = Control.new()
+	_stage_clear_root.name = "StageClearOverlay"
+	_stage_clear_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stage_clear_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_stage_clear_root.visible = false
+
+	var scrim := ColorRect.new()
+	scrim.color = Color(0.03, 0.06, 0.09, 0.72)
+	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_stage_clear_root.add_child(scrim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_stage_clear_root.add_child(center)
+
+	var card := PanelContainer.new()
+	card.custom_minimum_size = Vector2(440.0, 270.0)
+	var card_style := StyleBoxFlat.new()
+	card_style.bg_color = Color(0.06, 0.11, 0.15, 0.96)
+	card_style.set_corner_radius_all(18)
+	card_style.border_color = Color(0.32, 0.98, 0.88, 0.92)
+	card_style.set_border_width_all(2)
+	card_style.content_margin_left = 30.0
+	card_style.content_margin_right = 30.0
+	card_style.content_margin_top = 26.0
+	card_style.content_margin_bottom = 26.0
+	card.add_theme_stylebox_override("panel", card_style)
+
+	var vbox := VBoxContainer.new()
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	vbox.add_theme_constant_override("separation", 18)
+
+	var title := Label.new()
+	title.text = "STAGE 1 CLEAR!"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	title.add_theme_font_size_override("font_size", 34)
+	title.add_theme_color_override("font_color", Color(0.36, 1.0, 0.88, 1.0))
+	vbox.add_child(title)
+
+	_stage_clear_stats_label = Label.new()
+	_stage_clear_stats_label.text = "Time: 00:00  •  Level 1\nKills: 0  •  Gold: 0G\nBoss Curses Cleared: 0"
+	_stage_clear_stats_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_stage_clear_stats_label.add_theme_font_size_override("font_size", 20)
+	_stage_clear_stats_label.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 0.96))
+	vbox.add_child(_stage_clear_stats_label)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	btn_row.add_theme_constant_override("separation", 16)
+
+	_stage_clear_continue_button = Button.new()
+	_stage_clear_continue_button.name = "ContinueOvertimeButton"
+	_stage_clear_continue_button.text = "CONTINUE OVERTIME"
+	_stage_clear_continue_button.focus_mode = Control.FOCUS_NONE
+	_stage_clear_continue_button.custom_minimum_size = Vector2(210.0, 60.0)
+	_stage_clear_continue_button.add_theme_font_size_override("font_size", 17)
+	_stage_clear_continue_button.add_theme_color_override("font_color", Color(0.04, 0.10, 0.12, 1.0))
+	var cont_normal := StyleBoxFlat.new()
+	cont_normal.bg_color = Color(0.32, 0.96, 0.86, 0.96)
+	cont_normal.set_corner_radius_all(12)
+	var cont_pressed := StyleBoxFlat.new()
+	cont_pressed.bg_color = Color(0.56, 1.0, 0.94, 1.0)
+	cont_pressed.set_corner_radius_all(12)
+	_stage_clear_continue_button.add_theme_stylebox_override("normal", cont_normal)
+	_stage_clear_continue_button.add_theme_stylebox_override("hover", cont_normal)
+	_stage_clear_continue_button.add_theme_stylebox_override("pressed", cont_pressed)
+	_stage_clear_continue_button.pressed.connect(func() -> void:
+		continue_overtime_pressed.emit()
+	)
+	btn_row.add_child(_stage_clear_continue_button)
+
+	_stage_clear_replay_button = Button.new()
+	_stage_clear_replay_button.name = "PlayAgainButton"
+	_stage_clear_replay_button.text = "PLAY AGAIN"
+	_stage_clear_replay_button.focus_mode = Control.FOCUS_NONE
+	_stage_clear_replay_button.custom_minimum_size = Vector2(170.0, 60.0)
+	_stage_clear_replay_button.add_theme_font_size_override("font_size", 17)
+	_stage_clear_replay_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
+	var rep_normal := StyleBoxFlat.new()
+	rep_normal.bg_color = Color(0.96, 0.42, 0.20, 0.95)
+	rep_normal.set_corner_radius_all(12)
+	var rep_pressed := StyleBoxFlat.new()
+	rep_pressed.bg_color = Color(1.0, 0.56, 0.28, 1.0)
+	rep_pressed.set_corner_radius_all(12)
+	_stage_clear_replay_button.add_theme_stylebox_override("normal", rep_normal)
+	_stage_clear_replay_button.add_theme_stylebox_override("hover", rep_normal)
+	_stage_clear_replay_button.add_theme_stylebox_override("pressed", rep_pressed)
+	_stage_clear_replay_button.pressed.connect(func() -> void:
+		restart_requested.emit()
+	)
+	btn_row.add_child(_stage_clear_replay_button)
+
+	vbox.add_child(btn_row)
+	card.add_child(vbox)
+	center.add_child(card)
+	add_child(_stage_clear_root)
+
+
 func _layout_hud() -> void:
 	var vp_size: Vector2 = _get_viewport_size()
 	var insets: Vector4 = _get_safe_insets()
@@ -2080,11 +2361,21 @@ func _layout_hud() -> void:
 		_top_center_box.size = Vector2(box_w, center_min_h)
 		center_bottom = _top_center_box.position.y + _top_center_box.size.y
 
-	var shrine_bottom: float = maxf(stats_bottom, center_bottom)
+	var event_bottom: float = maxf(stats_bottom, center_bottom)
+	if _event_banner_panel != null:
+		var eb_size: Vector2 = _event_banner_panel.get_combined_minimum_size()
+		var eb_x: float = insets.x + (avail_w - eb_size.x) * 0.5
+		var eb_y: float = center_bottom + 8.0
+		_event_banner_panel.position = Vector2(eb_x, eb_y)
+		_event_banner_panel.size = eb_size
+		if _event_banner_panel.visible:
+			event_bottom = maxf(event_bottom, eb_y + eb_size.y)
+
+	var shrine_bottom: float = event_bottom
 	if _shrine_bar_panel != null:
 		var s_size: Vector2 = _shrine_bar_panel.get_combined_minimum_size()
 		var s_x: float = insets.x + (avail_w - s_size.x) * 0.5
-		var s_y: float = maxf(stats_bottom, center_bottom) + 20.0
+		var s_y: float = event_bottom + 14.0
 		_shrine_bar_panel.position = Vector2(s_x, s_y)
 		_shrine_bar_panel.size = s_size
 		shrine_bottom = s_y + s_size.y
@@ -2106,12 +2397,24 @@ func _layout_hud() -> void:
 		_top_right_row.size = row_size
 		top_right_bottom = _top_right_row.position.y + row_size.y
 
+	var minimap_bottom: float = top_right_bottom + 20.0
 	if _minimap_overlay != null:
 		var mm_sz: float = TouchLayoutManager.dp_clamped_cpx(_overlay, 120.0, 0.22, 0.27)
 		var mm_x: float = vp_size.x - insets.z - mm_sz - 14.0
 		var mm_y: float = top_right_bottom + 20.0
 		_minimap_overlay.position = Vector2(mm_x, mm_y)
 		_minimap_overlay.size = Vector2(mm_sz, mm_sz)
+		minimap_bottom = mm_y + mm_sz
+
+	if _interact_button != null:
+		var ib_sz: Vector2 = _interact_button.get_combined_minimum_size()
+		var jump_c: Vector2 = _get_jump_center(vp_size)
+		var slide_c: Vector2 = _get_slide_center(vp_size)
+		var cluster_top_y: float = minf(jump_c.y - get_jump_radius(), slide_c.y - get_slide_radius())
+		var ib_x: float = clampf(vp_size.x - insets.z - ib_sz.x - 24.0, vp_size.x * 0.50, vp_size.x - insets.z - ib_sz.x - 10.0)
+		var ib_y: float = maxf(cluster_top_y - ib_sz.y - 22.0, minimap_bottom + 14.0)
+		_interact_button.position = Vector2(ib_x, ib_y)
+		_interact_button.size = ib_sz
 
 	if _settings_panel != null:
 		var panel_w: float = clampf(avail_w * 0.42, 360.0, 440.0)
@@ -2144,7 +2447,7 @@ func _notification(what: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if _game_over_active or _level_up_active:
+	if _game_over_active or _stage_clear_active or _level_up_active:
 		return
 
 	if event is InputEventKey:
@@ -2184,6 +2487,9 @@ func _input(event: InputEvent) -> void:
 				_emit_slide_if_changed(_slide_id != -1 or _sticky_slide_active or _slide_key_held)
 				if _overlay != null:
 					_overlay.queue_redraw()
+			elif key_ev.pressed and (key_ev.keycode == KEY_F or key_ev.physical_keycode == KEY_F):
+				if _interact_active:
+					interact_pressed.emit()
 
 
 func _is_over_top_right_buttons(pos: Vector2) -> bool:
@@ -2192,8 +2498,14 @@ func _is_over_top_right_buttons(pos: Vector2) -> bool:
 	return Rect2(_top_right_row.position, _top_right_row.size).grow(8.0).has_point(pos)
 
 
+func _is_over_interact_button(pos: Vector2) -> bool:
+	if _interact_button == null or not _interact_button.visible:
+		return false
+	return Rect2(_interact_button.position, _interact_button.size).grow(10.0).has_point(pos)
+
+
 func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
-	if _is_over_top_right_buttons(pos):
+	if _is_over_top_right_buttons(pos) or _is_over_interact_button(pos):
 		return
 
 	var vp_size: Vector2 = _get_viewport_size()
@@ -2370,11 +2682,11 @@ func _process(delta: float) -> void:
 			_damage_flash_timer = maxf(_damage_flash_timer - delta, 0.0)
 			needs_redraw = true
 
-		if _tracked_player != null and _tracked_camera != null and not _game_over_active and not _level_up_active:
+		if _tracked_player != null and _tracked_camera != null and not _game_over_active and not _stage_clear_active and not _level_up_active:
 			needs_redraw = true
 			_update_spd_text(false)
 
-		if not _game_over_active and not _level_up_active:
+		if not _game_over_active and not _stage_clear_active and not _level_up_active:
 			if _joy_id == -1:
 				var kb_move: Vector2 = _read_keyboard_move()
 				_emit_move_if_changed(kb_move)
@@ -2390,6 +2702,11 @@ func _process(delta: float) -> void:
 			_toast_timer = maxf(_toast_timer - delta, 0.0)
 			if _toast_timer <= 0.0 and _toast_panel != null:
 				_toast_panel.visible = false
+		if _event_banner_timer > 0.0:
+			_event_banner_timer = maxf(_event_banner_timer - delta, 0.0)
+			if _event_banner_timer <= 0.0 and _event_banner_panel != null:
+				_event_banner_panel.visible = false
+				_layout_hud()
 	elif _speedline_ring != null and _speedline_ring.visible:
 		_speedline_ring.visible = false
 
@@ -2502,9 +2819,14 @@ func set_radar_frame_state(
 	miniboss_pos: Vector3 = Vector3.ZERO,
 	miniboss_active: bool = false,
 	super_gem_pos: PackedVector3Array = PackedVector3Array(),
-	super_gem_count: int = 0
+	super_gem_count: int = 0,
+	portal_state: int = -1
 ) -> void:
-	var hide_hud: bool = _settings_open or _game_over_active or _level_up_active
+	var hide_hud: bool = _settings_open or _game_over_active or _stage_clear_active or _level_up_active
+	if _interact_button != null:
+		var want_ib: bool = _interact_active and not hide_hud
+		if _interact_button.visible != want_ib:
+			_interact_button.visible = want_ib
 	if _edge_indicator_overlay != null:
 		_edge_indicator_overlay.visible = not hide_hud
 		if not hide_hud:
@@ -2518,7 +2840,8 @@ func set_radar_frame_state(
 				portal_valid,
 				portal_active,
 				miniboss_pos,
-				miniboss_active
+				miniboss_active,
+				portal_state
 			)
 	if _minimap_overlay != null:
 		_minimap_overlay.visible = not hide_hud
@@ -2543,7 +2866,8 @@ func set_radar_frame_state(
 				miniboss_pos,
 				miniboss_active,
 				super_gem_pos,
-				super_gem_count
+				super_gem_count,
+				portal_state
 			)
 
 

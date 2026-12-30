@@ -5,16 +5,36 @@ signal shrine_completed(shrine_index: int, world_pos: Vector3)
 signal shrine_progress_changed(active: bool, progress: float)
 signal chest_opened(chest_index: int, world_pos: Vector3, cost_paid: int)
 signal objectives_spawned(summary: Dictionary)
+signal boss_portal_discovered(world_pos: Vector3)
+signal boss_summon_requested(world_pos: Vector3)
+signal stage_extract_requested()
+signal boss_curse_activated(world_pos: Vector3)
+
+enum PortalState { HIDDEN, DISCOVERED, BOSS_ACTIVE, PORTAL_OPEN_OVERTIME }
 
 const SHRINE_RING_SHADER_PATH: String = "res://scripts/shaders/shrine_ring.gdshader"
 
 const SHRINE_COLOR_BEACON := Color(0.32, 0.96, 1.0, 0.44)
 const SHRINE_COLOR_CRYSTAL_ON := Color(0.35, 0.96, 1.0, 1.0)
 const SHRINE_COLOR_CRYSTAL_OFF := Color(0.34, 0.40, 0.44, 1.0)
+const CURSE_COLOR_CRYSTAL_ON := Color(1.0, 0.22, 0.24, 1.0)
+const PORTAL_COLOR_HIDDEN := Color(0.86, 0.16, 0.20, 0.30)
+const PORTAL_COLOR_DISCOVERED := Color(0.98, 0.24, 0.22, 0.48)
+const PORTAL_COLOR_BOSS := Color(1.0, 0.16, 0.18, 0.62)
+const PORTAL_COLOR_OVERTIME := Color(0.34, 0.98, 0.88, 0.68)
 const CHEST_COLOR_AFFORD := Color(1.0, 0.88, 0.28, 1.0)
 const CHEST_COLOR_LOCKED := Color(1.0, 0.48, 0.42, 1.0)
-const PORTAL_DORMANT_LABEL: String = "Boss Portal — Dormant"
-const PORTAL_ACTIVE_LABEL: String = "Boss Portal — Active"
+
+const PORTAL_HIDDEN_LABEL: String = "???"
+const PORTAL_DORMANT_LABEL: String = "Boss Portal — Ready"
+const PORTAL_ACTIVE_LABEL: String = "ELDER BARK SUMMONED"
+const PORTAL_OVERTIME_LABEL: String = "EXTRACTION PORTAL — READY"
+
+const PORTAL_HIDDEN_BEACON_DIST: float = 75.0
+const PORTAL_DISCOVER_DIST: float = 48.0
+const PORTAL_INTERACT_DIST: float = 7.5
+const BOSS_CURSE_SHRINE_COUNT: int = 2
+const CURSE_INTERACT_DIST: float = 6.5
 
 const SHRINE_DOME_RADIUS: float = 9.0
 const SHRINE_LEAVE_GRACE_SEC: float = 2.5
@@ -26,8 +46,10 @@ var spawner := ObjectiveSpawner.new()
 var _rng := RandomNumberGenerator.new()
 
 var _shrines: Array[Dictionary] = []
+var _curse_shrines: Array[Dictionary] = []
 var _chests: Array[Dictionary] = []
 var _boss_portal: Dictionary = {}
+var _portal_state: int = PortalState.HIDDEN
 var _chests_opened: int = 0
 var _active_shrine_idx: int = -1
 var _elapsed: float = 0.0
@@ -37,6 +59,8 @@ var _last_reported_active: bool = false
 # Shared low-draw-call materials (zero dynamic OmniLight3Ds).
 var _stone_mat: Material
 var _beacon_mat: ShaderMaterial
+var _portal_beacon_mat: ShaderMaterial
+var _curse_crystal_mat: StandardMaterial3D
 var _burst_ring_mat: StandardMaterial3D
 var _chest_wood_mat: Material
 var _chest_gleam_mat: StandardMaterial3D
@@ -44,6 +68,8 @@ var _portal_veil_mat: StandardMaterial3D
 var _shrine_ring_shader: Shader
 
 var _shrine_stone_mesh: ArrayMesh
+var _curse_pillar_mesh: ArrayMesh
+var _curse_diamond_mesh: ArrayMesh
 var _beacon_mesh: ArrayMesh
 var _ring_quad_mesh: PlaneMesh
 var _chest_base_mesh: ArrayMesh
@@ -55,6 +81,7 @@ var _burst_mesh: ArrayMesh
 var _spawned_root: Node3D
 var _burst_effects: Array[Dictionary] = []
 var _shrine_pillar_xforms: Array[Transform3D] = []
+var _curse_pillar_xforms: Array[Transform3D] = []
 var _chest_base_xforms: Array[Transform3D] = []
 
 
@@ -84,6 +111,14 @@ void fragment() {
 	_beacon_mat.shader = beacon_shader
 	_beacon_mat.set_shader_parameter("beacon_color", SHRINE_COLOR_BEACON)
 
+	_portal_beacon_mat = ShaderMaterial.new()
+	_portal_beacon_mat.shader = beacon_shader
+	_portal_beacon_mat.set_shader_parameter("beacon_color", PORTAL_COLOR_HIDDEN)
+
+	_curse_crystal_mat = StandardMaterial3D.new()
+	_curse_crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_curse_crystal_mat.albedo_color = CURSE_COLOR_CRYSTAL_ON
+
 	_chest_gleam_mat = StandardMaterial3D.new()
 	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_chest_gleam_mat.albedo_color = Color(1.0, 0.85, 0.25)
@@ -93,11 +128,13 @@ void fragment() {
 	_portal_veil_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_portal_veil_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_portal_veil_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_portal_veil_mat.albedo_color = Color(0.46, 0.34, 0.78, 0.28)
+	_portal_veil_mat.albedo_color = Color(0.76, 0.20, 0.24, 0.24)
 
 	_shrine_ring_shader = load(SHRINE_RING_SHADER_PATH) as Shader
 
 	_shrine_stone_mesh = _build_shrine_pillar_mesh()
+	_curse_pillar_mesh = _build_curse_pillar_mesh()
+	_curse_diamond_mesh = _build_diamond_mesh(0.38, 0.70)
 	_beacon_mesh = _build_beacon_mesh()
 	_ring_quad_mesh = PlaneMesh.new()
 	_ring_quad_mesh.size = Vector2(ObjectiveConfig.SHRINE_RADIUS * 2.0, ObjectiveConfig.SHRINE_RADIUS * 2.0)
@@ -128,6 +165,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		_rng.randomize()
 
 	_chests_opened = 0
+	_portal_state = PortalState.HIDDEN
 	_active_shrine_idx = -1
 	_last_reported_progress = -1.0
 	_last_reported_active = false
@@ -197,6 +235,31 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(spos.x, spos.z))
 		_spawn_shrine(si, spos)
 
+	# 2b) Spawn 2 Boss Curse Shrines on flat non-ramp tiles.
+	var curse_hits: Array[Dictionary] = spawner.sample_positions(
+		space_state,
+		arena,
+		player_spawn,
+		BOSS_CURSE_SHRINE_COUNT,
+		all_placed_2d,
+		_rng,
+		{
+			"min_dist_from_spawn": 38.0,
+			"min_dist_between": 40.0,
+			"clearance_radius": ObjectiveConfig.SHRINE_CLEARANCE_RADIUS,
+			"footprint_radius": ObjectiveConfig.SHRINE_FOOTPRINT_RADIUS,
+			"require_flat_tile": true,
+			"cliff_margin": 5.5,
+			"avoid_ramp_apron": true,
+			"max_attempts": 4200,
+		}
+	)
+	for ki: int in range(curse_hits.size()):
+		var kh: Dictionary = curse_hits[ki]
+		var kpos: Vector3 = kh["position"]
+		all_placed_2d.append(Vector2(kpos.x, kpos.z))
+		_spawn_curse_shrine(ki, kpos)
+
 	# 3) Spawn 18 Gold Chests spaced cleanly across the 504m arena on flat non-ramp tiles.
 	var chest_hits: Array[Dictionary] = spawner.sample_positions(
 		space_state,
@@ -223,11 +286,14 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		_spawn_chest(ci, cpos, player_spawn)
 
 	_build_static_batch("ShrinePillars", _shrine_stone_mesh, _stone_mat, _shrine_pillar_xforms)
+	_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, _stone_mat, _curse_pillar_xforms)
 	_build_static_batch("ChestBases", _chest_base_mesh, _chest_wood_mat, _chest_base_xforms)
 
 	var summary: Dictionary = {
 		"shrine_count": _shrines.size(),
 		"shrine_positions": get_shrine_positions(),
+		"curse_shrine_count": _curse_shrines.size(),
+		"curse_shrine_positions": get_curse_shrine_positions(),
 		"chest_count": _chests.size(),
 		"chest_positions": get_chest_positions(),
 		"portal_count": 1 if not _boss_portal.is_empty() else 0,
@@ -282,14 +348,26 @@ func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xfor
 
 func _clear_spawned() -> void:
 	_shrines.clear()
+	_curse_shrines.clear()
 	_chests.clear()
 	_boss_portal.clear()
+	_portal_state = PortalState.HIDDEN
 	_burst_effects.clear()
 	_shrine_pillar_xforms.clear()
+	_curse_pillar_xforms.clear()
 	_chest_base_xforms.clear()
 	if _spawned_root != null:
 		_spawned_root.queue_free()
 		_spawned_root = null
+
+
+func reset_state() -> void:
+	_clear_spawned()
+	_chests_opened = 0
+	_active_shrine_idx = -1
+	_last_reported_progress = -1.0
+	_last_reported_active = false
+	_elapsed = 0.0
 
 
 func get_shrine_positions() -> Array[Vector3]:
@@ -297,6 +375,22 @@ func get_shrine_positions() -> Array[Vector3]:
 	for s: Dictionary in _shrines:
 		out.append(s["position"] as Vector3)
 	return out
+
+
+func get_curse_shrine_positions() -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	for k: Dictionary in _curse_shrines:
+		out.append(k["position"] as Vector3)
+	return out
+
+
+func get_curse_shrine_state(index: int) -> Dictionary:
+	if index < 0 or index >= _curse_shrines.size():
+		return {}
+	return {
+		"position": _curse_shrines[index]["position"],
+		"used": bool(_curse_shrines[index]["used"]),
+	}
 
 
 func get_chest_positions() -> Array[Vector3]:
@@ -310,6 +404,14 @@ func get_boss_portal_position() -> Vector3:
 	if _boss_portal.is_empty():
 		return Vector3.ZERO
 	return _boss_portal["position"] as Vector3
+
+
+func is_boss_portal_discovered() -> bool:
+	return (not _boss_portal.is_empty()) and _portal_state != PortalState.HIDDEN
+
+
+func get_portal_state() -> int:
+	return _portal_state
 
 
 func get_current_chest_cost() -> int:
@@ -342,19 +444,188 @@ func get_chest_state(index: int) -> Dictionary:
 	}
 
 
+func _apply_portal_visual_state() -> void:
+	if _boss_portal.is_empty():
+		return
+	var lbl: Label3D = _boss_portal.get("label") as Label3D
+	var veil: MeshInstance3D = _boss_portal.get("veil") as MeshInstance3D
+	var beacon: MeshInstance3D = _boss_portal.get("beacon") as MeshInstance3D
+	var text: String = PORTAL_HIDDEN_LABEL
+	var lcol := Color(0.95, 0.52, 0.48, 0.92)
+	var vcol := PORTAL_COLOR_HIDDEN
+	var bcol := PORTAL_COLOR_HIDDEN
+	match _portal_state:
+		PortalState.HIDDEN:
+			text = PORTAL_HIDDEN_LABEL
+			lcol = Color(0.95, 0.48, 0.44, 0.85)
+			vcol = PORTAL_COLOR_HIDDEN
+			bcol = PORTAL_COLOR_HIDDEN
+		PortalState.DISCOVERED:
+			text = PORTAL_DORMANT_LABEL
+			lcol = Color(1.0, 0.46, 0.36, 0.96)
+			vcol = PORTAL_COLOR_DISCOVERED
+			bcol = PORTAL_COLOR_DISCOVERED
+		PortalState.BOSS_ACTIVE:
+			text = PORTAL_ACTIVE_LABEL
+			lcol = Color(1.0, 0.28, 0.26, 1.0)
+			vcol = PORTAL_COLOR_BOSS
+			bcol = PORTAL_COLOR_BOSS
+		PortalState.PORTAL_OPEN_OVERTIME:
+			text = PORTAL_OVERTIME_LABEL
+			lcol = Color(0.42, 1.0, 0.88, 1.0)
+			vcol = PORTAL_COLOR_OVERTIME
+			bcol = PORTAL_COLOR_OVERTIME
+	if lbl != null:
+		lbl.text = text
+		lbl.modulate = lcol
+	if veil != null and veil.material_override is StandardMaterial3D:
+		(veil.material_override as StandardMaterial3D).albedo_color = vcol
+	if _portal_beacon_mat != null:
+		_portal_beacon_mat.set_shader_parameter("beacon_color", bcol)
+	if beacon != null and _portal_state != PortalState.HIDDEN:
+		beacon.visible = true
+
+
+func force_discover_portal() -> void:
+	if _boss_portal.is_empty() or _portal_state != PortalState.HIDDEN:
+		return
+	_portal_state = PortalState.DISCOVERED
+	_boss_portal["active"] = false
+	_apply_portal_visual_state()
+	var ppos: Vector3 = _boss_portal["position"] as Vector3
+	_spawn_burst_ring(ppos, Color(1.0, 0.32, 0.28, 0.85), 9.0)
+	boss_portal_discovered.emit(ppos)
+
+
+func open_extraction_portal() -> void:
+	if _boss_portal.is_empty():
+		return
+	_portal_state = PortalState.PORTAL_OPEN_OVERTIME
+	_boss_portal["active"] = true
+	_apply_portal_visual_state()
+	var ppos: Vector3 = _boss_portal["position"] as Vector3
+	_spawn_burst_ring(ppos, Color(0.32, 0.98, 0.88, 0.92), 12.0)
+
+
+func interact_boss_portal() -> bool:
+	if _boss_portal.is_empty():
+		return false
+	var ppos: Vector3 = _boss_portal["position"] as Vector3
+	if _portal_state == PortalState.HIDDEN:
+		force_discover_portal()
+	if _portal_state == PortalState.DISCOVERED:
+		_portal_state = PortalState.BOSS_ACTIVE
+		_boss_portal["active"] = true
+		_apply_portal_visual_state()
+		_spawn_burst_ring(ppos, Color(1.0, 0.20, 0.22, 0.95), 14.0)
+		boss_summon_requested.emit(ppos)
+		return true
+	if _portal_state == PortalState.PORTAL_OPEN_OVERTIME:
+		_spawn_burst_ring(ppos, Color(0.32, 0.98, 0.88, 0.95), 10.0)
+		stage_extract_requested.emit()
+		return true
+	return false
+
+
 func set_boss_portal_active(active: bool) -> void:
 	if _boss_portal.is_empty():
 		return
 	_boss_portal["active"] = active
-	var lbl: Label3D = _boss_portal["label"] as Label3D
-	if lbl != null:
-		lbl.text = PORTAL_ACTIVE_LABEL if active else PORTAL_DORMANT_LABEL
-		lbl.modulate = Color(1.0, 0.56, 0.28) if active else Color(0.76, 0.78, 0.96)
-	var veil: MeshInstance3D = _boss_portal["veil"] as MeshInstance3D
-	if veil != null and veil.material_override is StandardMaterial3D:
-		(veil.material_override as StandardMaterial3D).albedo_color = (
-			Color(0.98, 0.36, 0.16, 0.52) if active else Color(0.46, 0.34, 0.78, 0.28)
-		)
+	if active:
+		if _portal_state < PortalState.BOSS_ACTIVE:
+			_portal_state = PortalState.BOSS_ACTIVE
+	elif _portal_state == PortalState.BOSS_ACTIVE:
+		_portal_state = PortalState.DISCOVERED
+	_apply_portal_visual_state()
+
+
+func get_active_interact_prompt(player_pos: Vector3) -> Dictionary:
+	if not _boss_portal.is_empty():
+		var ppos: Vector3 = _boss_portal["position"] as Vector3
+		var pd_sq: float = Vector2(player_pos.x - ppos.x, player_pos.z - ppos.z).length_squared()
+		if pd_sq <= (PORTAL_INTERACT_DIST * PORTAL_INTERACT_DIST):
+			if _portal_state == PortalState.DISCOVERED:
+				return {
+					"active": true,
+					"label": "SUMMON ELDER BARK",
+					"kind": "boss_portal",
+					"accent_color": Color(1.0, 0.28, 0.24, 1.0),
+				}
+			if _portal_state == PortalState.PORTAL_OPEN_OVERTIME:
+				return {
+					"active": true,
+					"label": "EXTRACT — STAGE CLEAR",
+					"kind": "extract_portal",
+					"accent_color": Color(0.30, 0.98, 0.88, 1.0),
+				}
+	for k: Dictionary in _curse_shrines:
+		if bool(k["used"]):
+			continue
+		var kpos: Vector3 = k["position"] as Vector3
+		var kd_sq: float = Vector2(player_pos.x - kpos.x, player_pos.z - kpos.z).length_squared()
+		if kd_sq <= (CURSE_INTERACT_DIST * CURSE_INTERACT_DIST):
+			return {
+				"active": true,
+				"label": "CURSE BOSS (+1 BOSS / +3 FREE CHESTS)",
+				"kind": "boss_curse",
+				"accent_color": Color(1.0, 0.22, 0.26, 1.0),
+			}
+	return {
+		"active": false,
+		"label": "",
+		"kind": "",
+		"accent_color": Color.WHITE,
+	}
+
+
+func trigger_active_interact(player_pos: Vector3) -> bool:
+	if not _boss_portal.is_empty():
+		var ppos: Vector3 = _boss_portal["position"] as Vector3
+		var pd_sq: float = Vector2(player_pos.x - ppos.x, player_pos.z - ppos.z).length_squared()
+		if pd_sq <= (PORTAL_INTERACT_DIST * PORTAL_INTERACT_DIST):
+			if _portal_state == PortalState.DISCOVERED or _portal_state == PortalState.PORTAL_OPEN_OVERTIME:
+				return interact_boss_portal()
+	for k: Dictionary in _curse_shrines:
+		if bool(k["used"]):
+			continue
+		var kpos: Vector3 = k["position"] as Vector3
+		var kd_sq: float = Vector2(player_pos.x - kpos.x, player_pos.z - kpos.z).length_squared()
+		if kd_sq <= (CURSE_INTERACT_DIST * CURSE_INTERACT_DIST):
+			k["used"] = true
+			var crystal: MeshInstance3D = k.get("crystal") as MeshInstance3D
+			if crystal != null:
+				crystal.visible = false
+			_spawn_burst_ring(kpos, Color(1.0, 0.22, 0.26, 0.92), 8.5)
+			boss_curse_activated.emit(kpos)
+			return true
+	return false
+
+
+func _spawn_curse_shrine(idx: int, pos: Vector3) -> void:
+	var root := Node3D.new()
+	root.name = "BossCurseShrine_%d" % idx
+	root.position = pos
+	_spawned_root.add_child(root)
+
+	var pillar_yaw: float = _rng.randf_range(0.0, TAU)
+	_curse_pillar_xforms.append(Transform3D(Basis.from_euler(Vector3(0.0, pillar_yaw, 0.0)), pos))
+
+	var crystal := MeshInstance3D.new()
+	crystal.name = "CurseCrystal"
+	crystal.mesh = _curse_diamond_mesh
+	crystal.material_override = _curse_crystal_mat
+	crystal.position = Vector3(0.0, 4.35, 0.0)
+	crystal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(crystal)
+
+	_curse_shrines.append({
+		"index": idx,
+		"node": root,
+		"position": pos,
+		"crystal": crystal,
+		"used": false,
+		"phase": float(idx) * 2.1,
+	})
 
 
 func _spawn_shrine(idx: int, pos: Vector3) -> void:
@@ -504,15 +775,24 @@ func _spawn_boss_portal(pos: Vector3, player_spawn: Vector3) -> void:
 	veil.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(veil)
 
+	var beacon := MeshInstance3D.new()
+	beacon.name = "PortalBeacon"
+	beacon.mesh = _beacon_mesh
+	beacon.material_override = _portal_beacon_mat
+	beacon.position = Vector3(0.0, 0.5, 0.0)
+	beacon.scale = Vector3(1.6, 1.2, 1.6)
+	beacon.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root.add_child(beacon)
+
 	var lbl := Label3D.new()
 	lbl.name = "PortalLabel"
-	lbl.text = PORTAL_DORMANT_LABEL
+	lbl.text = PORTAL_HIDDEN_LABEL
 	lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	lbl.no_depth_test = true
 	lbl.font_size = 38
 	lbl.outline_size = 9
 	lbl.pixel_size = 0.012
-	lbl.modulate = Color(0.76, 0.78, 0.96, 0.92)
+	lbl.modulate = Color(0.95, 0.48, 0.44, 0.85)
 	lbl.outline_modulate = Color(0.04, 0.03, 0.08, 0.92)
 	lbl.position = Vector3(0.0, 6.45, 0.0)
 	root.add_child(lbl)
@@ -521,9 +801,11 @@ func _spawn_boss_portal(pos: Vector3, player_spawn: Vector3) -> void:
 		"node": root,
 		"position": pos,
 		"veil": veil,
+		"beacon": beacon,
 		"label": lbl,
 		"active": false,
 	}
+	_apply_portal_visual_state()
 
 
 func step_objectives(
@@ -535,9 +817,21 @@ func step_objectives(
 ) -> void:
 	_elapsed += dt
 	_step_shrines(dt, player_pos, player_alive, player_horiz_speed)
+	_step_curse_shrines()
 	_step_chests(dt, player_pos, run_gold, player_alive)
 	_step_portal(dt, player_pos)
 	_step_bursts(dt)
+
+
+func _step_curse_shrines() -> void:
+	for k: Dictionary in _curse_shrines:
+		if bool(k["used"]):
+			continue
+		var crystal: MeshInstance3D = k.get("crystal") as MeshInstance3D
+		if crystal != null and crystal.visible:
+			var ph: float = float(k["phase"])
+			crystal.position.y = 4.35 + sin(_elapsed * 2.8 + ph) * 0.24
+			crystal.rotation.y = _elapsed * 1.6 + ph
 
 
 func _step_shrines(
@@ -680,19 +974,40 @@ func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: b
 func _step_portal(_dt: float, player_pos: Vector3) -> void:
 	if _boss_portal.is_empty():
 		return
-	var veil: MeshInstance3D = _boss_portal["veil"] as MeshInstance3D
-	var active: bool = bool(_boss_portal["active"])
-	if veil != null and veil.material_override is StandardMaterial3D:
-		var pulse: float = 0.82 + 0.18 * sin(_elapsed * (4.2 if active else 1.7))
-		var base_a: float = 0.52 if active else 0.25
-		var base_col: Color = Color(0.98, 0.36, 0.16) if active else Color(0.46, 0.34, 0.78)
-		(veil.material_override as StandardMaterial3D).albedo_color = Color(base_col.r, base_col.g, base_col.b, base_a * pulse)
+	var ppos: Vector3 = _boss_portal["position"] as Vector3
+	var d_sq: float = Vector2(player_pos.x - ppos.x, player_pos.z - ppos.z).length_squared()
+	if _portal_state == PortalState.HIDDEN and d_sq <= (PORTAL_DISCOVER_DIST * PORTAL_DISCOVER_DIST):
+		force_discover_portal()
 
-	var lbl: Label3D = _boss_portal["label"] as Label3D
+	var veil: MeshInstance3D = _boss_portal.get("veil") as MeshInstance3D
+	var beacon: MeshInstance3D = _boss_portal.get("beacon") as MeshInstance3D
+	var base_col: Color = PORTAL_COLOR_HIDDEN
+	var pulse_spd: float = 1.6
+	match _portal_state:
+		PortalState.HIDDEN:
+			base_col = PORTAL_COLOR_HIDDEN
+			pulse_spd = 1.6
+		PortalState.DISCOVERED:
+			base_col = PORTAL_COLOR_DISCOVERED
+			pulse_spd = 2.6
+		PortalState.BOSS_ACTIVE:
+			base_col = PORTAL_COLOR_BOSS
+			pulse_spd = 4.5
+		PortalState.PORTAL_OPEN_OVERTIME:
+			base_col = PORTAL_COLOR_OVERTIME
+			pulse_spd = 5.2
+
+	var pulse: float = 0.80 + 0.20 * sin(_elapsed * pulse_spd)
+	if veil != null and veil.material_override is StandardMaterial3D:
+		(veil.material_override as StandardMaterial3D).albedo_color = Color(base_col.r, base_col.g, base_col.b, base_col.a * pulse)
+	if beacon != null:
+		beacon.visible = (_portal_state != PortalState.HIDDEN) or (d_sq <= (PORTAL_HIDDEN_BEACON_DIST * PORTAL_HIDDEN_BEACON_DIST))
+	if _portal_beacon_mat != null:
+		_portal_beacon_mat.set_shader_parameter("beacon_color", Color(base_col.r, base_col.g, base_col.b, base_col.a * pulse))
+
+	var lbl: Label3D = _boss_portal.get("label") as Label3D
 	if lbl != null:
-		var ppos: Vector3 = _boss_portal["position"]
-		var d_sq: float = Vector2(player_pos.x - ppos.x, player_pos.z - ppos.z).length_squared()
-		lbl.visible = active or d_sq <= (48.0 * 48.0)
+		lbl.visible = (_portal_state >= PortalState.BOSS_ACTIVE) or (d_sq <= (PORTAL_DISCOVER_DIST * PORTAL_DISCOVER_DIST))
 
 
 func _spawn_burst_ring(world_pos: Vector3, color: Color, max_radius: float) -> void:
@@ -769,6 +1084,31 @@ func _build_shrine_pillar_mesh() -> ArrayMesh:
 
 	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 2.92, 0.0), Vector3(1.32, 0.28, 1.32), stone_uv2, stone_light)
 	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 3.20, 0.0), Vector3(0.84, 0.16, 0.84), stone_uv2, stone_dark)
+
+	return st.commit()
+
+
+func _build_curse_pillar_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.SHRINE_CARVED_STONE)
+	var rune_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.RUNE_ACCENT)
+
+	var crimson_dark := Color(0.56, 0.18, 0.18)
+	var crimson_mid := Color(0.76, 0.26, 0.24)
+	var crimson_light := Color(0.92, 0.36, 0.32)
+	var rune_hot := Color(1.08, 0.22, 0.22)
+
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(2.16, 0.30, 2.16), stone_uv2, crimson_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.30, 0.0), Vector3(1.60, 0.28, 1.60), stone_uv2, crimson_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.58, 0.0), Vector3(0.94, 2.72, 0.94), stone_uv2, crimson_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.56, 0.48), Vector3(0.26, 0.96, 0.08), rune_uv2, rune_hot)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.56, -0.48), Vector3(0.26, 0.96, 0.08), rune_uv2, rune_hot)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.48, 1.56, 0.0), Vector3(0.08, 0.96, 0.26), rune_uv2, rune_hot)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.48, 1.56, 0.0), Vector3(0.08, 0.96, 0.26), rune_uv2, rune_hot)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 3.30, 0.0), Vector3(1.26, 0.28, 1.26), stone_uv2, crimson_light)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 3.58, 0.0), Vector3(0.76, 0.18, 0.76), stone_uv2, crimson_dark)
 
 	return st.commit()
 

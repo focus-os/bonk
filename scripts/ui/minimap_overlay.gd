@@ -17,7 +17,10 @@ const SHRINE_ACTIVE_COL := Color(0.36, 0.95, 1.0, 1.0)
 const SHRINE_DONE_COL := Color(0.62, 0.72, 0.68, 0.68)
 const CHEST_COL := Color(1.0, 0.84, 0.26, 1.0)
 const PORTAL_ACTIVE_COL := Color(1.0, 0.48, 0.22, 1.0)
+const PORTAL_DISCOVERED_COL := Color(1.0, 0.24, 0.24, 1.0)
 const PORTAL_DORMANT_COL := Color(0.76, 0.58, 1.0, 0.95)
+const PORTAL_OVERTIME_COL := Color(0.32, 0.98, 0.88, 1.0)
+const PORTAL_OVERTIME_GOLD := Color(1.0, 0.86, 0.28, 1.0)
 const AURA_RING_COL := Color(0.32, 0.94, 1.0, 0.42)
 const PLAYER_COL := Color(1.0, 1.0, 1.0, 0.98)
 const MINIBOSS_COL := Color(1.0, 0.20, 0.24, 1.0)
@@ -49,6 +52,7 @@ var _chest_count: int = 0
 var _portal_pos: Vector3 = Vector3.ZERO
 var _portal_valid: bool = false
 var _portal_active: bool = false
+var _portal_state: int = 0
 var _miniboss_pos: Vector3 = Vector3.ZERO
 var _miniboss_active: bool = false
 
@@ -142,7 +146,8 @@ func set_frame_state(
 	miniboss_pos: Vector3 = Vector3.ZERO,
 	miniboss_active: bool = false,
 	super_gem_pos: PackedVector3Array = PackedVector3Array(),
-	super_gem_count: int = 0
+	super_gem_count: int = 0,
+	portal_state: int = -1
 ) -> void:
 	_player_pos = player_pos
 	_cam_yaw = cam_yaw
@@ -169,6 +174,14 @@ func set_frame_state(
 	_portal_pos = portal_pos
 	_portal_valid = portal_valid
 	_portal_active = portal_active
+	if portal_state >= 0:
+		_portal_state = portal_state
+	elif not portal_valid:
+		_portal_state = 0
+	elif portal_active:
+		_portal_state = 2
+	else:
+		_portal_state = 1
 	_miniboss_pos = miniboss_pos
 	_miniboss_active = miniboss_active
 
@@ -366,22 +379,31 @@ func _draw() -> void:
 			elif dy <= -ELEV_THRESH:
 				draw_texture_rect_region(_atlas, Rect2(ip.x - 4.5, ip.y + 3.5, 9.0, 9.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
 
-	# 4. Boss Portal (always rim-clamped).
-	if _portal_valid:
+	# 4. Boss Portal (hidden while HIDDEN; red when DISCOVERED; live Boss marker replaces it during BOSS_ACTIVE; cyan-gold when PORTAL_OPEN_OVERTIME).
+	var show_portal_icon: bool = _portal_valid and _portal_state != 0 and not (_portal_state == 2 and _miniboss_active)
+	if show_portal_icon:
 		var prel: Vector2 = _world_to_radar(_portal_pos, px_per_m, c_rot, s_rot)
 		var pcl: Vector2 = clamp_rounded_rim(prel, rim_half, rim_cr)
 		var pdy: float = _portal_pos.y - _player_pos.y
-		var pcol: Color = PORTAL_ACTIVE_COL if _portal_active else PORTAL_DORMANT_COL
-		if pdy <= -ELEV_THRESH:
+		var pcol: Color = PORTAL_DISCOVERED_COL
+		var psz: float = 16.0
+		if _portal_state == 2:
+			pcol = PORTAL_ACTIVE_COL
+		elif _portal_state == 3:
+			pcol = PORTAL_OVERTIME_COL
+			psz = 18.0
+		if pdy <= -ELEV_THRESH and _portal_state != 3:
 			pcol.a *= 0.72
 		var pp: Vector2 = center + pcl
-		draw_texture_rect_region(_atlas, Rect2(pp.x - 8.0, pp.y - 8.0, 16.0, 16.0), MinimapBaker.RECT_PORTAL, pcol)
+		if _portal_state == 3:
+			draw_rect(Rect2(pp.x - 10.5, pp.y - 10.5, 21.0, 21.0), PORTAL_OVERTIME_GOLD, false, 2.0)
+		draw_texture_rect_region(_atlas, Rect2(pp.x - psz * 0.5, pp.y - psz * 0.5, psz, psz), MinimapBaker.RECT_PORTAL, pcol)
 		if pdy >= ELEV_THRESH:
 			draw_texture_rect_region(_atlas, Rect2(pp.x - 5.0, pp.y - 14.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_UP, CHEV_UP_COL)
 		elif pdy <= -ELEV_THRESH:
 			draw_texture_rect_region(_atlas, Rect2(pp.x - 5.0, pp.y + 4.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
 
-	# 4b. Active timed Miniboss (rim-clamped crimson diamond).
+	# 4b. Active timed Miniboss or Elder Bark Boss (rim-clamped crimson diamond).
 	if _miniboss_active:
 		var mrel: Vector2 = _world_to_radar(_miniboss_pos, px_per_m, c_rot, s_rot)
 		var mcl: Vector2 = clamp_rounded_rim(mrel, rim_half, rim_cr)

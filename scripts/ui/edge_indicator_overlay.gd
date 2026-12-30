@@ -4,7 +4,10 @@ extends Control
 const SAFE_MARGIN: float = 38.0
 const ELEV_THRESH: float = 8.0
 const PORTAL_ACTIVE_COL := Color(1.0, 0.48, 0.22, 0.96)
+const PORTAL_DISCOVERED_COL := Color(1.0, 0.24, 0.24, 0.96)
 const PORTAL_DORMANT_COL := Color(0.76, 0.58, 1.0, 0.92)
+const PORTAL_OVERTIME_COL := Color(0.32, 0.98, 0.88, 1.0)
+const PORTAL_OVERTIME_GOLD := Color(1.0, 0.86, 0.28, 0.98)
 const SHRINE_COL := Color(0.36, 0.95, 1.0, 0.95)
 const MINIBOSS_COL := Color(1.0, 0.22, 0.26, 0.98)
 const CHEV_UP_COL := Color(1.0, 0.96, 0.52, 1.0)
@@ -16,6 +19,7 @@ var _player_pos: Vector3 = Vector3.ZERO
 var _portal_pos: Vector3 = Vector3.ZERO
 var _portal_valid: bool = false
 var _portal_active: bool = false
+var _portal_state: int = 0
 var _miniboss_pos: Vector3 = Vector3.ZERO
 var _miniboss_active: bool = false
 var _shrine_pos := PackedVector3Array()
@@ -71,13 +75,22 @@ func set_frame_state(
 	portal_valid: bool,
 	portal_active: bool,
 	miniboss_pos: Vector3 = Vector3.ZERO,
-	miniboss_active: bool = false
+	miniboss_active: bool = false,
+	portal_state: int = -1
 ) -> void:
 	_cam = cam
 	_player_pos = player_pos
 	_portal_pos = portal_pos
 	_portal_valid = portal_valid
 	_portal_active = portal_active
+	if portal_state >= 0:
+		_portal_state = portal_state
+	elif not portal_valid:
+		_portal_state = 0
+	elif portal_active:
+		_portal_state = 2
+	else:
+		_portal_state = 1
 	_miniboss_pos = miniboss_pos
 	_miniboss_active = miniboss_active
 	_shrine_count = mini(shrine_count, _shrine_pos.size())
@@ -91,7 +104,7 @@ func _draw() -> void:
 	if _atlas == null or _cam == null or size.x <= 4.0 or size.y <= 4.0:
 		return
 
-	# Priority 0: Active timed Miniboss (crimson diamond arrow if off-screen).
+	# Priority 0: Active timed Miniboss or Elder Bark Boss (crimson diamond arrow if off-screen).
 	if _miniboss_active:
 		var mb_proj: Dictionary = project_poi(_cam, _miniboss_pos, size, SAFE_MARGIN)
 		if not bool(mb_proj["on_screen"]):
@@ -120,12 +133,20 @@ func _draw() -> void:
 			elif mb_dy <= -ELEV_THRESH:
 				draw_texture_rect_region(_atlas, Rect2(mb_pos.x - 5.0, mb_pos.y + 10.0, 10.0, 10.0), MinimapBaker.RECT_CHEVRON_DOWN, CHEV_DN_COL)
 
-	# Priority 1: Boss Portal (always if off-screen).
-	if _portal_valid:
+	# Priority 1: Boss Portal (hidden while HIDDEN; red when DISCOVERED; live Boss marker replaces it during BOSS_ACTIVE; cyan-gold when PORTAL_OPEN_OVERTIME).
+	var show_portal_arrow: bool = _portal_valid and _portal_state != 0 and not (_portal_state == 2 and _miniboss_active)
+	if show_portal_arrow:
 		var p_proj: Dictionary = project_poi(_cam, _portal_pos, size, SAFE_MARGIN)
 		if not bool(p_proj["on_screen"]):
-			var pcol: Color = PORTAL_ACTIVE_COL if _portal_active else PORTAL_DORMANT_COL
-			_draw_indicator(p_proj["pos"] as Vector2, float(p_proj["angle"]), MinimapBaker.RECT_PORTAL, pcol, _portal_pos.y - _player_pos.y)
+			var pcol: Color = PORTAL_DISCOVERED_COL
+			if _portal_state == 2:
+				pcol = PORTAL_ACTIVE_COL
+			elif _portal_state == 3:
+				pcol = PORTAL_OVERTIME_COL
+			var p_pos: Vector2 = p_proj["pos"] as Vector2
+			if _portal_state == 3:
+				draw_circle(p_pos, 11.5, PORTAL_OVERTIME_GOLD)
+			_draw_indicator(p_pos, float(p_proj["angle"]), MinimapBaker.RECT_PORTAL, pcol, _portal_pos.y - _player_pos.y)
 
 	# Priority 2: Nearest 1-2 active uncompleted shrines.
 	_near_idx[0] = -1

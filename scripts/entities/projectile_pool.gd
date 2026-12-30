@@ -711,23 +711,36 @@ func step_combat(
 	fallback_dir: Vector3 = Vector3.FORWARD,
 	is_grounded: bool = true,
 	floor_normal: Vector3 = Vector3.UP,
-	sync_aura_visual: bool = true
+	sync_aura_visual: bool = true,
+	boss_controller: ElderBarkBoss = null
 ) -> void:
 	if enemy_pool == null:
 		return
 
-	_step_bonk_bolts(dt, player_pos, enemy_pool, fallback_dir)
-	_step_kill_aura(dt, player_pos, enemy_pool, is_grounded, floor_normal, sync_aura_visual)
-	_step_jump_slam(dt, player_pos, enemy_pool)
+	_step_bonk_bolts(dt, player_pos, enemy_pool, fallback_dir, boss_controller)
+	_step_kill_aura(dt, player_pos, enemy_pool, is_grounded, floor_normal, sync_aura_visual, boss_controller)
+	_step_jump_slam(dt, player_pos, enemy_pool, boss_controller)
 	_step_sparks(dt)
 	_sync_multimesh_counts()
 
 
-func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fallback_dir: Vector3) -> void:
+func _step_bonk_bolts(
+	dt: float,
+	player_pos: Vector3,
+	enemy_pool: EnemyPool,
+	fallback_dir: Vector3,
+	boss_controller: ElderBarkBoss = null
+) -> void:
+	var has_boss: bool = boss_controller != null and boss_controller.is_any_alive()
+	var boss_info: Dictionary = boss_controller.get_hud_info() if has_boss else {}
+	var boss_pos: Vector3 = boss_info.get("pos", Vector3.ZERO) as Vector3 if has_boss else Vector3.ZERO
+
 	fire_cooldown = maxf(fire_cooldown - dt, 0.0)
 	if fire_cooldown <= 0.0:
 		var fire_dir_x: float = fallback_dir.x
 		var fire_dir_z: float = fallback_dir.z
+		var best_dist_sq: float = INF
+		var has_target: bool = false
 		if enemy_pool.active_count > 0:
 			var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state if is_inside_tree() else null
 			var cam: Camera3D = get_viewport().get_camera_3d() if get_viewport() != null else null
@@ -743,6 +756,16 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 			if target_idx >= 0 and target_idx < enemy_pool.active_count:
 				fire_dir_x = enemy_pool.pos_x[target_idx] - player_pos.x
 				fire_dir_z = enemy_pool.pos_z[target_idx] - player_pos.z
+				best_dist_sq = fire_dir_x * fire_dir_x + fire_dir_z * fire_dir_z
+				has_target = true
+		if has_boss:
+			var bdx: float = boss_pos.x - player_pos.x
+			var bdz: float = boss_pos.z - player_pos.z
+			var b_dsq: float = bdx * bdx + bdz * bdz
+			var b_range: float = _bolt_range + ElderBarkBoss.HIT_RADIUS
+			if b_dsq <= (b_range * b_range) and ((not has_target) or b_dsq < best_dist_sq):
+				fire_dir_x = bdx
+				fire_dir_z = bdz
 		if (fire_dir_x * fire_dir_x + fire_dir_z * fire_dir_z) < 0.0001:
 			fire_dir_x = 0.0
 			fire_dir_z = -1.0
@@ -760,10 +783,11 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 			attack_fired.emit()
 
 	var hit_radius: float = _bolt_radius * _bolt_arc_scale + _enemy_radius
-	var hit_radius_sq: float = hit_radius * hit_radius
 	var max_r: float = TerrainMath.ARENA_RADIUS + 4.0
 	var max_r_sq: float = max_r * max_r
 	var dmg_int: int = int(round(_bolt_damage))
+	var bolt_r: float = _bolt_radius * _bolt_arc_scale
+	const BOSS_BOLT_HIT_UID: int = -999
 
 	var i: int = proj_active_count - 1
 	while i >= 0:
@@ -780,8 +804,8 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 		proj_z[i] = pz
 		proj_life[i] = life
 
+		var consumed: bool = false
 		if enemy_pool.active_count > 0 and proj_pierce_left[i] > 0:
-			var bolt_r: float = _bolt_radius * _bolt_arc_scale
 			enemy_pool.spatial_grid.query_neighbors(px, pz, maxf(hit_radius, bolt_r + 1.45), _neighbor_buf)
 			_hit_idx_buf.clear()
 			for e_idx: int in _neighbor_buf:
@@ -799,7 +823,6 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 			if not _hit_idx_buf.is_empty():
 				# Sort descending so swap-and-pop removals never invalidate earlier indices.
 				_sort_indices_desc(_hit_idx_buf)
-				var consumed: bool = false
 				for hit_idx: int in _hit_idx_buf:
 					if proj_pierce_left[i] <= 0:
 						consumed = true
@@ -830,8 +853,31 @@ func _step_bonk_bolts(dt: float, player_pos: Vector3, enemy_pool: EnemyPool, fal
 					if proj_pierce_left[i] <= 0:
 						consumed = true
 						break
-				if consumed:
-					_swap_pop_bolt(i)
+
+		if (not consumed) and has_boss and proj_pierce_left[i] > 0 and not _bolt_has_hit_uid(i, BOSS_BOLT_HIT_UID):
+			var bpy_hit: float = TerrainMath.get_height(px, pz) + BOLT_HEIGHT_OFFSET
+			var b_res: Dictionary = boss_controller.damage_boss_in_sphere(
+				Vector3(px, bpy_hit, pz),
+				bolt_r,
+				_bolt_damage,
+				Vector3(proj_vx[i], 0.0, proj_vz[i]),
+				_bolt_knockback,
+				false
+			)
+			var b_hits: int = int(b_res.get("hits", 0))
+			if b_hits > 0:
+				_bolt_record_hit_uid(i, BOSS_BOLT_HIT_UID)
+				proj_pierce_left[i] -= 1
+				var b_hit_pos: Vector3 = b_res.get("hit_pos", Vector3(px, bpy_hit, pz)) as Vector3
+				var b_killed: bool = int(b_res.get("kills", 0)) > 0
+				_spawn_sparks(b_hit_pos.x, b_hit_pos.y, b_hit_pos.z, 8 if b_killed else 4, b_killed)
+				enemy_hit.emit(b_hit_pos, dmg_int, b_killed or bonk_bolt_level >= 4)
+				has_boss = boss_controller.is_any_alive()
+				if proj_pierce_left[i] <= 0:
+					consumed = true
+
+		if consumed:
+			_swap_pop_bolt(i)
 
 		i -= 1
 
@@ -929,7 +975,8 @@ func _step_kill_aura(
 	enemy_pool: EnemyPool,
 	_is_grounded: bool = true,
 	_floor_normal: Vector3 = Vector3.UP,
-	_sync_visual: bool = false
+	_sync_visual: bool = false,
+	boss_controller: ElderBarkBoss = null
 ) -> void:
 	if kill_aura_level <= 0:
 		return
@@ -946,68 +993,91 @@ func _step_kill_aura(
 		if _aura_pulse_timer < 0.0:
 			_aura_pulse_timer = _aura_pulse_interval
 		_aura_pulse_flash = KILL_AURA_PULSE_FLASH_TIME
-		_execute_kill_aura_pulse(player_pos, enemy_pool)
+		_execute_kill_aura_pulse(player_pos, enemy_pool, boss_controller)
 
 
-func _execute_kill_aura_pulse(player_pos: Vector3, enemy_pool: EnemyPool) -> void:
-	if enemy_pool == null or enemy_pool.active_count <= 0:
-		return
-
-	var hit_r: float = _aura_radius + _enemy_radius
-	var hit_r_sq: float = hit_r * hit_r
+func _execute_kill_aura_pulse(
+	player_pos: Vector3,
+	enemy_pool: EnemyPool,
+	boss_controller: ElderBarkBoss = null
+) -> void:
+	var has_boss: bool = boss_controller != null and boss_controller.is_any_alive()
 	var dmg_int: int = int(round(_aura_damage))
 
-	enemy_pool.spatial_grid.query_neighbors(player_pos.x, player_pos.z, maxf(hit_r, _aura_radius + 1.45), _neighbor_buf)
-	_hit_idx_buf.clear()
-	for e_idx: int in _neighbor_buf:
-		if e_idx < 0 or e_idx >= enemy_pool.active_count:
-			continue
-		var edx: float = enemy_pool.pos_x[e_idx] - player_pos.x
-		var edz: float = enemy_pool.pos_z[e_idx] - player_pos.z
-		var eff_r: float = _aura_radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
-		if (edx * edx + edz * edz) > (eff_r * eff_r):
-			continue
-		# Generous vertical tolerance so Kill Aura hits enemies reliably on sloped rolling hills.
-		if absf(enemy_pool.pos_y[e_idx] - player_pos.y) > KILL_AURA_VERTICAL_TOLERANCE:
-			continue
-		_hit_idx_buf.append(e_idx)
+	if enemy_pool != null and enemy_pool.active_count > 0:
+		var hit_r: float = _aura_radius + _enemy_radius
+		enemy_pool.spatial_grid.query_neighbors(player_pos.x, player_pos.z, maxf(hit_r, _aura_radius + 1.45), _neighbor_buf)
+		_hit_idx_buf.clear()
+		for e_idx: int in _neighbor_buf:
+			if e_idx < 0 or e_idx >= enemy_pool.active_count:
+				continue
+			var edx: float = enemy_pool.pos_x[e_idx] - player_pos.x
+			var edz: float = enemy_pool.pos_z[e_idx] - player_pos.z
+			var eff_r: float = _aura_radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
+			if (edx * edx + edz * edz) > (eff_r * eff_r):
+				continue
+			# Generous vertical tolerance so Kill Aura hits enemies reliably on sloped rolling hills.
+			if absf(enemy_pool.pos_y[e_idx] - player_pos.y) > KILL_AURA_VERTICAL_TOLERANCE:
+				continue
+			_hit_idx_buf.append(e_idx)
 
-	if _hit_idx_buf.is_empty():
-		return
+		if not _hit_idx_buf.is_empty():
+			# Sort descending so swap-and-pop removals never invalidate earlier indices.
+			_sort_indices_desc(_hit_idx_buf)
+			for hit_idx: int in _hit_idx_buf:
+				if hit_idx >= enemy_pool.active_count:
+					continue
+				var ex: float = enemy_pool.pos_x[hit_idx]
+				var ez: float = enemy_pool.pos_z[hit_idx]
+				var ey: float = enemy_pool.pos_y[hit_idx] + BOLT_HEIGHT_OFFSET
+				var kb_dx: float = ex - player_pos.x
+				var kb_dz: float = ez - player_pos.z
+				if kb_dx * kb_dx + kb_dz * kb_dz < 0.0001:
+					kb_dx = 1.0
+				var killed: bool = enemy_pool.damage_enemy(hit_idx, _aura_damage, kb_dx, kb_dz, _aura_knockback)
+				_spawn_sparks(ex, ey, ez, 6 if killed else 3, killed, 2)
+				var hit_pos := Vector3(ex, ey, ez)
+				enemy_hit.emit(hit_pos, dmg_int, killed)
+				if killed:
+					enemy_killed.emit(hit_pos)
 
-	# Sort descending so swap-and-pop removals never invalidate earlier indices.
-	_sort_indices_desc(_hit_idx_buf)
-	for hit_idx: int in _hit_idx_buf:
-		if hit_idx >= enemy_pool.active_count:
-			continue
-		var ex: float = enemy_pool.pos_x[hit_idx]
-		var ez: float = enemy_pool.pos_z[hit_idx]
-		var ey: float = enemy_pool.pos_y[hit_idx] + BOLT_HEIGHT_OFFSET
-		var kb_dx: float = ex - player_pos.x
-		var kb_dz: float = ez - player_pos.z
-		if kb_dx * kb_dx + kb_dz * kb_dz < 0.0001:
-			kb_dx = 1.0
-		var killed: bool = enemy_pool.damage_enemy(hit_idx, _aura_damage, kb_dx, kb_dz, _aura_knockback)
-		_spawn_sparks(ex, ey, ez, 6 if killed else 3, killed, 2)
-		var hit_pos := Vector3(ex, ey, ez)
-		enemy_hit.emit(hit_pos, dmg_int, killed)
-		if killed:
-			enemy_killed.emit(hit_pos)
+	if has_boss:
+		var b_info: Dictionary = boss_controller.get_hud_info()
+		var b_pos: Vector3 = b_info.get("pos", player_pos) as Vector3
+		var kb_dir := Vector3(b_pos.x - player_pos.x, 0.0, b_pos.z - player_pos.z)
+		var b_res: Dictionary = boss_controller.damage_boss_in_sphere(
+			player_pos,
+			_aura_radius,
+			_aura_damage,
+			kb_dir,
+			_aura_knockback,
+			false
+		)
+		if int(b_res.get("hits", 0)) > 0:
+			var b_hit_pos: Vector3 = b_res.get("hit_pos", b_pos) as Vector3
+			var b_killed: bool = int(b_res.get("kills", 0)) > 0
+			_spawn_sparks(b_hit_pos.x, b_hit_pos.y, b_hit_pos.z, 6 if b_killed else 3, b_killed, 2)
+			enemy_hit.emit(b_hit_pos, dmg_int, b_killed)
 
 
-func _step_jump_slam(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> void:
+func _step_jump_slam(
+	dt: float,
+	player_pos: Vector3,
+	enemy_pool: EnemyPool,
+	boss_controller: ElderBarkBoss = null
+) -> void:
 	if _slam_land_cooldown > 0.0:
 		_slam_land_cooldown = maxf(_slam_land_cooldown - dt, 0.0)
 
 	if _slam_ring_pending:
 		_slam_ring_pending = false
-		_execute_slam(_slam_pending_pos, _slam_pending_is_landing, enemy_pool)
+		_execute_slam(_slam_pending_pos, _slam_pending_is_landing, enemy_pool, boss_controller)
 
 	if jump_slam_level > 0:
 		_slam_timer -= dt
 		if _slam_timer <= 0.0:
 			_slam_timer = _slam_interval
-			_execute_slam(player_pos, false, enemy_pool)
+			_execute_slam(player_pos, false, enemy_pool, boss_controller)
 
 	if _slam_ring_timer > 0.0 and _slam_ring_mesh != null:
 		_slam_ring_timer = maxf(_slam_ring_timer - dt, 0.0)
@@ -1030,7 +1100,12 @@ func _step_jump_slam(dt: float, player_pos: Vector3, enemy_pool: EnemyPool) -> v
 		_slam_ring_mesh.visible = _slam_ring_timer > 0.0
 
 
-func _execute_slam(origin: Vector3, is_landing_bonus: bool, enemy_pool: EnemyPool) -> void:
+func _execute_slam(
+	origin: Vector3,
+	is_landing_bonus: bool,
+	enemy_pool: EnemyPool,
+	boss_controller: ElderBarkBoss = null
+) -> void:
 	var radius: float = _slam_radius * (UpgradeConfig.JUMP_SLAM_LAND_RADIUS_MULT if is_landing_bonus else 1.0)
 	var dmg: float = _slam_damage * (UpgradeConfig.JUMP_SLAM_LAND_DAMAGE_MULT if is_landing_bonus else 1.0)
 	var kb: float = _slam_knockback * (1.2 if is_landing_bonus else 1.0)
@@ -1046,42 +1121,55 @@ func _execute_slam(origin: Vector3, is_landing_bonus: bool, enemy_pool: EnemyPoo
 	var ground_y: float = TerrainMath.get_height(origin.x, origin.z)
 	jump_slam_triggered.emit(Vector3(origin.x, ground_y, origin.z), is_landing_bonus)
 
-	if enemy_pool.active_count <= 0:
-		return
+	if enemy_pool.active_count > 0:
+		var query_r: float = radius + _enemy_radius
+		enemy_pool.spatial_grid.query_neighbors(origin.x, origin.z, maxf(query_r, radius + 1.45), _neighbor_buf)
+		_hit_idx_buf.clear()
+		for e_idx: int in _neighbor_buf:
+			if e_idx < 0 or e_idx >= enemy_pool.active_count:
+				continue
+			var dx: float = enemy_pool.pos_x[e_idx] - origin.x
+			var dz: float = enemy_pool.pos_z[e_idx] - origin.z
+			var eff_r: float = radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
+			if (dx * dx + dz * dz) <= (eff_r * eff_r):
+				_hit_idx_buf.append(e_idx)
 
-	var query_r: float = radius + _enemy_radius
-	var query_r_sq: float = query_r * query_r
-	enemy_pool.spatial_grid.query_neighbors(origin.x, origin.z, maxf(query_r, radius + 1.45), _neighbor_buf)
-	_hit_idx_buf.clear()
-	for e_idx: int in _neighbor_buf:
-		if e_idx < 0 or e_idx >= enemy_pool.active_count:
-			continue
-		var dx: float = enemy_pool.pos_x[e_idx] - origin.x
-		var dz: float = enemy_pool.pos_z[e_idx] - origin.z
-		var eff_r: float = radius + maxf(_enemy_radius, EnemyPool._arch_radius(enemy_pool.e_arch[e_idx]))
-		if (dx * dx + dz * dz) <= (eff_r * eff_r):
-			_hit_idx_buf.append(e_idx)
+		if not _hit_idx_buf.is_empty():
+			_sort_indices_desc(_hit_idx_buf)
+			for hit_idx: int in _hit_idx_buf:
+				if hit_idx >= enemy_pool.active_count:
+					continue
+				var ex: float = enemy_pool.pos_x[hit_idx]
+				var ez: float = enemy_pool.pos_z[hit_idx]
+				var ey: float = TerrainMath.get_height(ex, ez) + BOLT_HEIGHT_OFFSET
+				var dx: float = ex - origin.x
+				var dz: float = ez - origin.z
+				if dx * dx + dz * dz < 0.0001:
+					dx = 1.0
+				var killed: bool = enemy_pool.damage_enemy(hit_idx, dmg, dx, dz, kb)
+				_spawn_sparks(ex, ey, ez, 7 if killed else 3, killed)
+				var hit_pos := Vector3(ex, ey, ez)
+				enemy_hit.emit(hit_pos, dmg_int, true)
+				if killed:
+					enemy_killed.emit(hit_pos)
 
-	if _hit_idx_buf.is_empty():
-		return
-
-	_sort_indices_desc(_hit_idx_buf)
-	for hit_idx: int in _hit_idx_buf:
-		if hit_idx >= enemy_pool.active_count:
-			continue
-		var ex: float = enemy_pool.pos_x[hit_idx]
-		var ez: float = enemy_pool.pos_z[hit_idx]
-		var ey: float = TerrainMath.get_height(ex, ez) + BOLT_HEIGHT_OFFSET
-		var dx: float = ex - origin.x
-		var dz: float = ez - origin.z
-		if dx * dx + dz * dz < 0.0001:
-			dx = 1.0
-		var killed: bool = enemy_pool.damage_enemy(hit_idx, dmg, dx, dz, kb)
-		_spawn_sparks(ex, ey, ez, 7 if killed else 3, killed)
-		var hit_pos := Vector3(ex, ey, ez)
-		enemy_hit.emit(hit_pos, dmg_int, true)
-		if killed:
-			enemy_killed.emit(hit_pos)
+	if boss_controller != null and boss_controller.is_any_alive():
+		var b_info: Dictionary = boss_controller.get_hud_info()
+		var b_pos: Vector3 = b_info.get("pos", origin) as Vector3
+		var kb_dir := Vector3(b_pos.x - origin.x, 0.0, b_pos.z - origin.z)
+		var b_res: Dictionary = boss_controller.damage_boss_in_sphere(
+			Vector3(origin.x, ground_y, origin.z),
+			radius,
+			dmg,
+			kb_dir,
+			kb,
+			false
+		)
+		if int(b_res.get("hits", 0)) > 0:
+			var b_hit_pos: Vector3 = b_res.get("hit_pos", b_pos) as Vector3
+			var b_killed: bool = int(b_res.get("kills", 0)) > 0
+			_spawn_sparks(b_hit_pos.x, b_hit_pos.y, b_hit_pos.z, 7 if b_killed else 4, b_killed)
+			enemy_hit.emit(b_hit_pos, dmg_int, true)
 
 
 func _step_sparks(dt: float) -> void:
