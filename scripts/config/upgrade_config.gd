@@ -155,7 +155,9 @@ const DEFINITIONS: Dictionary = {
 static func xp_for_level(level: int) -> int:
 	if level <= 1:
 		return 7
-	return roundi(5.0 + 5.325 * pow(float(level), 1.065))
+	var base: float = 5.0 + 5.325 * pow(float(level), 1.065)
+	var late_excess: float = maxf(0.0, float(level - 30))
+	return roundi(base + 0.45 * late_excess * late_excess)
 
 
 static func xp_per_kill(_elapsed_time: float = 0.0, is_elite_or_miniboss: bool = false) -> int:

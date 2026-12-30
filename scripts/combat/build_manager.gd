@@ -1023,7 +1023,8 @@ func apply_offer(offer: Dictionary) -> void:
 	elif kind == "item":
 		var iid: int = int(offer.get("item_id", -1))
 		if iid < 0:
-			var idata: ItemData = BuildCatalog.get_item_by_key(offer.get("id", &""))
+			var item_key: StringName = StringName(str(offer.get("item_key", offer.get("id", ""))))
+			var idata: ItemData = BuildCatalog.get_item_by_key(item_key)
 			if idata != null:
 				iid = idata.id
 		if iid >= 0:
@@ -1090,8 +1091,10 @@ func _make_item_offer(item: ItemData) -> Dictionary:
 	return {
 		"kind": "item",
 		"id": item.item_key,
+		"item_key": item.item_key,
 		"item_id": item.id,
 		"title": String(item.display_name),
+		"display_name": String(item.display_name),
 		"short_tag": item.short_tag,
 		"description": item.description,
 		"rarity": rar,

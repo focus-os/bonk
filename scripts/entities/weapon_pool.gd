@@ -2160,11 +2160,23 @@ func _step_orbitals(delta: float, player_pos: Vector3, build_mgr: BuildManager, 
 			if hits > 0:
 				_o_boss_cd[i] = ORBIT_HIT_COOLDOWN
 
+	var chunker_count: int = 0
+	for i: int in range(_o_count):
+		if _o_kind[i] == ORBIT_KIND_CHUNKER:
+			chunker_count += 1
+	var chunker_scale_damp: float = 1.0
+	var chunker_y_offset: float = 1.05
+	if chunker_count > 8:
+		var t_damp: float = clampf(float(chunker_count - 8) / 12.0, 0.0, 1.0)
+		chunker_scale_damp = lerpf(1.0, 0.62, t_damp)
+		chunker_y_offset = lerpf(1.05, 0.85, t_damp)
+
 	for i: int in range(_o_count):
 		var kind_v: int = _o_kind[i]
 		var ox: float = _o_pos_x[i]
 		var oz: float = _o_pos_z[i]
-		var oy: float = TerrainMath.get_height(ox, oz) + 1.05
+		var oy_ground: float = TerrainMath.get_height(ox, oz)
+		var oy: float = oy_ground + 1.05
 		var s: float = _o_boulder_r[i] / 0.55
 		if kind_v == ORBIT_KIND_AEGIS:
 			var b_sh: Basis = Basis(Vector3.UP, -_o_angle[i]).scaled(Vector3(0.32 * s, 1.45 * s, 1.05 * s))
@@ -2176,8 +2188,9 @@ func _step_orbitals(delta: float, player_pos: Vector3, build_mgr: BuildManager, 
 			_orbit_mm.set_instance_transform(i, Transform3D(b_bob, Vector3(ox, oy + bob_y, oz)))
 			_orbit_mm.set_instance_color(i, Color(0.38, 1.0, 0.72, 0.92))
 		else:
-			var b: Basis = Basis(Vector3.UP, _o_angle[i] * 2.0).rotated(Vector3.RIGHT, _sim_time * 3.0).scaled(Vector3.ONE * s)
-			_orbit_mm.set_instance_transform(i, Transform3D(b, Vector3(ox, oy, oz)))
+			var sc: float = s * chunker_scale_damp
+			var b: Basis = Basis(Vector3.UP, _o_angle[i] * 2.0).rotated(Vector3.RIGHT, _sim_time * 3.0).scaled(Vector3.ONE * sc)
+			_orbit_mm.set_instance_transform(i, Transform3D(b, Vector3(ox, oy_ground + chunker_y_offset, oz)))
 			_orbit_mm.set_instance_color(i, Color(1.0, 0.96, 0.90, 1.0))
 
 

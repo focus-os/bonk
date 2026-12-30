@@ -47,14 +47,15 @@ const WEAPON_FAMILY_CLIPS: Dictionary = {
 
 const WEAPON_FIRE_COOLDOWN_MS: Dictionary = {
 	WeaponFamily.SLASH: 75,
-	WeaponFamily.BONK: 85,
-	WeaponFamily.FIRE: 110,
+	WeaponFamily.BONK: 125,
+	WeaponFamily.FIRE: 125,
 	WeaponFamily.BALLISTIC: 65,
 	WeaponFamily.ZAP_FROST: 80,
 	WeaponFamily.AURA_ACID: 180,
 }
 
-const WEAPON_HIT_COOLDOWN_MS: int = 40
+const WEAPON_HIT_COOLDOWN_MS: int = 70
+const WEAPON_HIT_CRIT_COOLDOWN_MS: int = 45
 const BIG_BONK_COOLDOWN_MS: int = 90
 const UI_CLICK_COOLDOWN_MS: int = 25
 
@@ -453,7 +454,8 @@ func _apply_bus_volumes() -> void:
 		var idx: int = AudioServer.get_bus_index(bus_name)
 		if idx != -1:
 			AudioServer.set_bus_mute(idx, sfx_muted)
-			AudioServer.set_bus_volume_db(idx, sfx_db)
+			var bus_db: float = sfx_db - 2.5 if bus_name == BUS_SFX_COMBAT else sfx_db
+			AudioServer.set_bus_volume_db(idx, bus_db)
 
 	var wind_idx: int = AudioServer.get_bus_index(WIND_BUS_NAME)
 	if wind_idx != -1:
@@ -771,7 +773,8 @@ func play_weapon_hit(family: int, crit_tier: int = 0) -> void:
 	if _muted:
 		return
 	var now_ms: int = Time.get_ticks_msec()
-	if (now_ms - _last_weapon_hit_ms) < WEAPON_HIT_COOLDOWN_MS:
+	var hit_cd_ms: int = WEAPON_HIT_CRIT_COOLDOWN_MS if crit_tier >= 1 else WEAPON_HIT_COOLDOWN_MS
+	if (now_ms - _last_weapon_hit_ms) < hit_cd_ms:
 		return
 	_last_weapon_hit_ms = now_ms
 

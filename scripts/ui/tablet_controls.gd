@@ -1462,6 +1462,7 @@ func _build_item_strip() -> void:
 	_item_strip_panel = PanelContainer.new()
 	_item_strip_panel.name = "ItemsStripPanel"
 	_item_strip_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	_item_strip_panel.clip_contents = true
 	var ps := StyleBoxFlat.new()
 	ps.bg_color = Color(0.05, 0.08, 0.12, 0.56)
 	ps.set_corner_radius_all(7)
@@ -1473,11 +1474,45 @@ func _build_item_strip() -> void:
 	ps.content_margin_bottom = 3.0
 	_item_strip_panel.add_theme_stylebox_override("panel", ps)
 
+	var strip_outer := HBoxContainer.new()
+	strip_outer.name = "ItemsStripOuter"
+	strip_outer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip_outer.add_theme_constant_override("separation", 2)
+	_item_strip_panel.add_child(strip_outer)
+
+	var strip_clip := Control.new()
+	strip_clip.name = "ItemsStripClip"
+	strip_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	strip_clip.clip_contents = true
+	strip_outer.add_child(strip_clip)
+
 	_item_strip_row = HBoxContainer.new()
 	_item_strip_row.name = "ItemsStripRow"
 	_item_strip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_item_strip_row.add_theme_constant_override("separation", 3)
-	_item_strip_panel.add_child(_item_strip_row)
+	_item_strip_row.add_theme_constant_override("separation", 2)
+	strip_clip.add_child(_item_strip_row)
+
+	var more_chip := PanelContainer.new()
+	more_chip.name = "ItemsStripMoreChip"
+	more_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	more_chip.visible = false
+	var ms := StyleBoxFlat.new()
+	ms.bg_color = Color(0.14, 0.18, 0.24, 0.92)
+	ms.border_color = Color(0.76, 0.84, 0.96, 0.72)
+	ms.set_border_width_all(1)
+	ms.set_corner_radius_all(4)
+	ms.content_margin_left = 3.0
+	ms.content_margin_right = 3.0
+	ms.content_margin_top = 1.0
+	ms.content_margin_bottom = 1.0
+	more_chip.add_theme_stylebox_override("panel", ms)
+	var more_lbl := Label.new()
+	more_lbl.name = "MoreLabel"
+	more_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	more_lbl.add_theme_font_size_override("font_size", 8)
+	more_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.94))
+	more_chip.add_child(more_lbl)
+	strip_outer.add_child(more_chip)
 
 	var tap_btn := Button.new()
 	tap_btn.name = "ItemsStripTapBtn"
@@ -1502,6 +1537,9 @@ func set_items_strip(items: Array[Dictionary]) -> void:
 		_item_strip_row.remove_child(child)
 		child.queue_free()
 
+	var more_chip: PanelContainer = _item_strip_panel.get_node_or_null("ItemsStripOuter/ItemsStripMoreChip") as PanelContainer if _item_strip_panel != null else null
+	var more_lbl: Label = more_chip.get_node_or_null("MoreLabel") as Label if more_chip != null else null
+
 	if items.is_empty():
 		var empty_lbl := Label.new()
 		empty_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1509,6 +1547,8 @@ func set_items_strip(items: Array[Dictionary]) -> void:
 		empty_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94, 0.70))
 		empty_lbl.text = "ITEMS (0) • INSPECT"
 		_item_strip_row.add_child(empty_lbl)
+		if more_chip != null:
+			more_chip.visible = false
 		_layout_hud()
 		return
 
@@ -1520,7 +1560,7 @@ func set_items_strip(items: Array[Dictionary]) -> void:
 			return ca > cb
 		return int(a.get("rarity", 0)) > int(b.get("rarity", 0))
 	)
-	var shown: int = mini(sorted.size(), 10)
+	var shown: int = mini(sorted.size(), 6)
 	for i: int in range(shown):
 		var it: Dictionary = sorted[i]
 		var col: Color = it.get("rarity_color", Color(0.72, 0.78, 0.86)) as Color
@@ -1531,8 +1571,8 @@ func set_items_strip(items: Array[Dictionary]) -> void:
 		cs.border_color = Color(col.r, col.g, col.b, 0.92)
 		cs.set_border_width_all(1)
 		cs.set_corner_radius_all(4)
-		cs.content_margin_left = 3.0
-		cs.content_margin_right = 3.0
+		cs.content_margin_left = 2.0
+		cs.content_margin_right = 2.0
 		cs.content_margin_top = 1.0
 		cs.content_margin_bottom = 1.0
 		chip.add_theme_stylebox_override("panel", cs)
@@ -1548,26 +1588,11 @@ func set_items_strip(items: Array[Dictionary]) -> void:
 		chip.add_child(lbl)
 		_item_strip_row.add_child(chip)
 
-	if sorted.size() > shown:
-		var more_chip := PanelContainer.new()
-		more_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var ms := StyleBoxFlat.new()
-		ms.bg_color = Color(0.14, 0.18, 0.24, 0.92)
-		ms.border_color = Color(0.76, 0.84, 0.96, 0.72)
-		ms.set_border_width_all(1)
-		ms.set_corner_radius_all(4)
-		ms.content_margin_left = 4.0
-		ms.content_margin_right = 4.0
-		ms.content_margin_top = 1.0
-		ms.content_margin_bottom = 1.0
-		more_chip.add_theme_stylebox_override("panel", ms)
-		var more_lbl := Label.new()
-		more_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		more_lbl.add_theme_font_size_override("font_size", 8)
-		more_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.94))
+	if sorted.size() > shown and more_chip != null and more_lbl != null:
 		more_lbl.text = "+%d" % (sorted.size() - shown)
-		more_chip.add_child(more_lbl)
-		_item_strip_row.add_child(more_chip)
+		more_chip.visible = true
+	elif more_chip != null:
+		more_chip.visible = false
 	_layout_hud()
 
 
@@ -1802,11 +1827,12 @@ func _build_top_center_hud() -> void:
 	_top_center_box.name = "TopCenterHud"
 	_top_center_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_top_center_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	_top_center_box.add_theme_constant_override("separation", 13)
+	_top_center_box.add_theme_constant_override("separation", 8)
 
 	_hp_bar_container = PanelContainer.new()
 	_hp_bar_container.name = "HpBarContainer"
 	_hp_bar_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hp_bar_container.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_hp_bar_container.custom_minimum_size = Vector2(260.0, 26.0)
 	var bar_holder: PanelContainer = _hp_bar_container
 
@@ -1878,6 +1904,21 @@ func _build_top_center_hud() -> void:
 	bar_holder.add_child(bar_inner)
 	_top_center_box.add_child(bar_holder)
 
+	var meta_pill := PanelContainer.new()
+	meta_pill.name = "TopMetaRowPill"
+	meta_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	meta_pill.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	var meta_style := StyleBoxFlat.new()
+	meta_style.bg_color = Color(0.05, 0.07, 0.10, 0.72)
+	meta_style.border_color = Color(1.0, 1.0, 1.0, 0.20)
+	meta_style.set_border_width_all(1)
+	meta_style.set_corner_radius_all(12)
+	meta_style.content_margin_left = 12.0
+	meta_style.content_margin_right = 12.0
+	meta_style.content_margin_top = 4.0
+	meta_style.content_margin_bottom = 4.0
+	meta_pill.add_theme_stylebox_override("panel", meta_style)
+
 	_meta_row = HBoxContainer.new()
 	_meta_row.name = "TopMetaRow"
 	_meta_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1888,8 +1929,8 @@ func _build_top_center_hud() -> void:
 	_timer_label.name = "RunTimerLabel"
 	_timer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_timer_label.add_theme_font_size_override("font_size", 18)
-	_timer_label.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.98))
-	_timer_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.85))
+	_timer_label.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0, 1.0))
+	_timer_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_timer_label.add_theme_constant_override("shadow_offset_x", 1)
 	_timer_label.add_theme_constant_override("shadow_offset_y", 1)
 	_meta_row.add_child(_timer_label)
@@ -1898,8 +1939,8 @@ func _build_top_center_hud() -> void:
 	_gold_label.name = "GoldLabel"
 	_gold_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_gold_label.add_theme_font_size_override("font_size", 18)
-	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.28, 0.98))
-	_gold_label.add_theme_color_override("font_shadow_color", Color(0.06, 0.04, 0.02, 0.88))
+	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.32, 1.0))
+	_gold_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.03, 0.01, 0.92))
 	_gold_label.add_theme_constant_override("shadow_offset_x", 1)
 	_gold_label.add_theme_constant_override("shadow_offset_y", 1)
 	_meta_row.add_child(_gold_label)
@@ -1908,8 +1949,8 @@ func _build_top_center_hud() -> void:
 	_chest_cost_label.name = "NextChestCostLabel"
 	_chest_cost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_chest_cost_label.add_theme_font_size_override("font_size", 14)
-	_chest_cost_label.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94, 0.72))
-	_chest_cost_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.85))
+	_chest_cost_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.99, 0.95))
+	_chest_cost_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_chest_cost_label.add_theme_constant_override("shadow_offset_x", 1)
 	_chest_cost_label.add_theme_constant_override("shadow_offset_y", 1)
 	_chest_cost_label.text = "Chest: 30G"
@@ -1919,17 +1960,19 @@ func _build_top_center_hud() -> void:
 	_kills_label.name = "KillsLabel"
 	_kills_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_kills_label.add_theme_font_size_override("font_size", 17)
-	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.86, 0.96))
-	_kills_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.06, 0.10, 0.82))
+	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.97, 0.90, 1.0))
+	_kills_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_kills_label.add_theme_constant_override("shadow_offset_x", 1)
 	_kills_label.add_theme_constant_override("shadow_offset_y", 1)
 	_meta_row.add_child(_kills_label)
 
-	_top_center_box.add_child(_meta_row)
+	meta_pill.add_child(_meta_row)
+	_top_center_box.add_child(meta_pill)
 
 	_miniboss_bar_container = PanelContainer.new()
 	_miniboss_bar_container.name = "MinibossBarContainer"
 	_miniboss_bar_container.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_miniboss_bar_container.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	_miniboss_bar_container.visible = false
 	_miniboss_bar_container.custom_minimum_size = Vector2(260.0, 22.0)
 
@@ -2980,6 +3023,8 @@ func _format_offer_description(choice: Dictionary) -> String:
 func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx: int = 0) -> Button:
 	var uid: String = str(choice.get("id", ""))
 	var title_text: String = str(choice.get("title", ""))
+	if title_text.is_empty():
+		title_text = str(choice.get("display_name", ""))
 	var kind: String = str(choice.get("kind", choice.get("category", "passive")))
 	var rarity: int = int(choice.get("rarity", BuildTypes.Rarity.COMMON))
 	var rarity_name: String = str(choice.get("rarity_name", BuildTypes.get_rarity_name(rarity))).to_upper()
@@ -2996,6 +3041,8 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 			badge_text = "NEW WEAPON" if is_new else "WEAPON LV %d → %d" % [cur_lv, next_lv]
 		elif kind == "tome":
 			badge_text = "NEW TOME" if is_new else "TOME LV %d → %d" % [cur_lv, next_lv]
+		elif kind == "item":
+			badge_text = "ITEM ×%d" % int(choice.get("next_count", 1))
 		elif kind == "shrine":
 			badge_text = "GOLDEN SHRINE" if bool(choice.get("is_golden_shrine", false)) else "SHRINE BLESSING"
 		else:
@@ -4344,8 +4391,18 @@ func _layout_hud() -> void:
 		var bg_sz: Vector2 = _build_grid_panel.get_combined_minimum_size()
 		_build_grid_panel.size = bg_sz
 		if _item_strip_panel != null:
+			var strip_clip: Control = _item_strip_panel.get_node_or_null("ItemsStripOuter/ItemsStripClip") as Control
+			var more_chip: PanelContainer = _item_strip_panel.get_node_or_null("ItemsStripOuter/ItemsStripMoreChip") as PanelContainer
+			if strip_clip != null and _item_strip_row != null:
+				var row_min: Vector2 = _item_strip_row.get_combined_minimum_size()
+				var more_w: float = (more_chip.get_combined_minimum_size().x + 2.0) if (more_chip != null and more_chip.visible) else 0.0
+				var max_row_w: float = maxf(bg_sz.x - 8.0 - more_w, 80.0)
+				_item_strip_row.size = row_min
+				strip_clip.custom_minimum_size = Vector2(minf(row_min.x, max_row_w), row_min.y)
 			_item_strip_panel.position = Vector2(insets.x + 18.0, _build_grid_panel.position.y + bg_sz.y + 4.0)
-			_item_strip_panel.size = _item_strip_panel.get_combined_minimum_size()
+			var is_sz: Vector2 = _item_strip_panel.get_combined_minimum_size()
+			is_sz.x = minf(is_sz.x, bg_sz.x)
+			_item_strip_panel.size = is_sz
 
 	var center_bottom: float = top_bar_bottom + 84.0
 	if _top_center_box != null:
@@ -4358,10 +4415,12 @@ func _layout_hud() -> void:
 			_miniboss_bar_container.custom_minimum_size = Vector2(box_w, 22.0)
 		if _miniboss_bar_inner != null:
 			_miniboss_bar_inner.custom_minimum_size = Vector2(maxf(box_w - 6.0, 120.0), 16.0)
-		var center_min_h: float = maxf(_top_center_box.get_combined_minimum_size().y, 66.0)
-		var center_x: float = insets.x + (avail_w - box_w) * 0.5
+		var center_min: Vector2 = _top_center_box.get_combined_minimum_size()
+		var center_w: float = maxf(box_w, center_min.x)
+		var center_min_h: float = maxf(center_min.y, 66.0)
+		var center_x: float = insets.x + (avail_w - center_w) * 0.5
 		_top_center_box.position = Vector2(center_x, top_bar_bottom + 10.0)
-		_top_center_box.size = Vector2(box_w, center_min_h)
+		_top_center_box.size = Vector2(center_w, center_min_h)
 		center_bottom = _top_center_box.position.y + _top_center_box.size.y
 
 	var event_bottom: float = maxf(stats_bottom, center_bottom)

@@ -1088,8 +1088,16 @@ func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> 
 	if not reward.is_empty():
 		build_manager.apply_offer(reward)
 		_sync_build_to_world()
-		var prefix: String = "KEY! FREE CHEST!" if was_key_free else "CHEST OPENED!"
-		var msg: String = "%s  %s" % [prefix, _format_stat_reward_label(reward)]
+		var prefix: String = "KEY! FREE CHEST!" if was_key_free else "CHEST!"
+		var reward_label: String
+		if str(reward.get("kind", "")) == "item":
+			var r_name: String = str(reward.get("rarity_name", BuildTypes.get_rarity_name(int(reward.get("rarity", 0)))))
+			var i_name: String = str(reward.get("display_name", reward.get("title", "Item")))
+			var next_cnt: int = int(reward.get("next_count", 1))
+			reward_label = "[%s] %s (x%d)" % [r_name, i_name, next_cnt]
+		else:
+			reward_label = _format_stat_reward_label(reward)
+		var msg: String = "%s %s" % [prefix, reward_label]
 		controls.show_toast(msg, reward.get("rarity_color", Color(1.0, 0.86, 0.28)))
 
 
@@ -1107,7 +1115,13 @@ func _grant_free_chest_rewards(count: int, world_pos: Vector3, toast_prefix: Str
 		if reward.is_empty():
 			continue
 		build_manager.apply_offer(reward)
-		labels.append(_format_stat_reward_label(reward))
+		if str(reward.get("kind", "")) == "item":
+			var r_name: String = str(reward.get("rarity_name", BuildTypes.get_rarity_name(int(reward.get("rarity", 0)))))
+			var i_name: String = str(reward.get("display_name", reward.get("title", "Item")))
+			var next_cnt: int = int(reward.get("next_count", 1))
+			labels.append("[%s] %s (x%d)" % [r_name, i_name, next_cnt])
+		else:
+			labels.append(_format_stat_reward_label(reward))
 		last_col = reward.get("rarity_color", last_col) as Color
 	_sync_build_to_world()
 	if controls != null:
@@ -1285,16 +1299,24 @@ func _on_microwave_activated(microwave_idx: int, rarity: int, uses_left: int, _w
 	var cards: Array[Dictionary] = []
 	for i: int in range(mini(same_rar.size(), 3)):
 		var it: Dictionary = same_rar[i]
+		var item_name: String = str(it.get("display_name", "Item"))
+		var cur_cnt: int = int(it.get("count", 1))
+		var rcol: Color = it.get("rarity_color", MapObjectives.EXTRA_COLOR_MICROWAVE)
 		cards.append({
 			"id": str(it.get("item_key", "")),
+			"item_key": str(it.get("item_key", "")),
 			"item_id": int(it.get("id", -1)),
 			"kind": "item",
-			"display_name": "%s (×%d)" % [str(it.get("display_name", "Item")), int(it.get("count", 1))],
-			"description": "Duplicate +1 copy\n(trades 1 random other %s item)" % rname,
+			"title": item_name,
+			"display_name": item_name,
+			"subtitle": "x%d → x%d" % [cur_cnt, cur_cnt + 1],
+			"description": "Duplicate +1 copy (trades 1 random other same-rarity item)",
 			"rarity": rarity,
 			"rarity_name": rname,
-			"rarity_color": it.get("rarity_color", MapObjectives.EXTRA_COLOR_MICROWAVE),
-			"badge_text": "DUPLICATE",
+			"rarity_color": rcol,
+			"accent_color": rcol,
+			"badge_text": "DUPLICATE  x%d → x%d" % [cur_cnt, cur_cnt + 1],
+			"next_count": cur_cnt + 1,
 			"price_gold": chest_cost,
 			"sold": false,
 		})
