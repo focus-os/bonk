@@ -28,11 +28,13 @@ enum ExtraKind {
 }
 
 const SHRINE_RING_SHADER_PATH: String = "res://scripts/shaders/shrine_ring.gdshader"
+const SHRINE_GLTF_PATH: String = "res://assets/models/world/props/BookStand.gltf"
+const CHEST_GLTF_PATH: String = "res://assets/models/world/props/Chest_Wood.gltf"
 
-const SHRINE_COLOR_BEACON := Color(0.32, 0.96, 1.0, 0.44)
-const SHRINE_COLOR_CRYSTAL_ON := Color(0.35, 0.96, 1.0, 1.0)
-const SHRINE_COLOR_CRYSTAL_OFF := Color(0.34, 0.40, 0.44, 1.0)
-const CURSE_COLOR_CRYSTAL_ON := Color(1.0, 0.22, 0.24, 1.0)
+const SHRINE_COLOR_BEACON := Color(0.25, 0.95, 1.0, 0.44)
+const SHRINE_COLOR_CRYSTAL_ON := Color(0.25, 0.95, 1.0, 1.0)
+const SHRINE_COLOR_CRYSTAL_OFF := Color(1.0, 0.84, 0.18, 1.0)
+const CURSE_COLOR_CRYSTAL_ON := Color(1.0, 0.16, 0.22, 1.0)
 const PORTAL_COLOR_HIDDEN := Color(0.86, 0.16, 0.20, 0.30)
 const PORTAL_COLOR_DISCOVERED := Color(0.98, 0.24, 0.22, 0.48)
 const PORTAL_COLOR_BOSS := Color(1.0, 0.16, 0.18, 0.62)
@@ -40,12 +42,12 @@ const PORTAL_COLOR_OVERTIME := Color(0.34, 0.98, 0.88, 0.68)
 const CHEST_COLOR_AFFORD := Color(1.0, 0.88, 0.28, 1.0)
 const CHEST_COLOR_LOCKED := Color(1.0, 0.48, 0.42, 1.0)
 
-const EXTRA_COLOR_GREED := Color(1.0, 0.56, 0.14, 1.0)
-const EXTRA_COLOR_MOAI := Color(0.22, 0.88, 0.80, 1.0)
-const EXTRA_COLOR_SHADY := Color(1.0, 0.94, 0.72, 1.0)
-const EXTRA_COLOR_MAGNET := Color(0.24, 0.96, 1.0, 1.0)
+const EXTRA_COLOR_GREED := Color(1.0, 0.84, 0.18, 1.0)
+const EXTRA_COLOR_MOAI := Color(0.22, 0.95, 0.48, 1.0)
+const EXTRA_COLOR_SHADY := Color(0.76, 0.32, 1.0, 1.0)
+const EXTRA_COLOR_MAGNET := Color(0.25, 0.55, 1.0, 1.0)
 const EXTRA_COLOR_CHALLENGE := Color(0.98, 0.28, 0.90, 1.0)
-const EXTRA_COLOR_MICROWAVE := Color(0.56, 1.0, 0.24, 1.0)
+const EXTRA_COLOR_MICROWAVE := Color(1.0, 0.48, 0.12, 1.0)
 
 const EXTRA_PILLAR_TINT_GREED := Color(0.95, 0.64, 0.38, 1.0)
 const EXTRA_PILLAR_TINT_MOAI := Color(0.62, 0.84, 0.82, 1.0)
@@ -119,8 +121,11 @@ var _portal_arch_mesh: ArrayMesh
 var _portal_veil_mesh: PlaneMesh
 var _burst_mesh: ArrayMesh
 
+var _shrine_gltf_mesh: ArrayMesh
+var _chest_gltf_mesh: ArrayMesh
 var _spawned_root: Node3D
 var _extra_icon_mm: MultiMesh = null
+var _chest_base_mm: MultiMesh = null
 var _burst_effects: Array[Dictionary] = []
 var _shrine_pillar_xforms: Array[Transform3D] = []
 var _curse_pillar_xforms: Array[Transform3D] = []
@@ -162,12 +167,12 @@ void fragment() {
 
 	_curse_crystal_mat = StandardMaterial3D.new()
 	_curse_crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_curse_crystal_mat.albedo_color = Color(1.18, 0.30, 0.10)
+	_curse_crystal_mat.albedo_color = CURSE_COLOR_CRYSTAL_ON
 
 	_extra_icon_mat = StandardMaterial3D.new()
 	_extra_icon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_extra_icon_mat.vertex_color_use_as_albedo = true
-	_extra_icon_mat.albedo_color = Color(1.22, 1.22, 1.22)
+	_extra_icon_mat.albedo_color = Color(1.0, 1.0, 1.0)
 
 	_chest_gleam_mat = StandardMaterial3D.new()
 	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -182,22 +187,19 @@ void fragment() {
 
 	_shrine_ring_shader = load(SHRINE_RING_SHADER_PATH) as Shader
 
-	_shrine_stone_mesh = Ps1PropMeshes.load_normalized_gltf_mesh("res://assets/models/world/props/BookStand.gltf", 3.2)
-	if _shrine_stone_mesh == null:
-		_shrine_stone_mesh = _build_shrine_pillar_mesh()
-	_curse_pillar_mesh = Ps1PropMeshes.load_normalized_gltf_mesh("res://assets/models/world/props/Cage_Small.gltf", 3.4)
-	if _curse_pillar_mesh == null:
-		_curse_pillar_mesh = _build_curse_pillar_mesh()
+	_shrine_gltf_mesh = _load_prop_gltf_mesh(SHRINE_GLTF_PATH, 2.4)
+	_chest_gltf_mesh = _load_prop_gltf_mesh(CHEST_GLTF_PATH, 1.15)
+
+	_shrine_stone_mesh = _shrine_gltf_mesh if _shrine_gltf_mesh != null else _build_shrine_pillar_mesh()
+	_curse_pillar_mesh = _shrine_gltf_mesh if _shrine_gltf_mesh != null else _build_curse_pillar_mesh()
 	_curse_diamond_mesh = _build_diamond_mesh(0.38, 0.70)
-	_extra_pedestal_mesh = _build_extra_pedestal_mesh()
+	_extra_pedestal_mesh = _shrine_gltf_mesh if _shrine_gltf_mesh != null else _build_extra_pedestal_mesh()
 	_extra_icon_mesh = _build_diamond_mesh(0.46, 0.78)
 	_beacon_mesh = _build_beacon_mesh()
 	_ring_quad_mesh = PlaneMesh.new()
 	_ring_quad_mesh.size = Vector2(ObjectiveConfig.SHRINE_RADIUS * 2.0, ObjectiveConfig.SHRINE_RADIUS * 2.0)
 
-	_chest_base_mesh = Ps1PropMeshes.load_normalized_gltf_mesh("res://assets/models/world/props/Chest_Wood.gltf", 1.2)
-	if _chest_base_mesh == null:
-		_chest_base_mesh = _build_chest_base_mesh()
+	_chest_base_mesh = _chest_gltf_mesh if _chest_gltf_mesh != null else _build_chest_base_mesh()
 	_chest_lid_mesh = _build_chest_lid_mesh()
 
 	_portal_arch_mesh = _build_portal_arch_mesh()
@@ -211,6 +213,112 @@ void fragment() {
 	_burst_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_burst_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_burst_ring_mat.albedo_color = Color(0.20, 1.0, 0.92, 0.95)
+
+
+func _load_prop_gltf_mesh(gltf_path: String, target_height: float) -> ArrayMesh:
+	if not ResourceLoader.exists(gltf_path):
+		return null
+	var packed := load(gltf_path) as PackedScene
+	if packed == null:
+		return null
+	var temp_root := packed.instantiate() as Node3D
+	if temp_root == null:
+		return null
+
+	var entries: Array[Dictionary] = []
+	_collect_gltf_meshes(temp_root, Transform3D.IDENTITY, entries)
+	if entries.is_empty():
+		temp_root.free()
+		return null
+
+	var min_v := Vector3(INF, INF, INF)
+	var max_v := Vector3(-INF, -INF, -INF)
+	var surface_batches: Array[Dictionary] = []
+	for entry: Dictionary in entries:
+		var mi: MeshInstance3D = entry["mi"] as MeshInstance3D
+		var xform: Transform3D = entry["xform"] as Transform3D
+		var src_mesh: Mesh = mi.mesh
+		if src_mesh == null:
+			continue
+		var surf_count: int = src_mesh.get_surface_count()
+		for s: int in range(surf_count):
+			var arrays: Array = src_mesh.surface_get_arrays(s)
+			if arrays.is_empty():
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			if verts.is_empty():
+				continue
+			for v: Vector3 in verts:
+				var wv: Vector3 = xform * v
+				min_v = min_v.min(wv)
+				max_v = max_v.max(wv)
+			var mat: Material = mi.get_surface_override_material(s)
+			if mat == null:
+				mat = src_mesh.surface_get_material(s)
+			surface_batches.append({
+				"arrays": arrays,
+				"xform": xform,
+				"mat": mat,
+			})
+
+	temp_root.free()
+	if surface_batches.is_empty() or not min_v.is_finite() or not max_v.is_finite():
+		return null
+
+	var size_y: float = maxf(max_v.y - min_v.y, 0.001)
+	var uni_scale: float = target_height / size_y
+	var center_x: float = (min_v.x + max_v.x) * 0.5
+	var center_z: float = (min_v.z + max_v.z) * 0.5
+	var shift := Vector3(-center_x, -min_v.y, -center_z)
+
+	var out_mesh := ArrayMesh.new()
+	var mat_cache: Dictionary = {}
+	for batch: Dictionary in surface_batches:
+		var arrays: Array = (batch["arrays"] as Array).duplicate(true)
+		var xform: Transform3D = batch["xform"] as Transform3D
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var new_verts := PackedVector3Array()
+		new_verts.resize(verts.size())
+		for i: int in range(verts.size()):
+			new_verts[i] = ((xform * verts[i]) + shift) * uni_scale
+		arrays[Mesh.ARRAY_VERTEX] = new_verts
+
+		if arrays.size() > Mesh.ARRAY_NORMAL and arrays[Mesh.ARRAY_NORMAL] is PackedVector3Array:
+			var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			if norms.size() == verts.size():
+				var normal_basis: Basis = xform.basis.inverse().transposed()
+				var new_norms := PackedVector3Array()
+				new_norms.resize(norms.size())
+				for i: int in range(norms.size()):
+					new_norms[i] = (normal_basis * norms[i]).normalized()
+				arrays[Mesh.ARRAY_NORMAL] = new_norms
+
+		var surf_idx: int = out_mesh.get_surface_count()
+		out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+		var src_mat: Material = batch["mat"] as Material
+		if src_mat != null:
+			var mat_key: int = src_mat.get_instance_id()
+			var baked_mat: Material = mat_cache.get(mat_key, null) as Material
+			if baked_mat == null:
+				baked_mat = src_mat.duplicate() as Material
+				if baked_mat is BaseMaterial3D:
+					var bmat := baked_mat as BaseMaterial3D
+					bmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+					bmat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+				mat_cache[mat_key] = baked_mat
+			out_mesh.surface_set_material(surf_idx, baked_mat)
+
+	return out_mesh
+
+
+func _collect_gltf_meshes(node: Node, parent_xform: Transform3D, out: Array[Dictionary]) -> void:
+	var cur_xform: Transform3D = parent_xform
+	if node is Node3D:
+		cur_xform = parent_xform * (node as Node3D).transform
+	if node is MeshInstance3D:
+		out.append({"mi": node, "xform": cur_xform})
+	for child: Node in node.get_children():
+		_collect_gltf_meshes(child, cur_xform, out)
 
 
 func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dictionary:
@@ -343,9 +451,11 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(cpos.x, cpos.z))
 		_spawn_chest(ci, cpos, player_spawn)
 
-	_build_static_batch("ShrinePillars", _shrine_stone_mesh, null if Ps1PropMeshes.is_gltf_mesh(_shrine_stone_mesh) else _stone_mat, _shrine_pillar_xforms)
-	_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, null if Ps1PropMeshes.is_gltf_mesh(_curse_pillar_mesh) else _stone_mat, _curse_pillar_xforms)
-	_build_static_batch("ChestBases", _chest_base_mesh, null if Ps1PropMeshes.is_gltf_mesh(_chest_base_mesh) else _chest_wood_mat, _chest_base_xforms)
+	var shrine_mat: Material = null if _shrine_gltf_mesh != null else _stone_mat
+	var chest_mat: Material = null if _chest_gltf_mesh != null else _chest_wood_mat
+	_build_static_batch("ShrinePillars", _shrine_stone_mesh, shrine_mat, _shrine_pillar_xforms)
+	_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, shrine_mat, _curse_pillar_xforms)
+	_chest_base_mm = _build_static_batch("ChestBases", _chest_base_mesh, chest_mat, _chest_base_xforms)
 
 	# 4) Spawn remaining Forest Stage 1 interactables batched into 2 shared MultiMeshes (+2 draw calls total).
 	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, GREED_SHRINE_COUNT, ExtraKind.GREED, 26.0, 26.0)
@@ -482,82 +592,48 @@ func _build_extra_batches() -> void:
 	if n == 0 or _spawned_root == null:
 		return
 
-	# Batch 1: One static MultiMesh per ExtraKind so each shrine/vendor renders its curated glTF mesh.
-	var kind_specs: Dictionary = {
-		ExtraKind.GREED: {"name": "GreedShrines", "path": "res://assets/models/world/props/Cauldron.gltf", "h": 2.6},
-		ExtraKind.MOAI: {"name": "MoaiShrines", "path": "res://assets/models/world/props/Dummy.gltf", "h": 3.0},
-		ExtraKind.SHADY_GUY: {"name": "ShadyGuyStalls", "path": "res://assets/models/world/props/Stall_Empty.gltf", "h": 3.2},
-		ExtraKind.MAGNET: {"name": "MagnetShrines", "path": "res://assets/models/world/props/CandleStick_Stand.gltf", "h": 3.0},
-		ExtraKind.MICROWAVE: {"name": "MicrowaveStations", "path": "res://assets/models/world/props/Anvil_Log.gltf", "h": 2.6},
-		ExtraKind.CHALLENGE: {"name": "ChallengeShrines", "path": "", "h": 0.0},
-	}
-	var buckets: Dictionary = {}
-	var all_min := Vector3(INF, INF, INF)
-	var all_max := Vector3(-INF, -INF, -INF)
+	# Batch 1: ONE shared static pedestal MultiMesh (+1 draw call).
+	var pmm := MultiMesh.new()
+	pmm.transform_format = MultiMesh.TRANSFORM_3D
+	pmm.use_colors = (_shrine_gltf_mesh == null)
+	pmm.mesh = _extra_pedestal_mesh
+	pmm.instance_count = n
+	var local_aabb: AABB = _extra_pedestal_mesh.get_aabb()
+	var min_p := Vector3(INF, INF, INF)
+	var max_p := Vector3(-INF, -INF, -INF)
 	for i: int in range(n):
-		var kind: int = int(_extras[i]["kind"])
-		if not buckets.has(kind):
-			buckets[kind] = {"xforms": [], "colors": []}
-		var b: Dictionary = buckets[kind] as Dictionary
-		(b["xforms"] as Array).append(_extra_pillar_xforms[i])
-		(b["colors"] as Array).append(_extra_pillar_colors[i])
-
-	for kind_var: Variant in buckets.keys():
-		var kind: int = int(kind_var)
-		var b: Dictionary = buckets[kind] as Dictionary
-		var xf_raw: Array = b["xforms"] as Array
-		var col_raw: Array = b["colors"] as Array
-		var spec: Dictionary = kind_specs.get(kind, {"name": "ExtraKind_%d" % kind, "path": "", "h": 0.0})
-		var gpath: String = str(spec["path"])
-		var mesh: ArrayMesh = null
-		if gpath != "":
-			mesh = Ps1PropMeshes.load_normalized_gltf_mesh(gpath, float(spec["h"]))
-		var using_gltf: bool = mesh != null
-		if mesh == null:
-			mesh = _extra_pedestal_mesh
-
-		var pmm := MultiMesh.new()
-		pmm.transform_format = MultiMesh.TRANSFORM_3D
-		pmm.use_colors = true
-		pmm.mesh = mesh
-		pmm.instance_count = xf_raw.size()
-		var local_aabb: AABB = mesh.get_aabb()
-		var min_p := Vector3(INF, INF, INF)
-		var max_p := Vector3(-INF, -INF, -INF)
-		for j: int in range(xf_raw.size()):
-			var xf: Transform3D = xf_raw[j] as Transform3D
-			pmm.set_instance_transform(j, xf)
-			var pcol: Color = col_raw[j] as Color
-			pmm.set_instance_color(j, Color(
+		var xf: Transform3D = _extra_pillar_xforms[i]
+		pmm.set_instance_transform(i, xf)
+		if _shrine_gltf_mesh == null:
+			var pcol: Color = _extra_pillar_colors[i]
+			pmm.set_instance_color(i, Color(
 				clampf(pcol.r * 1.12, 0.0, 1.25),
 				clampf(pcol.g * 1.12, 0.0, 1.25),
 				clampf(pcol.b * 1.12, 0.0, 1.25),
 				pcol.a
-			) if not using_gltf else Color.WHITE)
-			for ix: int in range(2):
-				for iy: int in range(2):
-					for iz: int in range(2):
-						var corner := Vector3(
-							local_aabb.position.x + local_aabb.size.x * float(ix),
-							local_aabb.position.y + local_aabb.size.y * float(iy),
-							local_aabb.position.z + local_aabb.size.z * float(iz)
-						)
-						var wp: Vector3 = xf * corner
-						min_p = min_p.min(wp)
-						max_p = max_p.max(wp)
-		var tight_aabb := AABB(min_p, max_p - min_p)
-		all_min = all_min.min(min_p)
-		all_max = all_max.max(max_p)
-		pmm.custom_aabb = tight_aabb
-		var pmmi := MultiMeshInstance3D.new()
-		pmmi.name = str(spec["name"])
-		pmmi.multimesh = pmm
-		if not using_gltf:
-			pmmi.material_override = _stone_mat
-		pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		pmmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-		pmmi.custom_aabb = tight_aabb
-		_spawned_root.add_child(pmmi)
+			))
+		for ix: int in range(2):
+			for iy: int in range(2):
+				for iz: int in range(2):
+					var corner := Vector3(
+						local_aabb.position.x + local_aabb.size.x * float(ix),
+						local_aabb.position.y + local_aabb.size.y * float(iy),
+						local_aabb.position.z + local_aabb.size.z * float(iz)
+					)
+					var wp: Vector3 = xf * corner
+					min_p = min_p.min(wp)
+					max_p = max_p.max(wp)
+	var tight_aabb := AABB(min_p, max_p - min_p)
+	pmm.custom_aabb = tight_aabb
+	var pmmi := MultiMeshInstance3D.new()
+	pmmi.name = "ExtraInteractablePillars"
+	pmmi.multimesh = pmm
+	if _shrine_gltf_mesh == null:
+		pmmi.material_override = _stone_mat
+	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pmmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	pmmi.custom_aabb = tight_aabb
+	_spawned_root.add_child(pmmi)
 
 	# Batch 2: ONE shared tintable floating-icon MultiMesh (+1 draw call).
 	var imm := MultiMesh.new()
@@ -567,11 +643,9 @@ func _build_extra_batches() -> void:
 	imm.instance_count = n
 	for i: int in range(n):
 		var pos: Vector3 = _extras[i]["position"] as Vector3
-		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + 3.45, pos.z)))
-		var raw_col: Color = _extra_icon_colors[i]
-		var vivid_col := Color.from_hsv(raw_col.h, clampf(raw_col.s * 1.28, 0.72, 1.0), 1.0, raw_col.a)
-		imm.set_instance_color(i, vivid_col)
-	var icon_aabb := AABB(all_min, all_max - all_min).grow(6.0)
+		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + 2.85, pos.z)))
+		imm.set_instance_color(i, _extra_icon_colors[i])
+	var icon_aabb := tight_aabb.grow(6.0)
 	imm.custom_aabb = icon_aabb
 	var immi := MultiMeshInstance3D.new()
 	immi.name = "ExtraInteractableIcons"
@@ -584,12 +658,12 @@ func _build_extra_batches() -> void:
 	_extra_icon_mm = imm
 
 
-func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xforms: Array[Transform3D]) -> void:
+func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xforms: Array[Transform3D]) -> MultiMesh:
 	if xforms.is_empty() or mesh == null:
-		return
+		return null
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
-	mm.use_colors = true
+	mm.use_colors = (mat != null)
 	mm.mesh = mesh
 	mm.instance_count = xforms.size()
 	var local_aabb: AABB = mesh.get_aabb()
@@ -598,7 +672,8 @@ func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xfor
 	for i: int in range(xforms.size()):
 		var xf: Transform3D = xforms[i]
 		mm.set_instance_transform(i, xf)
-		mm.set_instance_color(i, Color.WHITE)
+		if mat != null:
+			mm.set_instance_color(i, Color.WHITE)
 		for ix: int in range(2):
 			for iy: int in range(2):
 				for iz: int in range(2):
@@ -616,10 +691,13 @@ func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xfor
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm
-	mmi.material_override = mat
+	if mat != null:
+		mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	mmi.custom_aabb = tight_aabb
 	_spawned_root.add_child(mmi)
+	return mm
 
 
 func _clear_spawned() -> void:
@@ -637,6 +715,7 @@ func _clear_spawned() -> void:
 	_extra_pillar_colors.clear()
 	_extra_icon_colors.clear()
 	_extra_icon_mm = null
+	_chest_base_mm = null
 	if _spawned_root != null:
 		_spawned_root.queue_free()
 		_spawned_root = null
@@ -1068,11 +1147,12 @@ func _spawn_curse_shrine(idx: int, pos: Vector3) -> void:
 	var pillar_yaw: float = _rng.randf_range(0.0, TAU)
 	_curse_pillar_xforms.append(Transform3D(Basis.from_euler(Vector3(0.0, pillar_yaw, 0.0)), pos))
 
+	var crystal_y: float = 2.85 if _shrine_gltf_mesh != null else 4.35
 	var crystal := MeshInstance3D.new()
 	crystal.name = "CurseCrystal"
 	crystal.mesh = _curse_diamond_mesh
 	crystal.material_override = _curse_crystal_mat
-	crystal.position = Vector3(0.0, 4.35, 0.0)
+	crystal.position = Vector3(0.0, crystal_y, 0.0)
 	crystal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(crystal)
 
@@ -1081,6 +1161,7 @@ func _spawn_curse_shrine(idx: int, pos: Vector3) -> void:
 		"node": root,
 		"position": pos,
 		"crystal": crystal,
+		"base_y": crystal_y,
 		"used": false,
 		"phase": float(idx) * 2.1,
 	})
@@ -1099,11 +1180,12 @@ func _spawn_shrine(idx: int, pos: Vector3) -> void:
 	crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	crystal_mat.albedo_color = SHRINE_COLOR_CRYSTAL_ON
 
+	var crystal_y: float = 2.85 if _shrine_gltf_mesh != null else 3.85
 	var crystal := MeshInstance3D.new()
 	crystal.name = "Crystal"
 	crystal.mesh = _build_diamond_mesh(0.32, 0.58)
 	crystal.material_override = crystal_mat
-	crystal.position = Vector3(0.0, 3.85, 0.0)
+	crystal.position = Vector3(0.0, crystal_y, 0.0)
 	crystal.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(crystal)
 
@@ -1141,6 +1223,7 @@ func _spawn_shrine(idx: int, pos: Vector3) -> void:
 		"beacon": beacon,
 		"crystal": crystal,
 		"crystal_mat": crystal_mat,
+		"base_y": crystal_y,
 		"ring": ring,
 		"ring_mat": ring_mat,
 		"progress": 0.0,
@@ -1158,31 +1241,38 @@ func _spawn_chest(idx: int, pos: Vector3, player_spawn: Vector3) -> void:
 	root.rotation.y = face_yaw
 	_spawned_root.add_child(root)
 
-	_chest_base_xforms.append(Transform3D(Basis.from_euler(Vector3(0.0, face_yaw, 0.0)), pos))
+	var base_xf := Transform3D(Basis.from_euler(Vector3(0.0, face_yaw, 0.0)), pos)
+	_chest_base_xforms.append(base_xf)
 
+	var use_gltf: bool = (_chest_gltf_mesh != null)
 	var gleam := MeshInstance3D.new()
 	gleam.name = "LockGleam"
-	var gleam_box := BoxMesh.new()
-	gleam_box.size = Vector3(0.24, 0.24, 0.08)
-	gleam.mesh = gleam_box
+	if use_gltf:
+		gleam.mesh = _build_diamond_mesh(0.14, 0.24)
+		gleam.position = Vector3(0.0, 1.42, 0.0)
+	else:
+		var gleam_box := BoxMesh.new()
+		gleam_box.size = Vector3(0.24, 0.24, 0.08)
+		gleam.mesh = gleam_box
+		gleam.position = Vector3(0.0, 0.44, 0.45)
 	gleam.material_override = _chest_gleam_mat
-	gleam.position = Vector3(0.0, 0.44, 0.45)
 	gleam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	root.add_child(gleam)
 
-	var lid_pivot := Node3D.new()
-	lid_pivot.name = "LidPivot"
-	lid_pivot.position = Vector3(0.0, 0.54, -0.40)
-	root.add_child(lid_pivot)
+	var lid_pivot: Node3D = null
+	if not use_gltf:
+		lid_pivot = Node3D.new()
+		lid_pivot.name = "LidPivot"
+		lid_pivot.position = Vector3(0.0, 0.54, -0.40)
+		root.add_child(lid_pivot)
 
-	var lid_mi := MeshInstance3D.new()
-	lid_mi.name = "Lid"
-	lid_mi.mesh = _chest_lid_mesh
-	lid_mi.material_override = _chest_wood_mat
-	lid_mi.position = Vector3(0.0, 0.0, 0.40)
-	lid_mi.visible = not Ps1PropMeshes.is_gltf_mesh(_chest_base_mesh)
-	lid_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	lid_pivot.add_child(lid_mi)
+		var lid_mi := MeshInstance3D.new()
+		lid_mi.name = "Lid"
+		lid_mi.mesh = _chest_lid_mesh
+		lid_mi.material_override = _chest_wood_mat
+		lid_mi.position = Vector3(0.0, 0.0, 0.40)
+		lid_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lid_pivot.add_child(lid_mi)
 
 	var lbl := Label3D.new()
 	lbl.name = "PriceLabel"
@@ -1194,7 +1284,7 @@ func _spawn_chest(idx: int, pos: Vector3, player_spawn: Vector3) -> void:
 	lbl.pixel_size = 0.011
 	lbl.modulate = CHEST_COLOR_AFFORD
 	lbl.outline_modulate = Color(0.06, 0.04, 0.02, 0.94)
-	lbl.position = Vector3(0.0, 1.55, 0.0)
+	lbl.position = Vector3(0.0, 1.85 if use_gltf else 1.55, 0.0)
 	lbl.visible = false
 	root.add_child(lbl)
 
@@ -1202,12 +1292,14 @@ func _spawn_chest(idx: int, pos: Vector3, player_spawn: Vector3) -> void:
 		"index": idx,
 		"node": root,
 		"position": pos,
+		"base_xf": base_xf,
 		"lid_pivot": lid_pivot,
 		"gleam": gleam,
 		"label": lbl,
 		"opened": false,
 		"lock_timer": 0.0,
 		"lid_angle": 0.0,
+		"open_anim": 0.0,
 	})
 
 
@@ -1297,7 +1389,7 @@ func _step_extra_icons() -> void:
 		var pos: Vector3 = ex["position"] as Vector3
 		var ph: float = float(ex["phase"])
 		var b := Basis.from_euler(Vector3(0.0, _elapsed * 1.65 + ph, 0.0))
-		_extra_icon_mm.set_instance_transform(i, Transform3D(b, Vector3(pos.x, pos.y + 3.45 + sin(_elapsed * 2.6 + ph) * 0.22, pos.z)))
+		_extra_icon_mm.set_instance_transform(i, Transform3D(b, Vector3(pos.x, pos.y + 2.85 + sin(_elapsed * 2.6 + ph) * 0.20, pos.z)))
 
 
 func _step_curse_shrines() -> void:
@@ -1307,7 +1399,8 @@ func _step_curse_shrines() -> void:
 		var crystal: MeshInstance3D = k.get("crystal") as MeshInstance3D
 		if crystal != null and crystal.visible:
 			var ph: float = float(k["phase"])
-			crystal.position.y = 4.35 + sin(_elapsed * 2.8 + ph) * 0.24
+			var base_y: float = float(k.get("base_y", 2.85))
+			crystal.position.y = base_y + sin(_elapsed * 2.8 + ph) * 0.20
 			crystal.rotation.y = _elapsed * 1.6 + ph
 
 
@@ -1332,8 +1425,9 @@ func _step_shrines(
 		s["phase"] = phase
 		if crystal != null:
 			var done: bool = bool(s["completed"])
+			var base_y: float = float(s.get("base_y", 2.85))
 			crystal.rotation.y += dt * (0.35 if done else 1.65)
-			crystal.position.y = 3.85 + sin(phase * 2.2) * (0.04 if done else 0.14)
+			crystal.position.y = base_y + sin(phase * 2.2) * (0.04 if done else 0.14)
 
 		if bool(s["completed"]):
 			continue
@@ -1377,7 +1471,7 @@ func _step_shrines(
 			var cmat: StandardMaterial3D = s["crystal_mat"] as StandardMaterial3D
 			if cmat != null:
 				cmat.albedo_color = SHRINE_COLOR_CRYSTAL_OFF
-			_spawn_burst_ring(spos, Color(0.32, 0.96, 1.0, 0.90), SHRINE_DOME_RADIUS)
+			_spawn_burst_ring(spos, SHRINE_COLOR_CRYSTAL_OFF, SHRINE_DOME_RADIUS)
 			completed_idx = i
 			completed_pos = spos
 
@@ -1401,11 +1495,24 @@ func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: b
 	for i: int in range(_chests.size()):
 		var c: Dictionary = _chests[i]
 		if bool(c["opened"]):
-			var lid_a: float = float(c["lid_angle"])
-			if lid_a < 1.85:
-				lid_a = minf(lid_a + dt * 7.5, 1.85)
-				c["lid_angle"] = lid_a
-				(c["lid_pivot"] as Node3D).rotation.x = -lid_a
+			var lid_pivot: Node3D = c.get("lid_pivot") as Node3D
+			if lid_pivot != null:
+				var lid_a: float = float(c["lid_angle"])
+				if lid_a < 1.85:
+					lid_a = minf(lid_a + dt * 7.5, 1.85)
+					c["lid_angle"] = lid_a
+					lid_pivot.rotation.x = -lid_a
+			elif _chest_base_mm != null and i < _chest_base_mm.instance_count:
+				var anim: float = float(c.get("open_anim", 0.0))
+				if anim < 1.0:
+					anim = minf(anim + dt * 4.2, 1.0)
+					c["open_anim"] = anim
+					var base_xf: Transform3D = c["base_xf"] as Transform3D
+					var pop: float = sin(anim * PI) * 0.22
+					var scale_xz: float = lerpf(1.0 + pop * 0.5, 0.94, anim)
+					var scale_y: float = lerpf(1.0 + pop, 0.62, anim)
+					var open_basis: Basis = base_xf.basis.scaled_local(Vector3(scale_xz, scale_y, scale_xz))
+					_chest_base_mm.set_instance_transform(i, Transform3D(open_basis, base_xf.origin))
 			continue
 
 		var cpos: Vector3 = c["position"]
