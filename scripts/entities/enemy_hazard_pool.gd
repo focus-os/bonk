@@ -22,6 +22,7 @@ var p_life := PackedFloat32Array()
 var p_max_life := PackedFloat32Array()
 var p_color := PackedColorArray()
 var p_is_boss_hit := PackedByteArray()
+var p_turn_rate := PackedFloat32Array()
 var proj_count: int = 0
 
 # Telegraph Ring SoA buffers (1 MultiMesh DC, 20-float stride: 12 xf + 4 color + 4 custom).
@@ -67,6 +68,7 @@ func _allocate() -> void:
 	p_max_life.resize(MAX_PROJ)
 	p_color.resize(MAX_PROJ)
 	p_is_boss_hit.resize(MAX_PROJ)
+	p_turn_rate.resize(MAX_PROJ)
 
 	r_pos.resize(MAX_RINGS)
 	r_normal.resize(MAX_RINGS)
@@ -240,7 +242,8 @@ func spawn_orb(
 	damage: float,
 	lifetime: float,
 	color: Color,
-	is_boss_hit: bool = false
+	is_boss_hit: bool = false,
+	turn_rate_rad: float = 0.0
 ) -> int:
 	if proj_count >= MAX_PROJ:
 		return -1
@@ -255,6 +258,7 @@ func spawn_orb(
 	p_max_life[idx] = maxf(lifetime, 0.05)
 	p_color[idx] = color
 	p_is_boss_hit[idx] = 1 if is_boss_hit else 0
+	p_turn_rate[idx] = maxf(turn_rate_rad, 0.0)
 	return idx
 
 
@@ -319,6 +323,7 @@ func _swap_pop_proj(idx: int) -> void:
 		p_max_life[idx] = p_max_life[last]
 		p_color[idx] = p_color[last]
 		p_is_boss_hit[idx] = p_is_boss_hit[last]
+		p_turn_rate[idx] = p_turn_rate[last]
 
 
 func _swap_pop_ring(idx: int) -> void:
@@ -355,7 +360,25 @@ func step_hazards(
 	while pi >= 0:
 		var life: float = p_life[pi] - dt
 		var prev_p: Vector3 = p_pos[pi]
-		var cur_p: Vector3 = prev_p + p_vel[pi] * dt
+		var vel: Vector3 = p_vel[pi]
+		var turn_rate: float = p_turn_rate[pi]
+		if turn_rate > 0.0:
+			var target_p: Vector3 = player_pos + Vector3(0.0, 1.0, 0.0)
+			var to_tx: float = target_p.x - prev_p.x
+			var to_tz: float = target_p.z - prev_p.z
+			var hlen_sq: float = vel.x * vel.x + vel.z * vel.z
+			var tlen_sq: float = to_tx * to_tx + to_tz * to_tz
+			if hlen_sq > 0.0001 and tlen_sq > 0.0001:
+				var cur_yaw: float = atan2(vel.x, vel.z)
+				var tgt_yaw: float = atan2(to_tx, to_tz)
+				var yaw_diff: float = wrapf(tgt_yaw - cur_yaw, -PI, PI)
+				var max_turn: float = turn_rate * dt
+				var new_yaw: float = cur_yaw + clampf(yaw_diff, -max_turn, max_turn)
+				var hspd: float = sqrt(hlen_sq)
+				vel.x = sin(new_yaw) * hspd
+				vel.z = cos(new_yaw) * hspd
+				p_vel[pi] = vel
+		var cur_p: Vector3 = prev_p + vel * dt
 		p_prev_pos[pi] = prev_p
 		p_pos[pi] = cur_p
 		p_life[pi] = life

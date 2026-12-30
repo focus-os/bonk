@@ -120,6 +120,7 @@ const BUDGET_MIN3_END: float = 46.0
 const BUDGET_LATE_5MIN: float = 66.0
 const BUDGET_MAX_CAP: float = 105.0
 const MAX_REGULAR_SPAWNS_PER_SEC: int = 8
+const MAX_SPAWNS_PER_TICK: int = 8
 
 # Forward/flank spawn director tuning.
 const TETHER_SCAN_INTERVAL: float = 0.35
@@ -205,6 +206,7 @@ var elapsed_time: float = 0.0
 var sim_tick: int = 0
 var _next_uid: int = 1
 var stage_difficulty: float = 0.0
+var _synced_stage_difficulty: float = 0.0
 
 # Last killed metadata read synchronously by main._on_enemy_killed().
 var last_killed_is_elite: bool = false
@@ -219,11 +221,14 @@ var total_relocated_count: int = 0
 var total_forward_placements: int = 0
 var total_flank_placements: int = 0
 var total_scramble_triggers: int = 0
+var last_director_event: Dictionary = {}
 
 var spatial_grid: SpatialGrid
 var hazard_pool: EnemyHazardPool = null
+var _spawn_director: SpawnDirector = SpawnDirector.new()
 var _presets: Dictionary = EnemyArchetypeData.build_forest_stage1_presets()
 var _miniboss_order: Array[int] = [SUBTYPE_STONE_GOLEM, SUBTYPE_CHUNKHAM]
+var _miniboss_spawn_events_fired: int = 0
 var _miniboss_3m_spawned: bool = false
 var _miniboss_8m_spawned: bool = false
 
@@ -283,6 +288,18 @@ func _ready() -> void:
 
 func set_hazard_pool(pool: EnemyHazardPool) -> void:
 	hazard_pool = pool
+
+
+func get_spawn_director() -> SpawnDirector:
+	if _spawn_director == null:
+		_spawn_director = SpawnDirector.new()
+	return _spawn_director
+
+
+func set_spawn_director(director: SpawnDirector) -> void:
+	_spawn_director = director if director != null else SpawnDirector.new()
+	stage_difficulty = _spawn_director.difficulty
+	_synced_stage_difficulty = stage_difficulty
 
 
 func _shuffle_miniboss_order() -> void:
@@ -462,8 +479,11 @@ func finish_warmup() -> void:
 
 
 func get_scaled_enemy_hp() -> float:
-	var t_min: float = maxf(elapsed_time, 0.0) / 60.0
-	return 7.0 * 0.80 * (1.0 + 0.10 * t_min + 1.1 * stage_difficulty)
+	var dir: SpawnDirector = get_spawn_director()
+	if absf(stage_difficulty - _synced_stage_difficulty) > 0.00001:
+		dir.add_difficulty(stage_difficulty - _synced_stage_difficulty)
+		_synced_stage_difficulty = stage_difficulty
+	return dir.calc_enemy_hp(7.0, false, false, false)
 
 
 func get_scaled_enemy_speed() -> float:
@@ -480,8 +500,9 @@ func _sync_multimesh_counts() -> void:
 
 
 func get_desired_enemy_budget(t_sec: float = -1.0) -> int:
-	var t: float = elapsed_time if t_sec < 0.0 else t_sec
-	t = maxf(t, 0.0)
+	if t_sec < 0.0:
+		return get_spawn_director().get_target_and_cap().x
+	var t: float = maxf(t_sec, 0.0)
 	if t <= 60.0:
 		return int(round(lerpf(BUDGET_MIN1_START, BUDGET_MIN1_END, t / 60.0)))
 	if t <= 120.0:
@@ -501,7 +522,18 @@ func get_floor_max_angle_deg() -> float:
 	return FLOOR_MAX_ANGLE_DEG
 
 
-func reset_pool() -> void:
+func is_execute_immune(idx: int) -> bool:
+	if idx < 0 or idx >= active_count:
+		return false
+	var arch: int = e_arch[idx]
+	if arch == ARCH_ELITE:
+		return true
+	if arch == ARCH_GHOST and (e_flags[idx] & 15) >= 12:
+		return true
+	return false
+
+
+func reset_pool(is_retry: bool = true) -> void:
 	active_count = 0
 	elapsed_time = 0.0
 	sim_tick = 0
@@ -515,8 +547,14 @@ func reset_pool() -> void:
 	_smoothed_player_vel_xz = Vector2.ZERO
 	_last_player_fwd = Vector2(0.0, -1.0)
 	_last_player_moving = false
+	_miniboss_spawn_events_fired = 0
 	_miniboss_3m_spawned = false
 	_miniboss_8m_spawned = false
+	last_director_event = {}
+	var dir: SpawnDirector = get_spawn_director()
+	dir.reset_for_stage(0 if is_retry else dir.stage_idx, is_retry)
+	stage_difficulty = dir.difficulty
+	_synced_stage_difficulty = stage_difficulty
 	_shuffle_miniboss_order()
 	_unlocked_cards.clear()
 	_unlocked_cards.append("goblin")
@@ -729,7 +767,9 @@ func spawn_at(
 	arch: int = ARCH_SWARMER,
 	subtype: int = SUBTYPE_NORMAL,
 	elite_mod_override: int = -1,
-	card_key: String = ""
+	card_key: String = "",
+	miniboss_hp_override: float = -1.0,
+	is_swarm_unit: bool = false
 ) -> int:
 	if active_count >= MAX_ENEMIES:
 		return -1
@@ -757,23 +797,25 @@ func spawn_at(
 	var is_flying: bool = (clamped_arch == ARCH_GHOST) or (preset != null and preset.is_flying)
 	var gy: float = TerrainMath.get_height(x, z)
 	if is_flying:
-		gy += GHOST_HOVER_OFFSET
+		gy += 1.6 if clamped_arch == ARCH_GHOST else GHOST_HOVER_OFFSET
 
 	var idx: int = active_count
 	active_count += 1
 	var uid: int = _next_uid
 	_next_uid += 1
 
-	var t_min: float = maxf(elapsed_time, 0.0) / 60.0
-	var hp_scale: float = 0.80 * (1.0 + 0.10 * t_min + 1.1 * stage_difficulty)
-	var dmg_scale: float = 0.75 * (1.0 + 0.028 * t_min + stage_difficulty)
-	var base_hp: float = (preset.base_hp if preset != null else 7.0) * hp_scale
+	var dir: SpawnDirector = get_spawn_director()
+	if absf(stage_difficulty - _synced_stage_difficulty) > 0.00001:
+		dir.add_difficulty(stage_difficulty - _synced_stage_difficulty)
+		_synced_stage_difficulty = stage_difficulty
+	var base_hp: float = dir.calc_enemy_hp(preset.base_hp if preset != null else 7.0, false, false, is_swarm_unit)
 	var base_spd: float = preset.base_speed if preset != null else 5.0
-	var base_dmg: float = (preset.base_damage if preset != null else 15.0) * dmg_scale
+	var base_dmg: float = dir.calc_enemy_damage(preset.base_damage if preset != null else 15.0, false)
 	var kb_res: float = preset.kb_resistance if preset != null else 0.0
 	var sc: float = _arch_scale_default(clamped_arch)
 	var tint_id: int = preset.tint_id if preset != null else (uid % 4)
 	var elite_mod: int = ELITE_NONE
+	var vis_rim_mod: int = ELITE_NONE
 	var rim_pulse: float = 0.0
 	var shield_max: float = 0.0
 	var atk_cd: float = 0.0
@@ -787,8 +829,8 @@ func spawn_at(
 				tint_id = uid % 4
 		ARCH_MAGE:
 			var mp: EnemyArchetypeData = _presets.get("mage") as EnemyArchetypeData
-			base_hp = (mp.base_hp if mp != null else 15.0) * hp_scale
-			base_dmg = (mp.base_damage if mp != null else 24.0) * dmg_scale
+			base_hp = dir.calc_enemy_hp(mp.base_hp if mp != null else 15.0, false, false, is_swarm_unit)
+			base_dmg = dir.calc_enemy_damage(mp.base_damage if mp != null else 24.0, false)
 			base_spd = mp.base_speed if mp != null else 5.0
 			kb_res = mp.kb_resistance if mp != null else 0.0
 			tint_id = 4 + (uid % 2)
@@ -797,8 +839,8 @@ func spawn_at(
 			card_id = CARD_MAGE
 		ARCH_BRUTE:
 			var bp: EnemyArchetypeData = preset if preset != null else (_presets.get("golem") as EnemyArchetypeData)
-			base_hp = (bp.base_hp if bp != null else 20.0) * hp_scale
-			base_dmg = (bp.base_damage if bp != null else 20.0) * dmg_scale
+			base_hp = dir.calc_enemy_hp(bp.base_hp if bp != null else 20.0, false, false, is_swarm_unit)
+			base_dmg = dir.calc_enemy_damage(bp.base_damage if bp != null else 20.0, false)
 			base_spd = bp.base_speed if bp != null else 5.0
 			kb_res = bp.kb_resistance if bp != null else 1.0
 			tint_id = bp.tint_id if bp != null else (6 + (uid % 2))
@@ -808,26 +850,56 @@ func spawn_at(
 				resolved_subtype = SUBTYPE_STONE_GOLEM
 			var preset_key: String = "chunkham" if resolved_subtype == SUBTYPE_CHUNKHAM else "stone_golem"
 			var mbp: EnemyArchetypeData = _presets.get(preset_key) as EnemyArchetypeData
-			var mb_base_hp: float = MINIBOSS_8M_BASE_HP if elapsed_time >= MINIBOSS_8M_SEC else MINIBOSS_3M_BASE_HP
-			base_hp = mb_base_hp * hp_scale
-			base_dmg = (mbp.base_damage if mbp != null else 40.0) * dmg_scale
+			var mb_base_hp: float = miniboss_hp_override if miniboss_hp_override > 0.0 else (MINIBOSS_8M_BASE_HP if dir.stage_sec >= MINIBOSS_8M_SEC else MINIBOSS_3M_BASE_HP)
+			base_hp = dir.calc_enemy_hp(mb_base_hp, false, false, false)
+			base_dmg = dir.calc_enemy_damage(mbp.base_damage if mbp != null else 40.0, false)
 			base_spd = mbp.base_speed if mbp != null else 5.5
 			kb_res = mbp.kb_resistance if mbp != null else 3.5
 			sc = 1.45
 			tint_id = mbp.tint_id if mbp != null else (12 if resolved_subtype == SUBTYPE_CHUNKHAM else 6)
 			elite_mod = ELITE_CURSED
+			vis_rim_mod = ELITE_CURSED
 			rim_pulse = 0.9
 			atk_cd = 2.8 if resolved_subtype == SUBTYPE_STONE_GOLEM else 2.5
 			atk2_cd = 5.5 if resolved_subtype == SUBTYPE_STONE_GOLEM else 4.0
 			card_id = CARD_MINIBOSS
 		ARCH_GHOST:
-			base_hp = get_scaled_enemy_hp() * 1.1
-			base_spd = get_scaled_enemy_speed() * 1.16
-			base_dmg = _contact_damage * dmg_scale
-			kb_res = 0.25
-			tint_id = 10 + (uid % 2)
-			elite_mod = ELITE_OVERSHIELD
-			rim_pulse = 0.65
+			var g_tier: int = dir.get_ghost_tier_index()
+			var g_hp: float = 10.0
+			var g_dmg: float = 10.0
+			var g_spd: float = 7.2
+			var g_kb: float = 0.0
+			var g_tint: int = 10
+			var g_rim: int = ELITE_OVERSHIELD
+			if g_tier == 1:
+				g_hp = 20.0
+				g_dmg = 13.0
+				g_spd = 8.4
+				g_kb = 1.0
+				g_tint = 11
+				g_rim = ELITE_OVERSHIELD
+			elif g_tier == 2:
+				g_hp = 40.0
+				g_dmg = 20.0
+				g_spd = 9.6
+				g_kb = 5.0
+				g_tint = 12
+				g_rim = ELITE_HASTE
+			elif g_tier >= 3:
+				g_hp = 100.0
+				g_dmg = 30.0
+				g_spd = 12.0
+				g_kb = 50.0
+				g_tint = 13
+				g_rim = ELITE_CURSED
+			base_hp = dir.calc_enemy_hp(g_hp, false, false, true)
+			base_dmg = dir.calc_enemy_damage(g_dmg, false)
+			base_spd = g_spd
+			kb_res = g_kb
+			tint_id = g_tint
+			elite_mod = ELITE_NONE # Keep Ghosts out of regular elite drop/cap logic.
+			vis_rim_mod = g_rim
+			rim_pulse = 0.65 + 0.10 * float(g_tier)
 			is_flying = true
 			card_id = CARD_GHOST
 
@@ -836,10 +908,11 @@ func spawn_at(
 		var apply_mod: int = ELITE_NONE
 		if elite_mod_override >= ELITE_OVERSHIELD and elite_mod_override <= ELITE_EXPLODER:
 			apply_mod = elite_mod_override
-		elif elite_mod_override < 0 and elapsed_time >= ELITE_UNLOCK_SEC and _count_active_elites() < ELITE_MAX_ACTIVE and _rng.randf() < ELITE_CHANCE:
+		elif elite_mod_override < 0 and (not is_swarm_unit) and elapsed_time >= ELITE_UNLOCK_SEC and _count_active_elites() < ELITE_MAX_ACTIVE and _rng.randf() < ELITE_CHANCE:
 			apply_mod = _rng.randi_range(ELITE_OVERSHIELD, ELITE_EXPLODER)
 		if apply_mod != ELITE_NONE:
 			elite_mod = apply_mod
+			vis_rim_mod = apply_mod
 			base_hp *= 10.0
 			base_dmg *= 1.5
 			sc *= 1.35
@@ -867,7 +940,7 @@ func spawn_at(
 	e_rim_pulse[idx] = rim_pulse
 	e_arch[idx] = clamped_arch
 	e_state[idx] = STATE_CHASE
-	e_flags[idx] = (tint_id & 15) | ((elite_mod & 7) << 4)
+	e_flags[idx] = (tint_id & 15) | ((vis_rim_mod & 7) << 4)
 	e_last_tick[idx] = sim_tick
 	e_tick_stride[idx] = 1
 
@@ -907,6 +980,21 @@ func spawn_at(
 	enemy_uid[idx] = uid
 	spatial_grid.insert(idx, x, z)
 	return idx
+
+
+func spawn_boss_adds(center: Vector3, count: int) -> int:
+	var spawned: int = 0
+	var total: int = maxi(count, 0)
+	for i: int in range(total):
+		if active_count >= MAX_ENEMIES:
+			break
+		var ang: float = float(i) * (TAU / maxf(float(total), 1.0)) + _rng.randf_range(-0.22, 0.22)
+		var dist: float = _rng.randf_range(3.6, 6.2)
+		var sx: float = center.x + cos(ang) * dist
+		var sz: float = center.z + sin(ang) * dist
+		if spawn_at(sx, sz, ARCH_SWARMER, SUBTYPE_NORMAL, 0, "goblin", -1.0, false) != -1:
+			spawned += 1
+	return spawned
 
 
 func _pick_director_spawn_pos(player_pos: Vector3, fwd_dir: Vector2, is_moving: bool, min_dist: float = -1.0, max_dist: float = -1.0) -> Vector2:
@@ -1097,7 +1185,7 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 		var killed_is_miniboss: bool = e_arch[idx] == ARCH_ELITE and e_subtype[idx] > 0
 		var killed_name: String = _miniboss_name_for_subtype(e_subtype[idx]) if killed_is_miniboss else ""
 		var killed_dmg: float = e_damage[idx]
-		last_killed_is_elite = killed_mod > 0 and not killed_is_miniboss
+		last_killed_is_elite = killed_mod > 0 and not killed_is_miniboss and e_arch[idx] != ARCH_GHOST
 		last_killed_is_miniboss = killed_is_miniboss
 		last_killed_name = killed_name
 		if last_killed_is_elite and not _first_elite_killed:
@@ -1361,6 +1449,13 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 	if _rear_attack_cd > 0.0:
 		_rear_attack_cd = maxf(_rear_attack_cd - dt, 0.0)
 
+	var dir: SpawnDirector = get_spawn_director()
+	if absf(stage_difficulty - _synced_stage_difficulty) > 0.00001:
+		dir.add_difficulty(stage_difficulty - _synced_stage_difficulty)
+		_synced_stage_difficulty = stage_difficulty
+	var dir_ev: Dictionary = dir.step_director(dt)
+	last_director_event = dir_ev
+
 	# Unlock 1 additional authentic Forest Stage 1 melee card every 60 s.
 	while elapsed_time >= _next_card_unlock_sec:
 		_unlock_next_forest_card()
@@ -1371,30 +1466,68 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		_regular_spawn_window_timer = fmod(_regular_spawn_window_timer, 1.0)
 		_regular_spawns_this_window = 0
 
-	# Timed Forest Minibosses at 3:00 (180 s) and 8:00 (480 s).
-	if (not _miniboss_3m_spawned) and elapsed_time >= MINIBOSS_3M_SEC:
-		_miniboss_3m_spawned = true
-		var sub1: int = _miniboss_order[0]
-		var mp1: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, 35.0, 55.0)
-		if spawn_at(mp1.x, mp1.y, ARCH_ELITE, sub1) != -1:
-			miniboss_spawned.emit(_miniboss_name_for_subtype(sub1))
-	elif (not _miniboss_8m_spawned) and elapsed_time >= MINIBOSS_8M_SEC:
-		_miniboss_8m_spawned = true
-		var sub2: int = _miniboss_order[1]
-		var mp2: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, 35.0, 55.0)
-		if spawn_at(mp2.x, mp2.y, ARCH_ELITE, sub2) != -1:
-			miniboss_spawned.emit(_miniboss_name_for_subtype(sub2))
+	# Timed Forest Minibosses from SpawnDirector (1 + boss_curses count, deterministic HP).
+	var mb_count: int = int(dir_ev.get("spawn_miniboss_count", 0))
+	if mb_count > 0:
+		var mb_hp: float = float(dir_ev.get("miniboss_base_hp", MINIBOSS_3M_BASE_HP))
+		var event_slot: int = _miniboss_spawn_events_fired
+		_miniboss_spawn_events_fired += 1
+		if event_slot == 0:
+			_miniboss_3m_spawned = true
+		elif event_slot == 1:
+			_miniboss_8m_spawned = true
+		for mb_i: int in range(mb_count):
+			var sub: int = _miniboss_order[(event_slot + mb_i) % _miniboss_order.size()]
+			var mp: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving, 35.0, 55.0)
+			if spawn_at(mp.x, mp.y, ARCH_ELITE, sub, -1, "", mb_hp, false) != -1:
+				miniboss_spawned.emit(_miniboss_name_for_subtype(sub))
 
-	var wave_target: int = get_desired_enemy_budget(elapsed_time)
-	var late_t: float = clampf(elapsed_time / 180.0, 0.0, 1.0)
-	_spawn_timer -= dt
-	if _spawn_timer <= 0.0:
-		_spawn_timer = lerpf(0.62, 0.40, late_t)
-		var window_left: int = maxi(MAX_REGULAR_SPAWNS_PER_SEC - _regular_spawns_this_window, 0)
-		if active_count < wave_target and window_left > 0:
-			var missing: int = wave_target - active_count
-			var batch_cap: int = 3 if elapsed_time < 120.0 else 4
-			var batch: int = mini(mini(missing, batch_cap), window_left)
+	var tc: Vector2i = dir.get_target_and_cap()
+	var wave_target: int = tc.x
+	var wave_cap: int = tc.y
+	var late_t: float = clampf(dir.stage_sec / 180.0, 0.0, 1.0)
+	var spawns_this_tick: int = 0
+
+	if dir.in_final_swarm:
+		var ghost_count: int = 0
+		for gi: int in range(active_count):
+			if e_arch[gi] == ARCH_GHOST:
+				ghost_count += 1
+		_spawn_timer -= dt
+		if _spawn_timer <= 0.0:
+			_spawn_timer = 0.25
+			var missing_g: int = mini(wave_target, wave_cap) - ghost_count
+			var batch_g: int = mini(mini(maxi(missing_g, 0), MAX_SPAWNS_PER_TICK), MAX_ENEMIES - active_count)
+			for _gb: int in range(batch_g):
+				var gang: float = _rng.randf_range(0.0, TAU)
+				var gdist: float = _rng.randf_range(30.0, 52.0)
+				var gx: float = player_pos.x + cos(gang) * gdist
+				var gz: float = player_pos.z + sin(gang) * gdist
+				if spawn_at(gx, gz, ARCH_GHOST, SUBTYPE_NORMAL, -1, "ghost", -1.0, true) != -1:
+					spawns_this_tick += 1
+	elif dir.is_swarm_event_active():
+		_spawn_timer -= dt
+		if _spawn_timer <= 0.0:
+			_spawn_timer = 0.22
+			var swarm_key: String = String(dir.get_active_swarm_card())
+			if swarm_key == "":
+				swarm_key = "goblin"
+			var sp_sw: EnemyArchetypeData = _presets.get(swarm_key) as EnemyArchetypeData
+			var sarch_sw: int = sp_sw.pool_index if sp_sw != null else ARCH_SWARMER
+			var missing_sw: int = mini(wave_target, wave_cap) - active_count
+			var batch_sw: int = mini(maxi(missing_sw, 0), MAX_SPAWNS_PER_TICK)
+			for _sb: int in range(batch_sw):
+				var sw_pos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
+				if spawn_at(sw_pos.x, sw_pos.y, sarch_sw, SUBTYPE_NORMAL, 0, swarm_key, -1.0, true) != -1:
+					spawns_this_tick += 1
+	else:
+		var rate_mult: float = dir.get_normal_spawn_rate_mult()
+		_spawn_timer -= dt * rate_mult
+		if _spawn_timer <= 0.0 and rate_mult > 0.0:
+			_spawn_timer = lerpf(0.62, 0.40, late_t)
+			var missing: int = mini(wave_target, wave_cap) - active_count
+			var batch_cap: int = mini(MAX_SPAWNS_PER_TICK, 3 if dir.stage_sec < 120.0 else 4)
+			var batch: int = mini(maxi(missing, 0), batch_cap)
 			for _b: int in range(batch):
 				var spos: Vector2 = _pick_director_spawn_pos(player_pos, fwd_dir, is_moving)
 				var skey: String = _pick_spawn_card()
@@ -1402,6 +1535,7 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 				var sarch: int = sp.pool_index if sp != null else ARCH_SWARMER
 				if spawn_at(spos.x, spos.y, sarch, SUBTYPE_NORMAL, -1, skey) != -1:
 					_regular_spawns_this_window += 1
+					spawns_this_tick += 1
 
 	_tether_timer -= dt
 	if _tether_timer <= 0.0:
@@ -1713,7 +1847,9 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 				var cg: float = max_arena_r / sqrt(r_sq_g)
 				nx_g *= cg
 				nz_g *= cg
-			var target_y_g: float = maxf(player_pos.y + 1.1, TerrainMath.get_height(nx_g, nz_g) + GHOST_HOVER_OFFSET) \
+			var g_ground_off: float = 1.6 if arch == ARCH_GHOST else GHOST_HOVER_OFFSET
+			var g_player_off: float = 1.2 if arch == ARCH_GHOST else 1.1
+			var target_y_g: float = maxf(TerrainMath.get_height(nx_g, nz_g) + g_ground_off, player_pos.y + g_player_off) \
 				+ sin(e_anim_t[i] * 3.0) * 0.25
 			px = nx_g
 			py = lerpf(py, target_y_g, clampf(eff_dt * 4.0, 0.0, 1.0))

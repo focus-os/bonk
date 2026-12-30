@@ -8,19 +8,19 @@ const BASE_XP_PER_KILL: int = 3
 const BASE_PICKUP_RADIUS: float = 4.6
 
 const BONK_BOLT_STATS: Array[Dictionary] = [
-	{"count": 1, "interval": 0.44, "damage": 20.0, "knockback": 17.0, "spread_deg": 0.0, "pierce": 3, "arc_scale": 1.0},
-	{"count": 2, "interval": 0.40, "damage": 24.0, "knockback": 18.5, "spread_deg": 11.0, "pierce": 4, "arc_scale": 1.14},
-	{"count": 2, "interval": 0.35, "damage": 29.0, "knockback": 20.0, "spread_deg": 12.0, "pierce": 5, "arc_scale": 1.28},
-	{"count": 3, "interval": 0.31, "damage": 35.0, "knockback": 21.5, "spread_deg": 13.0, "pierce": 6, "arc_scale": 1.42},
-	{"count": 4, "interval": 0.27, "damage": 42.0, "knockback": 23.5, "spread_deg": 12.5, "pierce": 7, "arc_scale": 1.56},
+	{"count": 1, "interval": 0.75, "damage": 11.0, "knockback": 17.0, "spread_deg": 0.0, "pierce": 3, "arc_scale": 1.0},
+	{"count": 2, "interval": 0.64, "damage": 15.0, "knockback": 18.5, "spread_deg": 11.0, "pierce": 4, "arc_scale": 1.14},
+	{"count": 2, "interval": 0.54, "damage": 20.0, "knockback": 20.0, "spread_deg": 12.0, "pierce": 5, "arc_scale": 1.28},
+	{"count": 3, "interval": 0.44, "damage": 27.0, "knockback": 21.5, "spread_deg": 13.0, "pierce": 6, "arc_scale": 1.42},
+	{"count": 4, "interval": 0.35, "damage": 35.0, "knockback": 23.5, "spread_deg": 12.5, "pierce": 7, "arc_scale": 1.56},
 ]
 
 const KILL_AURA_STATS: Array[Dictionary] = [
-	{"radius": 3.8, "pulse_interval": 0.42, "damage": 12.0, "knockback": 7.5},
-	{"radius": 4.4, "pulse_interval": 0.38, "damage": 16.0, "knockback": 8.5},
-	{"radius": 5.0, "pulse_interval": 0.35, "damage": 21.0, "knockback": 9.5},
-	{"radius": 5.7, "pulse_interval": 0.32, "damage": 27.0, "knockback": 10.5},
-	{"radius": 6.5, "pulse_interval": 0.28, "damage": 34.0, "knockback": 12.0},
+	{"radius": 3.8, "pulse_interval": 0.45, "damage": 3.0, "knockback": 7.5},
+	{"radius": 4.4, "pulse_interval": 0.40, "damage": 7.5, "knockback": 8.5},
+	{"radius": 5.0, "pulse_interval": 0.36, "damage": 13.5, "knockback": 9.5},
+	{"radius": 5.7, "pulse_interval": 0.32, "damage": 21.0, "knockback": 10.5},
+	{"radius": 6.5, "pulse_interval": 0.28, "damage": 31.0, "knockback": 12.0},
 ]
 
 const JUMP_SLAM_STATS: Array[Dictionary] = [
@@ -60,7 +60,7 @@ const DEFINITIONS: Dictionary = {
 		"descriptions": [
 			"Sweeping cyan crescent wave that cleaves up to 3 foes.",
 			"Fires 2-wave fan, 4 pierce, wider arc & +Knockback.",
-			"Wider dual waves, 5 pierce & +21% slash damage.",
+			"Wider dual waves, 5 pierce & +33% slash damage.",
 			"Fires 3-wave fan, 6 pierce & heavy knockback.",
 			"Max 4-wave storm! 7 pierce, huge arc & damage.",
 		],
@@ -73,8 +73,8 @@ const DEFINITIONS: Dictionary = {
 		"max_level": MAX_WEAPON_LEVEL,
 		"descriptions": [
 			"Surrounds you in a pulsing icy aura ring that damages nearby enemies.",
-			"Wider aura ring (4.4m), faster pulse (0.38s) & +Damage.",
-			"Expanded icy aura ring (5.0m), 0.35s pulse & stronger knockback.",
+			"Wider aura ring (4.4m), faster pulse (0.40s) & +Damage.",
+			"Expanded icy aura ring (5.0m), 0.36s pulse & stronger knockback.",
 			"Grand icy aura ring (5.7m), 0.32s pulse & heavy damage.",
 			"Max Kill Aura (6.5m)! Rapid 0.28s icy-blue pulses.",
 		],

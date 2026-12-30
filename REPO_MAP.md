@@ -8,14 +8,17 @@
 │   ├── audio/
 │   │   └── sfx_synth.gd
 │   ├── combat/
+│   │   ├── spawn_director.gd
 │   │   └── vertical_targeter.gd
 │   ├── config/
 │   │   ├── combat_config.gd
 │   │   ├── enemy_archetype_data.gd
 │   │   ├── objective_config.gd
+│   │   ├── stage_wave_timeline.gd
 │   │   └── upgrade_config.gd
 │   ├── entities/
 │   │   ├── camera_juice.gd
+│   │   ├── elder_bark_boss.gd
 │   │   ├── enemy_hazard_pool.gd
 │   │   ├── enemy_pool.gd
 │   │   ├── enemy_vat_baker.gd
@@ -79,6 +82,8 @@
 ## GDScript
 ### scripts/audio/sfx_synth.gd (class_name SfxSynth; extends Node)
 - _ready:L77-L84, _process:L87-L88, _exit_tree:L91-L113, _ensure_master_limiter:L116-L127, _ensure_wind_bus:L130-L147, _ensure_baked:L150-L169, _build_player_pool:L172-L181, _build_poly_players:L184-L190, _make_poly_player:L193-L203, _build_speed_audio_players:L206-L233, set_muted:L236-L252, is_muted:L255-L256, step_speed_audio:L259-L284, play_bhop_cue:L287-L291, reset_speed_audio:L294-L304, _bake_wind_loop:L307-L321, _bake_slide_loop:L324-L339, _bake_bhop_cue:L342-L355, _apply_loop_crossfade:L358-L364, get_clip:L368-L372, get_clip_names:L375-L376, _play_clip:L379-L393, _play_poly:L396-L407, play_bonk_hit:L410-L418, play_enemy_kill:L421-L429, play_xp_pickup:L432-L445, play_enemy_cast:L448-L456, play_telegraph_pop:L459-L467, play_shield_break:L470-L474, play_rear_warning:L477-L485, play_jump_slam:L488-L489, play_level_up:L492-L493, play_player_hurt:L496-L497, play_gold_pickup:L500-L504, play_shrine_complete:L507-L508, play_chest_open:L511-L512, _make_wav:L515-L534, _bake_bonk_hit:L537-L550, _bake_enemy_kill:L553-L568, _bake_xp_pickup:L571-L585, _bake_jump_slam:L588-L606, _bake_enemy_cast:L609-L620, _bake_telegraph_pop:L623-L639, _bake_shield_break:L642-L668, _bake_rear_warning:L671-L693, _bake_level_up:L696-L718, _bake_player_hurt:L721-L736, _bake_gold_pickup:L739-L751, _bake_shrine_complete:L754-L774, _bake_chest_open:L777-L797
+### scripts/combat/spawn_director.gd (class_name SpawnDirector; extends RefCounted)
+- _init:L44-L45, set_timeline:L48-L50, _reset_event_flags:L53-L56, reset_for_stage:L59-L73, add_difficulty:L76-L77, add_boss_curse:L80-L81, start_final_swarm_grace:L84-L87, is_swarm_event_active:L90-L91, get_active_swarm_card:L94-L97, get_normal_spawn_rate_mult:L100-L105, get_ghost_tier_index:L108-L115, get_target_and_cap:L118-L127, calc_enemy_hp:L130-L149, calc_enemy_damage:L152-L162, step_director:L165-L243
 ### scripts/combat/vertical_targeter.gd (class_name VerticalTargeter; extends RefCounted)
 - _init:L21-L24, set_terrain_mask:L27-L28, find_target:L31-L122
 ### scripts/config/combat_config.gd (class_name CombatConfig; extends RefCounted)
@@ -86,14 +91,18 @@
 - _make:L24-L59, build_forest_stage1_presets:L62-L135
 ### scripts/config/objective_config.gd (class_name ObjectiveConfig; extends RefCounted)
 - get_chest_cost:L110-L111, gold_per_kill:L114-L126, get_shrine_buff:L129-L132, roll_shrine_choices:L135-L144, roll_chest_buff:L147-L150
+### scripts/config/stage_wave_timeline.gd (class_name StageWaveTimeline; extends Resource; @export L8-L15)
+- build_forest_stage1:L23-L38
 ### scripts/config/upgrade_config.gd (class_name UpgradeConfig; extends RefCounted)
 - xp_for_level:L155-L158, xp_per_kill:L161-L162, default_levels:L165-L174, get_definition:L177-L180, get_level_description:L183-L189, get_bonk_bolt_stats:L192-L198, get_kill_aura_stats:L201-L203, get_jump_slam_stats:L206-L208, get_move_speed_mult:L211-L213, get_pickup_radius:L216-L218, get_global_damage_mult:L221-L223, roll_choices:L226-L287
 ### scripts/entities/camera_juice.gd (class_name CameraJuice; extends Node; @export L20-L21)
 - get_roll_deg:L30-L31, get_dip_y:L34-L35, _compute_base_fov:L38-L47, trigger_landing_dip:L50-L52, trigger_bhop_kick:L55-L56, reset:L59-L68, step_juice:L71-L105
+### scripts/entities/elder_bark_boss.gd (class_name ElderBarkBoss; extends Node3D)
+- _ready:L64-L66, is_execute_immune:L69-L70, _ensure_shared_assets:L73-L96, _add_flat_tri:L99-L105, _add_tapered_limb:L108-L160, _add_octa_cluster:L163-L179, _build_ent_mesh:L182-L286, clear_bosses:L289-L294, spawn_bosses:L297-L392, is_any_alive:L395-L399, get_hud_info:L402-L424, step_bosses:L427-L577, _cast_radiating_root_lines:L580-L610, _cast_crimson_orb_spread:L613-L640, _cast_crimson_orb_spiral:L643-L657, damage_boss_in_sphere:L660-L747
 ### scripts/entities/enemy_hazard_pool.gd (class_name EnemyHazardPool; extends Node3D)
-- _init:L51-L52, _ready:L55-L57, _allocate:L60-L87, _build_multimeshes:L90-L140, _build_octahedron_mesh:L143-L189, _build_slope_basis:L192-L197, _sync_counts:L200-L204, prepare_warmup:L207-L222, finish_warmup:L225-L226, reset_pool:L229-L233, spawn_orb:L236-L258, spawn_telegraph:L261-L306, _swap_pop_proj:L309-L321, _swap_pop_ring:L324-L335, step_hazards:L338-L413, pack_multimeshes:L416-L478
+- _init:L52-L53, _ready:L56-L58, _allocate:L61-L89, _build_multimeshes:L92-L142, _build_octahedron_mesh:L145-L191, _build_slope_basis:L194-L199, _sync_counts:L202-L206, prepare_warmup:L209-L224, finish_warmup:L227-L228, reset_pool:L231-L235, spawn_orb:L238-L262, spawn_telegraph:L265-L310, _swap_pop_proj:L313-L326, _swap_pop_ring:L329-L340, step_hazards:L343-L436, pack_multimeshes:L439-L501
 ### scripts/entities/enemy_pool.gd (class_name EnemyPool; extends Node3D)
-- _init:L273-L274, _ready:L277-L281, set_hazard_pool:L284-L285, _shuffle_miniboss_order:L288-L291, _allocate:L294-L359, get_active_count:L362-L363, get_active_positions_ref:L366-L367, get_vat_bytes_total:L370-L371, _build_multimeshes:L374-L435, get_skeleton_mesh:L438-L439, get_skeleton_material:L442-L443, prepare_warmup:L446-L457, finish_warmup:L460-L461, get_scaled_enemy_hp:L464-L466, get_scaled_enemy_speed:L469-L473, _sync_multimesh_counts:L476-L479, get_desired_enemy_budget:L482-L493, get_player_velocity_xz:L496-L497, get_floor_max_angle_deg:L500-L501, reset_pool:L504-L547, on_resume_from_pause:L550-L556, rebuild_grid:L559-L560, _arch_radius:L563-L569, _arch_shadow_radius:L572-L578, _arch_scale_default:L581-L587, _compute_vat_row:L590-L617, _miniboss_name_for_subtype:L620-L627, _count_active_elites:L630-L635, is_elite_or_miniboss:L638-L641, get_active_miniboss_info:L644-L656, _card_key_to_id:L659-L673, _hard_sep_radius:L676-L681, _release_token:L684-L690, _unlock_next_forest_card:L693-L708, _pick_spawn_card:L711-L714, _pick_spawn_arch:L717-L723, spawn_at:L726-L909, _pick_director_spawn_pos:L912-L983, _relocate_enemy:L986-L1011, _run_tether_recycle:L1014-L1051, spawn_burst:L1054-L1059, damage_enemy:L1062-L1120, _swap_pop:L1123-L1180, _run_fairness_director:L1183-L1244, get_rear_threats:L1247-L1326, step_enemies:L1329-L1839, pack_visible_multimeshes:L1842-L1974
+- _init:L278-L279, _ready:L282-L286, set_hazard_pool:L289-L290, get_spawn_director:L293-L296, set_spawn_director:L299-L302, _shuffle_miniboss_order:L305-L308, _allocate:L311-L376, get_active_count:L379-L380, get_active_positions_ref:L383-L384, get_vat_bytes_total:L387-L388, _build_multimeshes:L391-L452, get_skeleton_mesh:L455-L456, get_skeleton_material:L459-L460, prepare_warmup:L463-L474, finish_warmup:L477-L478, get_scaled_enemy_hp:L481-L486, get_scaled_enemy_speed:L489-L493, _sync_multimesh_counts:L496-L499, get_desired_enemy_budget:L502-L514, get_player_velocity_xz:L517-L518, get_floor_max_angle_deg:L521-L522, is_execute_immune:L525-L533, reset_pool:L536-L585, on_resume_from_pause:L588-L594, rebuild_grid:L597-L598, _arch_radius:L601-L607, _arch_shadow_radius:L610-L616, _arch_scale_default:L619-L625, _compute_vat_row:L628-L655, _miniboss_name_for_subtype:L658-L665, _count_active_elites:L668-L673, is_elite_or_miniboss:L676-L679, get_active_miniboss_info:L682-L694, _card_key_to_id:L697-L711, _hard_sep_radius:L714-L719, _release_token:L722-L728, _unlock_next_forest_card:L731-L746, _pick_spawn_card:L749-L752, _pick_spawn_arch:L755-L761, spawn_at:L764-L982, spawn_boss_adds:L985-L997, _pick_director_spawn_pos:L1000-L1071, _relocate_enemy:L1074-L1099, _run_tether_recycle:L1102-L1139, spawn_burst:L1142-L1147, damage_enemy:L1150-L1208, _swap_pop:L1211-L1268, _run_fairness_director:L1271-L1332, get_rear_threats:L1335-L1414, step_enemies:L1417-L1975, pack_visible_multimeshes:L1978-L2110
 ### scripts/entities/enemy_vat_baker.gd (class_name EnemyVatBaker; extends RefCounted)
 - get_palette_lut:L25-L45, get_elite_rim_lut:L47-L57, bake_all:L60-L78, _load_swarmer_lod0:L81-L117, _bake_shared_albedo_swatch:L119-L145, _bake_archetype:L148-L243, _build_archetype_mesh:L246-L472, _pivot_xf:L475-L477, _eval_pose:L480-L649, _v:L659-L665, _tri:L667-L676, _quad:L678-L680, _uv_band:L682-L686, add_box:L688-L689, add_taper_box:L691-L717, add_pyramid:L719-L734, add_octa:L736-L751, add_prism_open:L753-L769, add_cone_open:L771-L791
 ### scripts/entities/kill_aura.gd (class_name KillAura; extends RefCounted)
