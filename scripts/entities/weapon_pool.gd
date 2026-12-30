@@ -74,6 +74,34 @@ var _singularity_pull_left: float = 0.0
 var _connected_bus_id: int = 0
 var _blast_query_out: PackedInt32Array = PackedInt32Array()
 var _blast_flush_active: bool = false
+var last_hit_audio_family: int = SfxSynth.WeaponFamily.BONK
+var last_fire_audio_family: int = SfxSynth.WeaponFamily.BONK
+var _instant_hit_audio_family: int = -1
+
+
+static func get_weapon_audio_family(weapon_id: StringName) -> int:
+	match weapon_id:
+		&"sword", &"katana":
+			return SfxSynth.WeaponFamily.SLASH
+		&"chunkers", &"bone", &"bananarang", &"aegis":
+			return SfxSynth.WeaponFamily.BONK
+		&"firestaff", &"flamewalker", &"dragons_breath":
+			return SfxSynth.WeaponFamily.FIRE
+		&"bow", &"revolver", &"sniper_rifle":
+			return SfxSynth.WeaponFamily.BALLISTIC
+		&"lightning_staff", &"frostwalker":
+			return SfxSynth.WeaponFamily.ZAP_FROST
+		&"aura", &"poison_flask":
+			return SfxSynth.WeaponFamily.AURA_ACID
+	return SfxSynth.WeaponFamily.BONK
+
+
+func get_last_hit_audio_family() -> int:
+	return last_hit_audio_family
+
+
+func get_last_fire_audio_family() -> int:
+	return last_fire_audio_family
 
 # Continuous Dragon's Breath rotating beam state (rendered via _beam_mm).
 var _db_active: bool = false
@@ -887,6 +915,8 @@ func _fire_weapon(
 	var extra_crit: float = float(st["extra_crit"])
 	var extra_cdmg: float = float(st["extra_crit_dmg"])
 	var pcoeff: float = wdata.proc_coeff
+	var audio_fam: int = get_weapon_audio_family(wid)
+	last_fire_audio_family = audio_fam
 
 	match wid:
 		&"sword":
@@ -968,7 +998,9 @@ func _fire_weapon(
 
 		&"aura":
 			_aura_radius = size
+			_instant_hit_audio_family = audio_fam
 			var hits: int = _apply_sphere_aoe(player_pos, size, dmg, kb, extra_crit, extra_cdmg, 0.0, build_mgr, enemy_pool, boss_ctrl, KillAura.COLOR_ICY_BLUE, 0, 1.0, 0.0, 0.0, pcoeff)
+			_instant_hit_audio_family = -1
 			if hits > 0:
 				_aura_pulse = 1.0
 				weapon_fired.emit(wid)
@@ -988,7 +1020,9 @@ func _fire_weapon(
 
 		&"frostwalker":
 			_spawn_ground_aoe(AOE_KIND_FROST, player_pos, size, maxf(dur, 0.45), maxf(dur, 0.45), dmg, kb, extra_crit, extra_cdmg, wdata.slow_frac, 0.0, 1.0, pcoeff)
+			_instant_hit_audio_family = audio_fam
 			_apply_sphere_aoe(player_pos, size, dmg, kb, extra_crit, extra_cdmg, wdata.slow_frac, build_mgr, enemy_pool, boss_ctrl, wdata.color, 0, 1.0, 0.0, FROST_FREEZE_DUR, pcoeff)
+			_instant_hit_audio_family = -1
 			weapon_fired.emit(wid)
 			return true
 
@@ -1013,8 +1047,10 @@ func _fire_weapon(
 		&"lightning_staff":
 			if not _has_any_target(enemy_pool, boss_ctrl):
 				return false
+			_instant_hit_audio_family = audio_fam
 			for _k: int in range(proj_cnt):
 				_fire_lightning_chain(player_pos, wdata.max_range, bounces, size, dmg, kb, extra_crit, extra_cdmg, build_mgr, enemy_pool, boss_ctrl, pcoeff)
+			_instant_hit_audio_family = -1
 			weapon_fired.emit(wid)
 			return true
 
@@ -1442,6 +1478,18 @@ func _eval_and_apply_enemy_hit(
 		bus.dispatch_on_kill(hp_pos, stats.get_stat(BuildTypes.StatId.MAX_HP), stats.player_level)
 
 	_spawn_sparks(hp_pos, spark_col, 2)
+	if _instant_hit_audio_family >= 0:
+		last_hit_audio_family = _instant_hit_audio_family
+	elif poison_stacks > 0:
+		last_hit_audio_family = SfxSynth.WeaponFamily.AURA_ACID
+	elif freeze_dur > 0.0:
+		last_hit_audio_family = SfxSynth.WeaponFamily.ZAP_FROST
+	elif burn_dur > 0.0:
+		last_hit_audio_family = SfxSynth.WeaponFamily.FIRE
+	elif exec_chance > 0.0:
+		last_hit_audio_family = SfxSynth.WeaponFamily.SLASH
+	else:
+		last_hit_audio_family = last_fire_audio_family
 	weapon_hit.emit(hp_pos, dmg, crits, heal)
 
 
@@ -1490,6 +1538,12 @@ func _eval_and_apply_boss_hit(
 			if crits > 0:
 				bus.dispatch_on_crit(null, -1, hpos, dmg, proc_coeff, proc_mask, proc_depth, size_stat)
 		_spawn_sparks(hpos, spark_col, 3)
+		if _instant_hit_audio_family >= 0:
+			last_hit_audio_family = _instant_hit_audio_family
+		elif is_execute:
+			last_hit_audio_family = SfxSynth.WeaponFamily.SLASH
+		else:
+			last_hit_audio_family = last_fire_audio_family
 		weapon_hit.emit(hpos, dmg, crits, heal)
 	return hits
 
@@ -1601,6 +1655,12 @@ func _flush_item_blasts(build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctr
 				if killed:
 					build_mgr.record_enemy_kill()
 					bus.dispatch_on_kill(hp_pos, stats.get_stat(BuildTypes.StatId.MAX_HP), stats.player_level)
+				var blast_family: int = SfxSynth.WeaponFamily.BONK
+				if kind == ItemTriggerBus.BLAST_DRAGONFIRE:
+					blast_family = SfxSynth.WeaponFamily.FIRE
+				elif kind == ItemTriggerBus.BLAST_LIGHTNING_ORB:
+					blast_family = SfxSynth.WeaponFamily.ZAP_FROST
+				last_hit_audio_family = blast_family
 				weapon_hit.emit(hp_pos, blast_dmg, 2 if kind == ItemTriggerBus.BLAST_BIG_BONK else 0, 0)
 			_spawn_sparks(center + Vector3(0.0, 0.8, 0.0), col, 4 if kind == ItemTriggerBus.BLAST_BIG_BONK else 2)
 
@@ -1608,6 +1668,12 @@ func _flush_item_blasts(build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctr
 			var bres: Dictionary = boss_ctrl.damage_boss_in_sphere(center, rad, blast_dmg, Vector3.ZERO, 0.0, false)
 			if int(bres.get("hits", 0)) > 0:
 				var bhpos: Vector3 = bres.get("hit_pos", center + Vector3(0.0, 2.0, 0.0))
+				var b_blast_family: int = SfxSynth.WeaponFamily.BONK
+				if kind == ItemTriggerBus.BLAST_DRAGONFIRE:
+					b_blast_family = SfxSynth.WeaponFamily.FIRE
+				elif kind == ItemTriggerBus.BLAST_LIGHTNING_ORB:
+					b_blast_family = SfxSynth.WeaponFamily.ZAP_FROST
+				last_hit_audio_family = b_blast_family
 				weapon_hit.emit(bhpos, blast_dmg, 2 if kind == ItemTriggerBus.BLAST_BIG_BONK else 0, 0)
 
 	bus.clear_blasts()

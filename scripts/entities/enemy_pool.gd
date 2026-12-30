@@ -96,6 +96,7 @@ const TELEPORT_CLIFF_MARGIN: float = 2.2
 
 var _palette_lut_cache: PackedColorArray = EnemyVatBaker.get_palette_lut()
 var _last_killed_color: Color = Color(1.0, 0.96, 0.88, 1.0)
+var e_hit_pop: PackedFloat32Array = PackedFloat32Array()
 
 # Vertical physics constants (zero Jolt ground raycasts).
 const CLIMB_TRIGGER_DY: float = 0.85
@@ -369,6 +370,7 @@ func _allocate() -> void:
 	e_damage.resize(cap)
 
 	e_hit_freeze.resize(cap)
+	e_hit_pop.resize(cap)
 	e_kb_timer.resize(cap)
 	e_kb_vx.resize(cap)
 	e_kb_vz.resize(cap)
@@ -604,6 +606,7 @@ func reset_pool(is_retry: bool = true) -> void:
 	_active_tokens_used = 0
 	_rear_attack_cd = 0.0
 	e_hit_freeze.fill(0.0)
+	e_hit_pop.fill(0.0)
 	e_kb_timer.fill(0.0)
 	e_kb_vx.fill(0.0)
 	e_kb_vz.fill(0.0)
@@ -1220,6 +1223,7 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 	hp[idx] = new_hp
 	e_hit_flash[idx] = HIT_FLASH_DURATION
 	flash_timer[idx] = HIT_FLASH_DURATION
+	e_hit_pop[idx] = 1.0
 	if apply_hit_feel:
 		e_hit_freeze[idx] = HIT_FREEZE_DURATION
 		_release_token(idx)
@@ -1533,6 +1537,7 @@ func _swap_pop(idx: int) -> void:
 		e_damage[idx] = e_damage[last]
 
 		e_hit_freeze[idx] = e_hit_freeze[last]
+		e_hit_pop[idx] = e_hit_pop[last]
 		e_kb_timer[idx] = e_kb_timer[last]
 		e_kb_vx[idx] = e_kb_vx[last]
 		e_kb_vz[idx] = e_kb_vz[last]
@@ -1566,6 +1571,7 @@ func _swap_pop(idx: int) -> void:
 		scramble_timer[idx] = scramble_timer[last]
 		scramble_vy[idx] = scramble_vy[last]
 		enemy_uid[idx] = enemy_uid[last]
+	e_hit_pop[last] = 0.0
 	e_poison_stacks[last] = 0
 	e_poison_ticks[last] = 0
 	e_burn_ticks[last] = 0
@@ -1908,6 +1914,8 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 			var nf: float = maxf(e_hit_flash[i] - eff_dt, 0.0)
 			e_hit_flash[i] = nf
 			flash_timer[i] = nf
+		if e_hit_pop[i] > 0.0:
+			e_hit_pop[i] = maxf(0.0, e_hit_pop[i] - eff_dt * 10.0)
 
 		# Overshield regeneration (12%/s after 5.0 s without taking damage).
 		if e_max_shield[i] > 0.0:
@@ -2323,9 +2331,16 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		var buf: PackedFloat32Array = _mm_bufs[arch]
 
 		var sc: float = e_scale[i]
+		var sx: float = sc
+		var sy_sc: float = sc
+		var hp_pop: float = e_hit_pop[i]
+		if hp_pop > 0.001:
+			var pop: float = sin(hp_pop * PI)
+			sx = sc * (1.0 + 0.18 * pop)
+			sy_sc = sc * (1.0 - 0.16 * pop)
 		var yaw: float = e_yaw[i]
-		var cy: float = cos(yaw) * sc
-		var sy: float = sin(yaw) * sc
+		var cy: float = cos(yaw) * sx
+		var sy: float = sin(yaw) * sx
 		var row: int = _compute_vat_row(arch, e_state[i], e_anim_t[i])
 		var flash_f: float = clampf(e_hit_flash[i] / HIT_FLASH_DURATION, 0.0, 1.0)
 		var flags: int = e_flags[i]
@@ -2354,7 +2369,7 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		buf[base + 2] = sy
 		buf[base + 3] = rp.x
 		buf[base + 4] = 0.0
-		buf[base + 5] = sc
+		buf[base + 5] = sy_sc
 		buf[base + 6] = 0.0
 		buf[base + 7] = rp.y
 		buf[base + 8] = -sy
@@ -2385,9 +2400,16 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 			var d_sq: float = (rp - cam_pos).length_squared()
 
 			var sc: float = e_scale[idx]
+			var sx: float = sc
+			var sy_sc: float = sc
+			var hp_pop: float = e_hit_pop[idx]
+			if hp_pop > 0.001:
+				var pop: float = sin(hp_pop * PI)
+				sx = sc * (1.0 + 0.18 * pop)
+				sy_sc = sc * (1.0 - 0.16 * pop)
 			var yaw: float = e_yaw[idx]
-			var cy: float = cos(yaw) * sc
-			var sy: float = sin(yaw) * sc
+			var cy: float = cos(yaw) * sx
+			var sy: float = sin(yaw) * sx
 			var row: int = _compute_vat_row(ARCH_SWARMER, e_state[idx], e_anim_t[idx])
 			var flash_f: float = clampf(e_hit_flash[idx] / HIT_FLASH_DURATION, 0.0, 1.0)
 			var flags: int = e_flags[idx]
@@ -2412,7 +2434,7 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 			swarmer_buf[base + 2] = sy
 			swarmer_buf[base + 3] = rp.x
 			swarmer_buf[base + 4] = 0.0
-			swarmer_buf[base + 5] = sc
+			swarmer_buf[base + 5] = sy_sc
 			swarmer_buf[base + 6] = 0.0
 			swarmer_buf[base + 7] = rp.y
 			swarmer_buf[base + 8] = -sy

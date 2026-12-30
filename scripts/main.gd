@@ -91,6 +91,10 @@ var _run_max_speed: float = 0.0
 var _last_meta_summary: Dictionary = {}
 
 
+var _last_swarm_active: bool = false
+var _last_overtime_active: bool = false
+
+
 func _ready() -> void:
 	Engine.max_fps = 60
 	arena = ArenaBuilder.new()
@@ -187,6 +191,9 @@ func _ready() -> void:
 	controls.level_up_banish_selected.connect(_on_level_up_banish_selected)
 	controls.level_up_skip_pressed.connect(_on_level_up_skip_pressed)
 	controls.mute_toggled.connect(sfx.set_muted)
+	controls.music_volume_changed.connect(sfx.set_music_volume)
+	controls.sfx_volume_changed.connect(sfx.set_sfx_volume)
+	controls.ui_sfx_requested.connect(_on_ui_sfx_requested)
 	controls.settings_closed.connect(_on_settings_closed)
 	controls.interact_pressed.connect(_on_interact_pressed)
 	controls.continue_overtime_pressed.connect(_on_continue_overtime_pressed)
@@ -198,6 +205,8 @@ func _ready() -> void:
 	controls.play_run_requested.connect(_on_play_run_requested)
 	controls.meta_hub_requested.connect(_on_meta_hub_requested)
 	controls.meta_hub_closed.connect(_on_meta_hub_closed)
+	sfx.set_music_volume(controls.get_music_volume())
+	sfx.set_sfx_volume(controls.get_sfx_volume())
 
 	player.hp_changed.connect(controls.set_health)
 	player.overheal_changed.connect(controls.set_overheal)
@@ -235,7 +244,9 @@ func _ready() -> void:
 
 	var bus: ItemTriggerBus = build_manager.get_item_bus()
 	bus.big_bonk_procced.connect(func(wpos: Vector3, dmg: float) -> void:
-		_trigger_micro_hitstop(0.050)
+		if sfx != null:
+			sfx.play_big_bonk()
+		_trigger_micro_hitstop(0.048, false)
 		if damage_numbers != null:
 			damage_numbers.spawn_number(wpos, int(round(dmg)), true, 3)
 	)
@@ -318,6 +329,9 @@ func _ready() -> void:
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.open_meta_hub(true, false)
+	sfx.set_music_state(SfxSynth.MusicState.HUB)
+	sfx.set_swarm_intensity(false)
+	sfx.set_modal_muffled(true)
 
 
 func _begin_shader_warmup() -> void:
@@ -434,6 +448,7 @@ func _physics_process(delta: float) -> void:
 		var scale_f: float = clampf(1.0 - air_h * 0.09, 0.42, 1.0)
 		var sh_opacity: float = clampf(0.48 - air_h * 0.045, 0.10, 0.48)
 		blob_shadow_layer.set_dynamic_shadow(0, Vector3(p_pos.x, g_y, p_pos.z), g_n, 1.25 * scale_f, sh_opacity)
+	_sync_modal_muffle()
 	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or _meta_hub_paused:
 		return
 	var dt: float = minf(delta, 0.05)
@@ -470,6 +485,15 @@ func _physics_process(delta: float) -> void:
 		for _dk: int in range(dot_kills):
 			_on_enemy_killed(player.global_position)
 	var dir: SpawnDirector = enemy_pool.get_spawn_director()
+	var swarm_now: bool = dir.is_swarm_event_active()
+	if swarm_now != _last_swarm_active:
+		_last_swarm_active = swarm_now
+		if sfx != null:
+			sfx.set_swarm_intensity(swarm_now)
+	if dir.in_final_swarm and not _last_overtime_active:
+		_last_overtime_active = true
+		if sfx != null:
+			sfx.set_music_state(SfxSynth.MusicState.OVERTIME)
 	var dir_ev: Dictionary = enemy_pool.last_director_event
 	var ev_banner: String = str(dir_ev.get("event_banner", ""))
 	if ev_banner != "" and controls != null:
@@ -709,6 +733,9 @@ func _on_player_died() -> void:
 	_level_up_paused = false
 	_shrine_modal_paused = false
 	_hitstop_timer = 0.0
+	if sfx != null:
+		sfx.play_game_over()
+	_sync_modal_muffle()
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.reset_touch_state()
@@ -718,11 +745,14 @@ func _on_player_died() -> void:
 
 func _on_weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int) -> void:
 	damage_numbers.spawn_number(world_pos, int(round(damage)), crit_count >= 1, crit_count)
-	sfx.play_bonk_hit()
+	var hit_family: int = weapon_pool.get_last_hit_audio_family() if weapon_pool != null else SfxSynth.WeaponFamily.BONK
+	if sfx != null:
+		sfx.play_weapon_hit(hit_family, crit_count)
 	if crit_count >= 2:
 		player.add_screen_shake(0.24, 0.12)
 		if vfx_pool != null:
 			vfx_pool.spawn_shockwave(world_pos, 2.4, Color(1.0, 0.42, 0.88), 0.26)
+		_trigger_micro_hitstop(0.022, true)
 	elif crit_count == 1:
 		player.add_screen_shake(0.12, 0.08)
 	else:
@@ -743,6 +773,8 @@ func _on_weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_h
 func _on_weapon_fired(weapon_id: StringName) -> void:
 	if weapon_id == &"sword" and player != null:
 		player.trigger_attack()
+	if sfx != null:
+		sfx.play_weapon_fire(WeaponPool.get_weapon_audio_family(weapon_id))
 
 
 func _on_player_thorns_triggered(damage: float) -> void:
@@ -778,7 +810,13 @@ func _on_miniboss_spawned(boss_name: String) -> void:
 		controls.show_toast("MINIBOSS: %s" % boss_name.to_upper(), Color(1.0, 0.28, 0.26), 3.0)
 
 
-func _trigger_micro_hitstop(duration_sec: float) -> void:
+func _trigger_micro_hitstop(duration_sec: float, use_cooldown: bool = false) -> void:
+	if duration_sec <= 0.0:
+		return
+	if use_cooldown and _hitstop_cooldown > 0.0:
+		return
+	if use_cooldown:
+		_hitstop_cooldown = 0.18
 	_micro_hitstop_token += 1
 	var token: int = _micro_hitstop_token
 	Engine.time_scale = 0.08
@@ -809,7 +847,7 @@ func _on_miniboss_killed(boss_name: String, world_pos: Vector3) -> void:
 		controls.show_toast("%s DEFEATED! +50g & FREE UPGRADE" % boss_name.to_upper(), Color(1.0, 0.84, 0.24), 3.4)
 	if pickup_pool != null:
 		pickup_pool.spawn_gold_arc(world_pos, player.global_position)
-	_trigger_micro_hitstop(0.050)
+	_trigger_micro_hitstop(0.022, true)
 	call_deferred("_grant_miniboss_free_upgrade")
 
 
@@ -833,17 +871,18 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	run_gold += gold_val
 	controls.set_gold(run_gold)
 	pickup_pool.spawn_gold_arc(world_pos, player.global_position)
-	sfx.play_enemy_kill()
+	if sfx != null:
+		if is_big_kill:
+			sfx.play_elite_kill()
+		else:
+			sfx.play_enemy_kill()
 	if vfx_pool != null:
 		vfx_pool.spawn_death_burst(world_pos, enemy_pool.get_last_killed_color(), 8 if is_big_kill else 4, 1.35 if is_big_kill else 1.0)
 		if is_big_kill:
 			vfx_pool.spawn_shockwave(world_pos, 4.2, Color(1.0, 0.84, 0.22), 0.34)
 	player.add_screen_shake(0.26 if is_big_kill else 0.16, 0.14 if is_big_kill else 0.09)
 	if is_big_kill:
-		_trigger_micro_hitstop(0.050)
-	elif _hitstop_cooldown <= 0.0:
-		_hitstop_timer = 0.022
-		_hitstop_cooldown = 0.14
+		_trigger_micro_hitstop(0.022, true)
 	if build_manager != null:
 		build_manager.record_enemy_kill()
 		build_manager.get_item_bus().dispatch_on_kill(world_pos, player.max_hp if player != null else 100.0, _level)
@@ -909,6 +948,51 @@ func _format_stat_reward_label(reward: Dictionary) -> String:
 	return "%s %s" % [rname, vstr] if rname != "" else vstr
 
 
+func _on_ui_sfx_requested(kind: StringName, param: int) -> void:
+	if sfx == null:
+		return
+	if kind == &"rarity":
+		sfx.play_rarity_chime(param)
+	elif kind == &"click":
+		sfx.play_ui_click()
+	else:
+		sfx.play_ui_action(kind)
+
+
+func _sync_modal_muffle() -> void:
+	if sfx == null:
+		return
+	var muffled: bool = _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or _meta_hub_paused
+	if not muffled and controls != null:
+		muffled = controls.is_settings_open() or controls.is_card_modal_open() or controls.is_inspect_open() or controls.is_meta_hub_open()
+	sfx.set_modal_muffled(muffled)
+
+
+func _sync_gameplay_music_state() -> void:
+	if sfx == null:
+		return
+	if _meta_hub_paused:
+		sfx.set_music_state(SfxSynth.MusicState.HUB)
+		sfx.set_swarm_intensity(false)
+		_last_swarm_active = false
+		return
+	var dir: SpawnDirector = enemy_pool.get_spawn_director() if enemy_pool != null else null
+	var swarm_now: bool = dir != null and dir.is_swarm_event_active()
+	if dir != null and dir.in_final_swarm:
+		sfx.set_music_state(SfxSynth.MusicState.OVERTIME)
+		_last_overtime_active = true
+		sfx.set_swarm_intensity(false)
+		_last_swarm_active = false
+	elif elder_bark_boss != null and elder_bark_boss.is_any_alive():
+		sfx.set_music_state(SfxSynth.MusicState.BOSS)
+		sfx.set_swarm_intensity(swarm_now)
+		_last_swarm_active = swarm_now
+	else:
+		sfx.set_music_state(SfxSynth.MusicState.STAGE1)
+		sfx.set_swarm_intensity(swarm_now)
+		_last_swarm_active = swarm_now
+
+
 func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	if _game_over or build_manager == null:
 		return
@@ -929,6 +1013,7 @@ func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.show_shrine_buff_modal(choices)
+	_sync_modal_muffle()
 
 
 func _clear_modal_pause_state() -> void:
@@ -941,6 +1026,7 @@ func _clear_modal_pause_state() -> void:
 	_shrine_modal_paused = false
 	_level_up_paused = false
 	_inspect_paused = false
+	_sync_modal_muffle()
 
 
 func _on_settings_closed() -> void:
@@ -949,6 +1035,7 @@ func _on_settings_closed() -> void:
 			_clear_modal_pause_state()
 			player.set_physics_process(true)
 			damage_numbers.paused = false
+	_sync_modal_muffle()
 	enemy_pool.on_resume_from_pause()
 
 
@@ -1065,6 +1152,7 @@ func _on_moai_shrine_activated(world_pos: Vector3) -> void:
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.show_moai_modal(choices, _get_level_up_action_costs(), is_golden)
+	_sync_modal_muffle()
 
 
 func _on_shady_guy_activated(vendor_idx: int, vendor_rarity: int, _world_pos: Vector3) -> void:
@@ -1095,6 +1183,7 @@ func _on_shady_guy_activated(vendor_idx: int, vendor_rarity: int, _world_pos: Ve
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.show_shady_guy_modal(offers, vendor_rarity)
+	_sync_modal_muffle()
 
 
 func _on_vendor_item_selected(card_idx: int) -> void:
@@ -1219,6 +1308,7 @@ func _on_microwave_activated(microwave_idx: int, rarity: int, uses_left: int, _w
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.show_microwave_modal(cards, chest_cost, uses_left, rname)
+	_sync_modal_muffle()
 
 
 func _on_microwave_item_selected(card_idx: int) -> void:
@@ -1261,6 +1351,9 @@ func _on_inspect_opened() -> void:
 	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _meta_hub_paused or build_manager == null or player == null:
 		return
 	_inspect_paused = true
+	if sfx != null:
+		sfx.play_ui_click()
+	_sync_modal_muffle()
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	var raw_armor: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.ARMOR), 0.0)
@@ -1289,6 +1382,7 @@ func _on_inspect_closed() -> void:
 	if not _inspect_paused:
 		return
 	_inspect_paused = false
+	_sync_modal_muffle()
 	if not _game_over and not _level_up_paused and not _shrine_modal_paused and not _stage_clear_paused and not _meta_hub_paused:
 		player.set_physics_process(true)
 		enemy_pool.on_resume_from_pause()
@@ -1306,6 +1400,8 @@ func _on_boss_summon_requested(portal_pos: Vector3) -> void:
 	var dir: SpawnDirector = enemy_pool.get_spawn_director()
 	var boss_count: int = 1 + dir.boss_curses
 	elder_bark_boss.spawn_bosses(portal_pos, boss_count, dir)
+	if sfx != null:
+		sfx.set_music_state(SfxSynth.MusicState.BOSS)
 	if player != null:
 		player.add_screen_shake(0.35, 0.22)
 	if controls != null:
@@ -1333,7 +1429,7 @@ func _on_all_bosses_defeated() -> void:
 	_boss_curses_cleared = dir.boss_curses
 	dir.start_final_swarm_grace(10.0)
 	_grant_free_chest_rewards(1, player.global_position, "BOSS CHEST!")
-	_trigger_micro_hitstop(0.065)
+	_trigger_micro_hitstop(0.048, false)
 	if controls != null:
 		controls.show_event_banner("ELDER BARK DEFEATED! EXTRACT — SWARM IN 10s", Color(0.30, 0.98, 0.88), 4.5)
 	call_deferred("_grant_miniboss_free_upgrade")
@@ -1348,6 +1444,9 @@ func _on_stage_extract_requested() -> void:
 	_hitstop_timer = 0.0
 	_micro_hitstop_token += 1
 	Engine.time_scale = 1.0
+	if sfx != null:
+		sfx.play_stage_clear()
+	_sync_modal_muffle()
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.reset_touch_state()
@@ -1368,6 +1467,8 @@ func _on_continue_overtime_pressed() -> void:
 		return
 	_stage_clear_paused = false
 	controls.hide_stage_clear()
+	_sync_gameplay_music_state()
+	_sync_modal_muffle()
 	player.set_physics_process(true)
 	enemy_pool.on_resume_from_pause()
 	damage_numbers.paused = false
@@ -1410,6 +1511,7 @@ func _try_trigger_level_up() -> void:
 		controls.set_xp(_level, _xp, _xp_to_next)
 		sfx.play_level_up()
 		controls.show_level_up(choices, _get_level_up_action_costs())
+		_sync_modal_muffle()
 		return
 
 
@@ -1544,12 +1646,20 @@ func _on_meta_hub_requested() -> void:
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.open_meta_hub(false, can_close)
+	if sfx != null:
+		sfx.play_ui_click()
+		sfx.set_music_state(SfxSynth.MusicState.HUB)
+		sfx.set_swarm_intensity(false)
+		_last_swarm_active = false
+	_sync_modal_muffle()
 
 
 func _on_meta_hub_closed() -> void:
 	if not _meta_hub_paused:
 		return
 	_meta_hub_paused = false
+	_sync_gameplay_music_state()
+	_sync_modal_muffle()
 	if _game_over or _stage_clear_paused or _level_up_paused or _shrine_modal_paused or _inspect_paused:
 		return
 	player.set_physics_process(true)
@@ -1563,6 +1673,8 @@ func _on_play_run_requested() -> void:
 		_meta_hub_paused = false
 		_meta_committed_for_run = false
 		_last_meta_summary = {}
+		_last_swarm_active = false
+		_last_overtime_active = false
 		_synced_challenge_difficulty = 0.0
 		_synced_build_difficulty = 0.0
 		_run_silver_pots = 0
@@ -1594,6 +1706,10 @@ func _on_play_run_requested() -> void:
 		controls.set_gold(0)
 		if weapon_pool != null:
 			weapon_pool.sync_aura_visual(player.get_global_transform_interpolated().origin, 1.0)
+		if sfx != null:
+			sfx.set_music_state(SfxSynth.MusicState.STAGE1)
+			sfx.set_swarm_intensity(false)
+		_sync_modal_muffle()
 		player.set_physics_process(true)
 		enemy_pool.on_resume_from_pause()
 		damage_numbers.paused = false
@@ -1705,6 +1821,11 @@ func restart_game() -> void:
 		map_objectives.reset_state()
 	if sfx != null:
 		sfx.reset_speed_audio()
+		sfx.set_music_state(SfxSynth.MusicState.STAGE1)
+		sfx.set_swarm_intensity(false)
+	_last_swarm_active = false
+	_last_overtime_active = false
+	_sync_modal_muffle()
 	if blob_shadow_layer != null:
 		blob_shadow_layer.clear_dynamic_shadows()
 		blob_shadow_layer.set_static_shadows([])

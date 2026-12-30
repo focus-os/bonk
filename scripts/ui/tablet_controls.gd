@@ -24,6 +24,9 @@ signal inspect_closed()
 signal play_run_requested()
 signal meta_hub_requested()
 signal meta_hub_closed()
+signal music_volume_changed(val: float)
+signal sfx_volume_changed(val: float)
+signal ui_sfx_requested(kind: StringName, param: int)
 
 signal controls_scale_changed(scale: float)
 signal jump_held_changed(held: bool)
@@ -38,6 +41,7 @@ const SETTINGS_PATH: String = TouchLayoutManager.CFG_PATH
 const LEGACY_SETTINGS_PATH: String = "user://settings.cfg"
 const SETTINGS_SECTION: String = "controls"
 const COMFORT_SECTION: String = "comfort"
+const AUDIO_SECTION: String = "audio"
 const SETTINGS_KEY_SCALE: String = "controls_scale"
 const SETTINGS_KEY_MOTION_COMFORT: String = "motion_comfort_scale"
 const SETTINGS_KEY_DYNAMIC_FOV: String = "dynamic_fov_scale"
@@ -46,6 +50,10 @@ const SETTINGS_KEY_AUTO_BHOP: String = "auto_bhop_enabled"
 const SETTINGS_KEY_MINIMAP_NORTH_UP: String = "minimap_north_up"
 const SETTINGS_KEY_SPEEDLINES: String = "speedlines_enabled"
 const SETTINGS_KEY_CAM_DIST_SCALE: String = "camera_distance_scale"
+const SETTINGS_KEY_MUSIC_VOL: String = "music_volume"
+const SETTINGS_KEY_SFX_VOL: String = "sfx_volume"
+const MUSIC_VOL_DEFAULT: float = 0.70
+const SFX_VOL_DEFAULT: float = 0.85
 const CAM_DIST_CLOSE: float = 0.85
 const CAM_DIST_MED: float = 1.0
 const CAM_DIST_FAR: float = 1.20
@@ -116,6 +124,12 @@ var _auto_bhop_enabled: bool = true
 var _minimap_north_up: bool = false
 var _speedlines_enabled: bool = true
 var _cam_dist_scale: float = CAM_DIST_MED
+var _music_volume: float = MUSIC_VOL_DEFAULT
+var _sfx_volume: float = SFX_VOL_DEFAULT
+var _music_vol_slider: HSlider
+var _music_vol_value_label: Label
+var _sfx_vol_slider: HSlider
+var _sfx_vol_value_label: Label
 var _settings_open: bool = false
 var _syncing_settings_ui: bool = false
 var _last_spd_tenths: int = -1
@@ -464,6 +478,8 @@ func load_settings() -> float:
 		_minimap_north_up = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, false))
 		_speedlines_enabled = bool(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_SPEEDLINES, true))
 		_cam_dist_scale = clampf(float(cfg.get_value(SETTINGS_SECTION, SETTINGS_KEY_CAM_DIST_SCALE, CAM_DIST_MED)), 0.80, 1.30)
+		_music_volume = clampf(float(cfg.get_value(AUDIO_SECTION, SETTINGS_KEY_MUSIC_VOL, MUSIC_VOL_DEFAULT)), 0.0, 1.0)
+		_sfx_volume = clampf(float(cfg.get_value(AUDIO_SECTION, SETTINGS_KEY_SFX_VOL, SFX_VOL_DEFAULT)), 0.0, 1.0)
 	else:
 		_controls_scale = CONTROLS_SCALE_DEFAULT
 		_motion_comfort_scale = 1.0
@@ -473,6 +489,8 @@ func load_settings() -> float:
 		_minimap_north_up = false
 		_speedlines_enabled = true
 		_cam_dist_scale = CAM_DIST_MED
+		_music_volume = MUSIC_VOL_DEFAULT
+		_sfx_volume = SFX_VOL_DEFAULT
 	if _minimap_overlay != null:
 		_minimap_overlay.set_north_up(_minimap_north_up)
 	if _speedline_ring != null:
@@ -494,7 +512,33 @@ func save_settings() -> Error:
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_MINIMAP_NORTH_UP, _minimap_north_up)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_SPEEDLINES, _speedlines_enabled)
 	cfg.set_value(SETTINGS_SECTION, SETTINGS_KEY_CAM_DIST_SCALE, _cam_dist_scale)
+	cfg.set_value(AUDIO_SECTION, SETTINGS_KEY_MUSIC_VOL, _music_volume)
+	cfg.set_value(AUDIO_SECTION, SETTINGS_KEY_SFX_VOL, _sfx_volume)
 	return TouchLayoutManager.save_config_atomic(cfg, SETTINGS_PATH)
+
+
+func get_music_volume() -> float:
+	return _music_volume
+
+
+func get_sfx_volume() -> float:
+	return _sfx_volume
+
+
+func set_music_volume(val: float, persist: bool = true) -> void:
+	_music_volume = clampf(roundf(val * 100.0) / 100.0, 0.0, 1.0)
+	_sync_settings_ui()
+	music_volume_changed.emit(_music_volume)
+	if persist:
+		save_settings()
+
+
+func set_sfx_volume(val: float, persist: bool = true) -> void:
+	_sfx_volume = clampf(roundf(val * 100.0) / 100.0, 0.0, 1.0)
+	_sync_settings_ui()
+	sfx_volume_changed.emit(_sfx_volume)
+	if persist:
+		save_settings()
 
 
 func _quantize_pct_step(value: float) -> float:
@@ -2475,11 +2519,92 @@ func _build_settings_overlay() -> void:
 		var dist_v: float = float(entry[0])
 		var btn: Button = _make_toggle_chip(str(entry[1]), 64.0)
 		btn.pressed.connect(func() -> void:
+			ui_sfx_requested.emit(&"click", 0)
 			set_camera_distance_scale(dist_v, true)
 		)
 		cam_dist_row.add_child(btn)
 		_cam_dist_btns.append(btn)
 	content_vbox.add_child(cam_dist_row)
+
+	# Music Volume (0%-100%, default 70%)
+	var music_hdr := HBoxContainer.new()
+	music_hdr.add_theme_constant_override("separation", 8)
+	var music_lbl := Label.new()
+	music_lbl.text = "Music Volume"
+	music_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	music_lbl.add_theme_font_size_override("font_size", 14)
+	music_lbl.add_theme_color_override("font_color", Color(0.90, 0.96, 1.0, 0.95))
+	music_hdr.add_child(music_lbl)
+	_music_vol_value_label = Label.new()
+	_music_vol_value_label.name = "MusicVolValueLabel"
+	_music_vol_value_label.text = "%d%%" % int(round(_music_volume * 100.0))
+	_music_vol_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_music_vol_value_label.custom_minimum_size = Vector2(54.0, 0.0)
+	_music_vol_value_label.add_theme_font_size_override("font_size", 15)
+	_music_vol_value_label.add_theme_color_override("font_color", Color(0.38, 0.92, 1.0, 1.0))
+	music_hdr.add_child(_music_vol_value_label)
+	content_vbox.add_child(music_hdr)
+
+	_music_vol_slider = HSlider.new()
+	_music_vol_slider.name = "MusicVolSlider"
+	_music_vol_slider.min_value = 0.0
+	_music_vol_slider.max_value = 100.0
+	_music_vol_slider.step = 1.0
+	_music_vol_slider.value = roundf(_music_volume * 100.0)
+	_music_vol_slider.focus_mode = Control.FOCUS_NONE
+	_music_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_music_vol_slider.custom_minimum_size = Vector2(160.0, 34.0)
+	_music_vol_slider.add_theme_stylebox_override("slider", track_bg)
+	_music_vol_slider.add_theme_stylebox_override("grabber_area", track_fill)
+	_music_vol_slider.add_theme_stylebox_override("grabber_area_highlight", track_fill)
+	_music_vol_slider.add_theme_icon_override("grabber", grabber_tex)
+	_music_vol_slider.add_theme_icon_override("grabber_highlight", grabber_hi_tex)
+	_music_vol_slider.value_changed.connect(func(pct: float) -> void:
+		if _syncing_settings_ui:
+			return
+		set_music_volume(pct / 100.0, true)
+	)
+	content_vbox.add_child(_music_vol_slider)
+
+	# SFX Volume (0%-100%, default 85%)
+	var sfx_hdr := HBoxContainer.new()
+	sfx_hdr.add_theme_constant_override("separation", 8)
+	var sfx_lbl := Label.new()
+	sfx_lbl.text = "SFX Volume"
+	sfx_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	sfx_lbl.add_theme_font_size_override("font_size", 14)
+	sfx_lbl.add_theme_color_override("font_color", Color(0.90, 0.96, 1.0, 0.95))
+	sfx_hdr.add_child(sfx_lbl)
+	_sfx_vol_value_label = Label.new()
+	_sfx_vol_value_label.name = "SfxVolValueLabel"
+	_sfx_vol_value_label.text = "%d%%" % int(round(_sfx_volume * 100.0))
+	_sfx_vol_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_sfx_vol_value_label.custom_minimum_size = Vector2(54.0, 0.0)
+	_sfx_vol_value_label.add_theme_font_size_override("font_size", 15)
+	_sfx_vol_value_label.add_theme_color_override("font_color", Color(0.38, 0.92, 1.0, 1.0))
+	sfx_hdr.add_child(_sfx_vol_value_label)
+	content_vbox.add_child(sfx_hdr)
+
+	_sfx_vol_slider = HSlider.new()
+	_sfx_vol_slider.name = "SfxVolSlider"
+	_sfx_vol_slider.min_value = 0.0
+	_sfx_vol_slider.max_value = 100.0
+	_sfx_vol_slider.step = 1.0
+	_sfx_vol_slider.value = roundf(_sfx_volume * 100.0)
+	_sfx_vol_slider.focus_mode = Control.FOCUS_NONE
+	_sfx_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_sfx_vol_slider.custom_minimum_size = Vector2(160.0, 34.0)
+	_sfx_vol_slider.add_theme_stylebox_override("slider", track_bg)
+	_sfx_vol_slider.add_theme_stylebox_override("grabber_area", track_fill)
+	_sfx_vol_slider.add_theme_stylebox_override("grabber_area_highlight", track_fill)
+	_sfx_vol_slider.add_theme_icon_override("grabber", grabber_tex)
+	_sfx_vol_slider.add_theme_icon_override("grabber_highlight", grabber_hi_tex)
+	_sfx_vol_slider.value_changed.connect(func(pct: float) -> void:
+		if _syncing_settings_ui:
+			return
+		set_sfx_volume(pct / 100.0, true)
+	)
+	content_vbox.add_child(_sfx_vol_slider)
 
 	var actions_row := HBoxContainer.new()
 	actions_row.add_theme_constant_override("separation", 10)
@@ -2498,6 +2623,7 @@ func _build_settings_overlay() -> void:
 	_controls_reset_button.add_theme_stylebox_override("hover", reset_normal)
 	_controls_reset_button.add_theme_stylebox_override("pressed", reset_pressed)
 	_controls_reset_button.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"click", 0)
 		set_controls_scale(CONTROLS_SCALE_DEFAULT, true)
 		set_motion_comfort_scale(1.0, true)
 		set_dynamic_fov_scale(1.0, true)
@@ -2506,6 +2632,8 @@ func _build_settings_overlay() -> void:
 		set_minimap_north_up(false, true)
 		set_speedlines_enabled(true, true)
 		set_camera_distance_scale(CAM_DIST_MED, true)
+		set_music_volume(MUSIC_VOL_DEFAULT, true)
+		set_sfx_volume(SFX_VOL_DEFAULT, true)
 	)
 	actions_row.add_child(_controls_reset_button)
 
@@ -2522,6 +2650,7 @@ func _build_settings_overlay() -> void:
 	_settings_loadout_button.add_theme_stylebox_override("hover", loadout_normal)
 	_settings_loadout_button.add_theme_stylebox_override("pressed", loadout_pressed)
 	_settings_loadout_button.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"click", 0)
 		meta_hub_requested.emit()
 	)
 	actions_row.add_child(_settings_loadout_button)
@@ -2539,7 +2668,10 @@ func _build_settings_overlay() -> void:
 	_resume_button.add_theme_stylebox_override("normal", resume_normal)
 	_resume_button.add_theme_stylebox_override("hover", resume_normal)
 	_resume_button.add_theme_stylebox_override("pressed", resume_pressed)
-	_resume_button.pressed.connect(close_settings)
+	_resume_button.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"click", 0)
+		close_settings()
+	)
 	actions_row.add_child(_resume_button)
 
 	vbox.add_child(actions_row)
@@ -2609,6 +2741,16 @@ func _sync_settings_ui() -> void:
 	var dist_steps: Array[float] = [CAM_DIST_CLOSE, CAM_DIST_MED, CAM_DIST_FAR]
 	for i: int in range(mini(_cam_dist_btns.size(), dist_steps.size())):
 		_style_toggle_chip(_cam_dist_btns[i], absf(_cam_dist_scale - dist_steps[i]) < 0.05)
+	var music_pct: int = int(round(_music_volume * 100.0))
+	if _music_vol_value_label != null:
+		_music_vol_value_label.text = "%d%%" % music_pct
+	if _music_vol_slider != null:
+		_music_vol_slider.value = float(music_pct)
+	var sfx_pct: int = int(round(_sfx_volume * 100.0))
+	if _sfx_vol_value_label != null:
+		_sfx_vol_value_label.text = "%d%%" % sfx_pct
+	if _sfx_vol_slider != null:
+		_sfx_vol_slider.value = float(sfx_pct)
 	_syncing_settings_ui = false
 
 
@@ -2671,6 +2813,7 @@ func _build_level_up_overlay() -> void:
 	_refresh_btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
+		ui_sfx_requested.emit(&"refresh", 0)
 		level_up_refresh_pressed.emit()
 	)
 	_level_up_actions_row.add_child(_refresh_btn)
@@ -2679,6 +2822,7 @@ func _build_level_up_overlay() -> void:
 	_banish_btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
+		ui_sfx_requested.emit(&"click", 0)
 		_banish_mode_active = not _banish_mode_active
 		_update_modal_action_buttons()
 		_apply_modal_card_borders(0.0)
@@ -2689,6 +2833,7 @@ func _build_level_up_overlay() -> void:
 	_skip_btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
+		ui_sfx_requested.emit(&"confirm", 0)
 		level_up_skip_pressed.emit()
 	)
 	_level_up_actions_row.add_child(_skip_btn)
@@ -2699,6 +2844,7 @@ func _build_level_up_overlay() -> void:
 	_modal_close_btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
+		ui_sfx_requested.emit(&"click", 0)
 		hide_level_up()
 		modal_closed.emit()
 	)
@@ -3007,14 +3153,18 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 			return
 		var mode: String = _modal_mode
 		if mode == "shady_guy":
+			ui_sfx_requested.emit(&"rarity", rarity)
 			vendor_item_selected.emit(card_idx)
 			return
 		if mode == "microwave":
+			ui_sfx_requested.emit(&"rarity", rarity)
 			microwave_item_selected.emit(card_idx)
 			return
 		if mode == "level_up" and _banish_mode_active:
+			ui_sfx_requested.emit(&"banish", rarity)
 			level_up_banish_selected.emit(card_idx)
 			return
+		ui_sfx_requested.emit(&"rarity", rarity)
 		hide_level_up()
 		if mode == "shrine" or mode == "moai":
 			shrine_buff_selected.emit(uid)
@@ -3396,6 +3546,7 @@ func _build_meta_hub_overlay() -> void:
 		tbtn.add_theme_font_size_override("font_size", 14)
 		var captured_ti: int = ti
 		tbtn.pressed.connect(func() -> void:
+			ui_sfx_requested.emit(&"click", 0)
 			_meta_hub_tab = captured_ti
 			_meta_toggler_notice = ""
 			_refresh_meta_hub()
@@ -3436,6 +3587,7 @@ func _build_meta_hub_overlay() -> void:
 	_meta_hub_close_btn.add_theme_stylebox_override("pressed", cls_st)
 	_meta_hub_close_btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.98, 1.0))
 	_meta_hub_close_btn.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"click", 0)
 		close_meta_hub()
 		meta_hub_closed.emit()
 	)
@@ -3487,6 +3639,7 @@ func _build_meta_hub_overlay() -> void:
 	_meta_hub_play_btn.add_theme_stylebox_override("hover", play_n)
 	_meta_hub_play_btn.add_theme_stylebox_override("pressed", play_p)
 	_meta_hub_play_btn.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"confirm", 0)
 		play_run_requested.emit()
 	)
 	footer.add_child(_meta_hub_play_btn)
@@ -3873,7 +4026,10 @@ func _make_shop_unlock_row(title_txt: String, desc_txt: String, owned: bool, req
 	btn.add_theme_stylebox_override("hover", bst)
 	btn.add_theme_stylebox_override("disabled", bst)
 	btn.add_theme_color_override("font_disabled_color", Color(0.32, 0.96, 0.64) if owned else Color(0.58, 0.60, 0.64))
-	btn.pressed.connect(on_buy)
+	btn.pressed.connect(func() -> void:
+		ui_sfx_requested.emit(&"confirm", 0)
+		on_buy.call()
+	)
 	rh.add_child(btn)
 	return row_p
 
