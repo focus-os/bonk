@@ -187,7 +187,7 @@ func _ready() -> void:
 	controls.level_up_banish_selected.connect(_on_level_up_banish_selected)
 	controls.level_up_skip_pressed.connect(_on_level_up_skip_pressed)
 	controls.mute_toggled.connect(sfx.set_muted)
-	controls.settings_closed.connect(enemy_pool.on_resume_from_pause)
+	controls.settings_closed.connect(_on_settings_closed)
 	controls.interact_pressed.connect(_on_interact_pressed)
 	controls.continue_overtime_pressed.connect(_on_continue_overtime_pressed)
 	controls.modal_closed.connect(_on_modal_closed)
@@ -531,6 +531,8 @@ func _physics_process(delta: float) -> void:
 		var drop_dir: Vector3 = player.get_facing_direction()
 		pickup_pool.spawn_heart(player.global_position + Vector3(drop_dir.x, 0.0, drop_dir.z) * 6.5)
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius, p_horiz_spd, p_vel_xz)
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or _meta_hub_paused:
+		return
 	var wrench_mults: Dictionary = build_manager.get_wrench_multipliers() if build_manager != null else {"charge_speed_mult": 1.0}
 	var free_chest_ch: float = build_manager.get_key_free_chest_chance() if build_manager != null else 0.0
 	map_objectives.step_objectives(
@@ -911,21 +913,38 @@ func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	controls.show_shrine_buff_modal(choices)
 
 
-func _resume_after_modal() -> void:
+func _clear_modal_pause_state() -> void:
 	_active_modal_kind = ""
 	_active_vendor_idx = -1
 	_active_microwave_idx = -1
 	_active_vendor_offers.clear()
 	_active_microwave_items.clear()
+	_current_shrine_offers.clear()
 	_shrine_modal_paused = false
-	if _xp >= _xp_to_next and not _level_up_paused:
+	_level_up_paused = false
+	_inspect_paused = false
+
+
+func _on_settings_closed() -> void:
+	if not _game_over and not _stage_clear_paused and not _meta_hub_paused:
+		if controls != null and not controls.is_card_modal_open() and not controls.is_inspect_open():
+			_clear_modal_pause_state()
+			player.set_physics_process(true)
+			damage_numbers.paused = false
+	enemy_pool.on_resume_from_pause()
+
+
+func _resume_after_modal() -> void:
+	_clear_modal_pause_state()
+	if not _game_over and not _stage_clear_paused and not _meta_hub_paused and _xp >= _xp_to_next:
 		_try_trigger_level_up()
 		if _level_up_paused:
 			return
-	player.set_physics_process(true)
-	enemy_pool.on_resume_from_pause()
-	damage_numbers.paused = false
 	controls.hide_shrine_buff_modal()
+	if not _game_over and not _stage_clear_paused and not _meta_hub_paused:
+		player.set_physics_process(true)
+		enemy_pool.on_resume_from_pause()
+		damage_numbers.paused = false
 
 
 func _on_shrine_buff_selected(buff_id: String) -> void:
@@ -1214,12 +1233,12 @@ func _on_microwave_item_selected(card_idx: int) -> void:
 
 
 func _on_modal_closed() -> void:
-	if _shrine_modal_paused:
+	if _shrine_modal_paused or _level_up_paused or _active_modal_kind != "":
 		_resume_after_modal()
 
 
 func _on_inspect_opened() -> void:
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or build_manager == null or player == null:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _meta_hub_paused or build_manager == null or player == null:
 		return
 	_inspect_paused = true
 	player.set_physics_process(false)
@@ -1250,7 +1269,7 @@ func _on_inspect_closed() -> void:
 	if not _inspect_paused:
 		return
 	_inspect_paused = false
-	if not _game_over and not _level_up_paused and not _shrine_modal_paused and not _stage_clear_paused:
+	if not _game_over and not _level_up_paused and not _shrine_modal_paused and not _stage_clear_paused and not _meta_hub_paused:
 		player.set_physics_process(true)
 		enemy_pool.on_resume_from_pause()
 		damage_numbers.paused = false
@@ -1375,16 +1394,17 @@ func _try_trigger_level_up() -> void:
 
 
 func _resume_after_level_up() -> void:
-	if _xp >= _xp_to_next:
+	if not _game_over and not _stage_clear_paused and not _meta_hub_paused and _xp >= _xp_to_next:
 		_try_trigger_level_up()
 		if _level_up_paused:
 			return
-	_level_up_paused = false
-	player.set_physics_process(true)
-	enemy_pool.on_resume_from_pause()
-	damage_numbers.paused = false
+	_clear_modal_pause_state()
 	controls.hide_level_up()
 	controls.set_xp(_level, _xp, _xp_to_next)
+	if not _game_over and not _stage_clear_paused and not _meta_hub_paused:
+		player.set_physics_process(true)
+		enemy_pool.on_resume_from_pause()
+		damage_numbers.paused = false
 
 
 func _on_upgrade_selected(upgrade_id: String) -> void:

@@ -1078,6 +1078,10 @@ func hide_shrine_buff_modal() -> void:
 	hide_level_up()
 
 
+func is_card_modal_open() -> bool:
+	return _level_up_active or (_level_up_root != null and _level_up_root.visible)
+
+
 func _format_meta_summary_text(meta_summary: Dictionary) -> String:
 	if meta_summary.is_empty():
 		return ""
@@ -3001,17 +3005,18 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 	btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
-		if _modal_mode == "shady_guy":
+		var mode: String = _modal_mode
+		if mode == "shady_guy":
 			vendor_item_selected.emit(card_idx)
 			return
-		if _modal_mode == "microwave":
+		if mode == "microwave":
 			microwave_item_selected.emit(card_idx)
 			return
-		if _modal_mode == "level_up" and _banish_mode_active:
+		if mode == "level_up" and _banish_mode_active:
 			level_up_banish_selected.emit(card_idx)
 			return
 		hide_level_up()
-		if _modal_mode == "shrine" or _modal_mode == "moai":
+		if mode == "shrine" or mode == "moai":
 			shrine_buff_selected.emit(uid)
 		else:
 			upgrade_selected.emit(uid)
