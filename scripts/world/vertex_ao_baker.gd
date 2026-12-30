@@ -1,7 +1,7 @@
 class_name VertexAOBaker
 extends RefCounted
 
-const AO_MIN: float = 0.48
+const AO_MIN: float = 0.62
 const AO_MAX: float = 1.05
 const CLIFF_BAND_HEIGHT: float = 3.5
 const CLIFF_RIDGE_MARGIN: float = 1.5
@@ -12,18 +12,18 @@ const CREASE_MAX_DY: float = 0.8
 
 static func tint_ao(ao: float) -> Color:
 	var clamped: float = clampf(ao, AO_MIN, AO_MAX)
-	var t: float = clampf((clamped - AO_MIN) / 0.52, 0.0, 1.0)
+	var t: float = clampf((clamped - AO_MIN) / maxf(1.0 - AO_MIN, 0.001), 0.0, 1.0)
 	return Color(
+		clamped * lerpf(0.76, 1.0, t),
 		clamped * lerpf(0.84, 1.0, t),
-		clamped * lerpf(0.92, 1.0, t),
-		clamped,
+		clamped * lerpf(0.98, 1.0, t),
 		1.0
 	)
 
 
 static func cliff_wall_ao(height_above_base: float, step_height: float) -> float:
 	var h: float = maxf(height_above_base, 0.0)
-	var ao: float = lerpf(0.56, 0.96, clampf(h / CLIFF_BAND_HEIGHT, 0.0, 1.0))
+	var ao: float = lerpf(0.62, 1.0, clampf(h / CLIFF_BAND_HEIGHT, 0.0, 1.0))
 	if h > step_height - CLIFF_RIDGE_MARGIN:
 		ao *= CLIFF_RIDGE_LIFT
 	return clampf(ao, AO_MIN, AO_MAX)
@@ -59,7 +59,7 @@ static func ground_crease_ao(
 		var dz: float = pos.z - qz
 		var d: float = sqrt(dx * dx + dz * dz)
 		if d < CREASE_RADIUS_XZ:
-			ao = minf(ao, lerpf(0.58, 1.0, d / CREASE_RADIUS_XZ))
+			ao = minf(ao, lerpf(0.64, 1.0, d / CREASE_RADIUS_XZ))
 	return clampf(ao, AO_MIN, AO_MAX)
 
 

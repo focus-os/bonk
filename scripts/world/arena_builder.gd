@@ -329,7 +329,7 @@ func _corner_top_ao(gx: int, gz: int, corner_du: int, corner_dv: int, h: float) 
 		var nh: float = TerrainMath.get_tile_corner_height(ch.x, ch.y, nu, nv)
 		if nh > h + 0.15:
 			taller += 1
-	return 1.0 - minf(float(taller) * 0.10, 0.22)
+	return maxf(1.0 - minf(float(taller) * 0.08, 0.18), 0.82)
 
 
 func _rim_hash01(gx: int, gz: int) -> float:
@@ -362,19 +362,13 @@ func _get_cell_corners_with_rim(gx: int, gz: int, gs: int) -> Vector4:
 
 func _grass_corner_tint(h: float, low_y: float, span_y: float, is_ramp: bool) -> Color:
 	var ht: float = clampf((h - low_y) / maxf(span_y, 0.001), 0.0, 1.0)
-	# Calm valley olive-sage -> warm sunlit highland plateau tint.
-	var valley_col := Color(0.84, 0.91, 0.80, 1.0)
-	var ridge_col := Color(1.13, 1.12, 0.96, 1.0)
-	var c: Color = valley_col.lerp(ridge_col, ht)
 	if is_ramp:
-		# Subtle sunlit path cue so slideable ramps pop cleanly across cliffs.
-		c = Color(
-			clampf(c.r * 1.10, 0.0, 1.24),
-			clampf(c.g * 1.05, 0.0, 1.24),
-			clampf(c.b * 0.84, 0.0, 1.24),
-			1.0
-		)
-	return c
+		# Clean warm sunlit sandstone cue so slideable ramps pop across every elevation tier.
+		return Color(1.06, 1.02, 0.90, 1.0).lerp(Color(1.18, 1.12, 0.96, 1.0), ht)
+	# Cool emerald-teal valley -> vibrant sunlit lime highland plateau tint.
+	var valley_col := Color(0.76, 0.94, 0.88, 1.0)
+	var ridge_col := Color(1.08, 1.16, 0.86, 1.0)
+	return valley_col.lerp(ridge_col, ht)
 
 
 func _compute_ramp_uvs(
@@ -1020,11 +1014,11 @@ func _add_static_shadow(pos: Vector3, radius: float, opacity: float) -> void:
 
 
 func _grove_tint(rng: RandomNumberGenerator, warm_bias: float = 0.0) -> Color:
-	var v: float = rng.randf_range(0.92, 1.08)
+	var v: float = rng.randf_range(0.94, 1.12)
 	return Color(
-		clampf(v + rng.randf_range(-0.04, 0.04) + warm_bias, 0.88, 1.08),
-		clampf(v + rng.randf_range(-0.03, 0.03), 0.88, 1.08),
-		clampf(v + rng.randf_range(-0.04, 0.04) - warm_bias * 0.5, 0.88, 1.08)
+		clampf(v + rng.randf_range(-0.04, 0.05) + warm_bias, 0.90, 1.16),
+		clampf(v + rng.randf_range(-0.02, 0.05), 0.92, 1.16),
+		clampf(v + rng.randf_range(-0.05, 0.04) - warm_bias * 0.5, 0.88, 1.12)
 	)
 
 

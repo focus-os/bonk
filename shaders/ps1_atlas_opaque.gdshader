@@ -37,8 +37,16 @@ void fragment() {
 	vec3 col = textureGrad(atlas_tex, atlas_uv, dx, dy).rgb * v_color;
 
 	if (quantize_steps > 0.0) {
-		col = floor(col * quantize_steps + vec3(0.5)) / quantize_steps;
+		float steps = max(quantize_steps, 28.0);
+		col = floor(col * steps + vec3(0.5)) / steps;
 	}
 
 	ALBEDO = col;
+}
+
+void light() {
+	float ndl = dot(NORMAL, LIGHT);
+	float wrap = clamp((ndl + 0.32) / 1.32, 0.0, 1.0);
+	float stepped = mix(wrap, floor(wrap * 3.0 + 0.5) / 3.0, 0.28);
+	DIFFUSE_LIGHT += stepped * ATTENUATION * LIGHT_COLOR / PI;
 }

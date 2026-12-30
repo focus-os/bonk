@@ -172,13 +172,13 @@ static func _new_grid(fill_idx: int = 0) -> PackedInt32Array:
 # ==============================================================================
 
 static func _tile_grass_top() -> Image:
-	# Calm olive-sage meadow (low-frequency dappled clusters to prevent moire strobing).
+	# Vibrant sunlit emerald meadow (low-frequency dappled clusters to prevent moire strobing).
 	var pal: Array[Color] = [
-		Color.html("#6A8849"), # 0: olive-sage base
-		Color.html("#739151"), # 1: sunlit sage
-		Color.html("#617D42"), # 2: shaded olive
-		Color.html("#7C9A59"), # 3: warm highlight
-		Color.html("#58733B"), # 4: deep turf tuft
+		Color.html("#5CB83A"), # 0: vibrant emerald base
+		Color.html("#6BC742"), # 1: sunlit lime-emerald
+		Color.html("#4FA834"), # 2: cool emerald shade
+		Color.html("#7AD44C"), # 3: warm chartreuse highlight
+		Color.html("#3E8E2D"), # 4: deep emerald tuft
 	]
 	var g := _new_grid(0)
 	var rng := RandomNumberGenerator.new()
@@ -200,15 +200,15 @@ static func _tile_grass_top() -> Image:
 
 
 static func _tile_grass_variant() -> Image:
-	# Slightly warmer clover & wildflower-flecked meadow variant.
+	# Slightly warmer clover & wildflower-flecked sunlit emerald variant.
 	var pal: Array[Color] = [
-		Color.html("#6E8C4B"), # 0: warm olive base
-		Color.html("#789655"), # 1: bright sage
-		Color.html("#637F42"), # 2: shaded clover patch
-		Color.html("#83A05E"), # 3: sunlit patch
-		Color.html("#59733A"), # 4: dark moss tuft
-		Color.html("#CFC582"), # 5: muted buttercup fleck
-		Color.html("#E3DAC0"), # 6: muted daisy fleck
+		Color.html("#61BC3D"), # 0: warm emerald base
+		Color.html("#70CB46"), # 1: bright lime-emerald
+		Color.html("#51A836"), # 2: shaded clover patch
+		Color.html("#82D952"), # 3: sunlit chartreuse patch
+		Color.html("#3F902E"), # 4: dark moss tuft
+		Color.html("#F2DC5D"), # 5: bright buttercup fleck
+		Color.html("#F7F5EA"), # 6: crisp daisy fleck
 	]
 	var g := _new_grid(0)
 	var rng := RandomNumberGenerator.new()
@@ -228,14 +228,14 @@ static func _tile_grass_variant() -> Image:
 
 
 static func _tile_dirt_trail() -> Image:
-	# Packed warm forest trail with embedded smooth pebbles.
+	# Sunlit warm ochre forest trail with crisp smooth pebbles.
 	var pal: Array[Color] = [
-		Color.html("#8B6745"), # 0: packed dirt base
-		Color.html("#9C7752"), # 1: dry dusty highlight
-		Color.html("#775536"), # 2: damp soil patch
-		Color.html("#62442A"), # 3: deep soil crease
-		Color.html("#85796B"), # 4: pebble midtone
-		Color.html("#9B9082"), # 5: pebble highlight
+		Color.html("#A87C4F"), # 0: packed dirt base
+		Color.html("#BD9060"), # 1: dry dusty highlight
+		Color.html("#8F643E"), # 2: damp soil patch
+		Color.html("#704A2B"), # 3: deep soil crease
+		Color.html("#9C9082"), # 4: pebble midtone
+		Color.html("#B8AC9D"), # 5: pebble highlight
 	]
 	var g := _new_grid(0)
 	var rng := RandomNumberGenerator.new()
@@ -255,15 +255,15 @@ static func _tile_dirt_trail() -> Image:
 
 
 static func _tile_ramp_stone() -> Image:
-	# Chunky worn flagstone/cobblestone paving for ramps.
-	# Broad, low-contrast stones prevent moire strobing during high-speed slides.
+	# Bright warm sandstone/limestone pavers with crisp mortar grooves and golden edge trim.
+	# Broad, unmistakable slabs keep 26.57° ski-ramps readable from across the map at 45 u/s.
 	var pal: Array[Color] = [
-		Color.html("#8D8576"), # 0: warm sandstone base
-		Color.html("#9E9585"), # 1: sunlit worn top
-		Color.html("#797163"), # 2: shaded slab
-		Color.html("#615A4D"), # 3: soft mortar groove
-		Color.html("#5C7843"), # 4: moss tucked in joint
-		Color.html("#A8A090"), # 5: bevel edge highlight
+		Color.html("#D7C69E"), # 0: warm sandstone base
+		Color.html("#E6D6AE"), # 1: sunlit limestone top
+		Color.html("#CBB992"), # 2: shaded sandstone slab
+		Color.html("#6B583E"), # 3: crisp mortar groove
+		Color.html("#EBC662"), # 4: golden edge trim inlay
+		Color.html("#F4E9C9"), # 5: bright bevel highlight
 	]
 	var g := _new_grid(3)
 	var row_h: int = 16 # 4 clean courses per 64px tile (1m tall courses at 16 PPM)
@@ -287,9 +287,11 @@ static func _tile_ramp_stone() -> Image:
 					var wx: int = posmod(cx + dx, T)
 					var ci: int = base_ci
 					if dy == 2:
-						ci = 5 if _hashf(wx, wy, 1100 + r) > 0.35 else 1
+						ci = 4 if ((r + si) % 2 == 0 and dx > 3 and dx < w - 4) else (5 if _hashf(wx, wy, 1100 + r) > 0.30 else 1)
 					elif dy == row_h - 2 or dx == w - 2:
 						ci = 2
+					elif dx == 2 and dy > 3 and dy < row_h - 3:
+						ci = 4 if (dy % 2 == 0) else 5
 					elif _hashf(wx, wy, 1150 + r) > 0.80:
 						ci = 1 if base_ci != 1 else 0
 					g[wy * T + wx] = ci
@@ -300,16 +302,14 @@ static func _tile_ramp_stone() -> Image:
 			g[posmod(y0 + row_h - 2, T) * T + posmod(cx + w - 2, T)] = 3
 			cx += w
 
-	# Subtle moss tufts tucked into mortar joints
+	# Subtle golden edge trim accents along horizontal course seams
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 150104
-	for i: int in range(18):
-		var r: int = rng.randi_range(0, 3)
-		var mx: int = rng.randi_range(0, T - 1)
-		var my: int = posmod(r * row_h + rng.randi_range(0, 1), T)
-		g[my * T + mx] = 4
-		if rng.randf() > 0.45:
-			g[my * T + posmod(mx + 1, T)] = 4
+	for r: int in range(4):
+		var gy: int = posmod(r * row_h + 1, T)
+		for px: int in range(T):
+			if (px % 16) >= 3 and (px % 16) <= 12 and rng.randf() > 0.35:
+				g[gy * T + px] = 4
 	return _grid_to_image(g, pal, 0.05, 1031)
 
 
@@ -327,11 +327,11 @@ static func _paint_cliff_strata(g: PackedInt32Array, seed_base: int) -> void:
 			var band: float = sin(wy * TAU / 16.0) + 0.42 * cos(wy * TAU / 8.0 + sin(u * 2.0) * 0.7)
 			var noise: float = (_hashf(px, py, seed_base) - 0.5) * 0.30
 			var s: float = band + noise
-			if s > 0.72:
+			if s > 0.68:
 				g[py * T + px] = 1
 			elif s > -0.25:
 				g[py * T + px] = 0
-			elif s > -0.92:
+			elif s > -0.90:
 				g[py * T + px] = 2
 			else:
 				g[py * T + px] = 3
@@ -342,7 +342,7 @@ static func _paint_cliff_strata(g: PackedInt32Array, seed_base: int) -> void:
 		var ci: int = 2 if (i % 3 != 0) else 1
 		_stamp_blob(g, rng.randi_range(0, T - 1), rng.randi_range(0, T - 1), rng.randi_range(4, 8), rng.randi_range(2, 4), ci, seed_base + 100 + i)
 
-	# Wavy dark soil crevices
+	# Bold wavy dark-umber rock crevices
 	for i: int in range(10):
 		var sx: int = rng.randi_range(0, T - 1)
 		var cur_y: int = rng.randi_range(0, T - 1)
@@ -374,14 +374,14 @@ static func _paint_cliff_strata(g: PackedInt32Array, seed_base: int) -> void:
 
 static func _tile_cliff_rock() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#7D5638"), # 0: warm canyon dirt
-		Color.html("#926846"), # 1: ochre band
-		Color.html("#66442B"), # 2: shaded earth
-		Color.html("#4D321E"), # 3: soil seam
-		Color.html("#3A2416"), # 4: deep crevice
-		Color.html("#6F6459"), # 5: embedded stone
-		Color.html("#85796C"), # 6: stone highlight
-		Color.html("#4C753A"), # 7: moss fleck
+		Color.html("#8E694C"), # 0: warm terracotta-ochre base
+		Color.html("#A47B58"), # 1: sunlit ochre band
+		Color.html("#7D5B42"), # 2: rich shaded rock
+		Color.html("#563B28"), # 3: bold umber seam
+		Color.html("#3D281B"), # 4: deep dark-umber crevice
+		Color.html("#85786C"), # 5: embedded warm stone
+		Color.html("#A39688"), # 6: stone highlight
+		Color.html("#4FA834"), # 7: vivid moss fleck
 	]
 	var g := _new_grid(0)
 	_paint_cliff_strata(g, 150105)
@@ -393,19 +393,19 @@ static func _tile_cliff_rock() -> Image:
 
 
 static func _tile_mossy_cliff_rim() -> Image:
-	# Top 4m cliff band: seamless rock continuation below, periodic overhanging olive-sage grass rim at top.
+	# Top 4m cliff band: seamless rock continuation below, vivid sunlit emerald grass rim at top.
 	var pal: Array[Color] = [
-		Color.html("#7D5638"), # 0: warm canyon dirt
-		Color.html("#926846"), # 1: ochre band
-		Color.html("#66442B"), # 2: shaded earth
-		Color.html("#4D321E"), # 3: soil seam
-		Color.html("#3A2416"), # 4: deep crevice
-		Color.html("#6F6459"), # 5: embedded stone
-		Color.html("#85796C"), # 6: stone highlight
-		Color.html("#6A8849"), # 7: matching grass top olive-sage
-		Color.html("#59743D"), # 8: shaded overhang turf
-		Color.html("#445B2E"), # 9: grass lip rim shadow
-		Color.html("#789655"), # 10: sunlit turf edge
+		Color.html("#8E694C"), # 0: warm terracotta-ochre base
+		Color.html("#A47B58"), # 1: sunlit ochre band
+		Color.html("#7D5B42"), # 2: rich shaded rock
+		Color.html("#563B28"), # 3: bold umber seam
+		Color.html("#3D281B"), # 4: deep dark-umber crevice
+		Color.html("#85786C"), # 5: embedded warm stone
+		Color.html("#A39688"), # 6: stone highlight
+		Color.html("#5CB83A"), # 7: matching emerald grass top
+		Color.html("#4BA032"), # 8: shaded overhang turf
+		Color.html("#316D24"), # 9: crisp grass lip rim shadow
+		Color.html("#7AD44C"), # 10: vivid sunlit chartreuse edge
 	]
 	var g := _new_grid(0)
 	_paint_cliff_strata(g, 150105) # Identical strata seed aligns seamlessly with CLIFF_ROCK below!
@@ -431,17 +431,17 @@ static func _tile_mossy_cliff_rim() -> Image:
 				g[py * T + px] = 7 if _hashf(px, py, 150211) > 0.35 else 10
 			else:
 				var r: float = _hashf(px, py, 150221)
-				g[py * T + px] = 10 if r > 0.78 else (7 if r > 0.30 else 8)
+				g[py * T + px] = 10 if r > 0.72 else (7 if r > 0.28 else 8)
 	return _grid_to_image(g, pal, 0.06, 1049)
 
 
 static func _tile_pine_bark() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#5B3E2B"), # 0: warm pine bark base
-		Color.html("#6E4D36"), # 1: raised ridge
-		Color.html("#483021"), # 2: shaded bark
-		Color.html("#352217"), # 3: deep vertical furrow
-		Color.html("#7D5A40"), # 4: sunlit flake
+		Color.html("#6E4A33"), # 0: warm pine bark base
+		Color.html("#865C40"), # 1: raised ridge
+		Color.html("#543724"), # 2: shaded bark
+		Color.html("#3B2518"), # 3: deep vertical furrow
+		Color.html("#996D4D"), # 4: sunlit flake
 	]
 	var g := _new_grid(0)
 	for px: int in range(T):
@@ -465,11 +465,11 @@ static func _tile_pine_bark() -> Image:
 
 static func _tile_oak_bark() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#655342"), # 0: grey-brown oak base
-		Color.html("#786552"), # 1: weathered ridge
-		Color.html("#514133"), # 2: shaded furrow
-		Color.html("#3B2F25"), # 3: deep fissure
-		Color.html("#6E845E"), # 4: lichen fleck
+		Color.html("#75604D"), # 0: warm oak base
+		Color.html("#8D755E"), # 1: weathered ridge
+		Color.html("#5C4A3A"), # 2: shaded furrow
+		Color.html("#413328"), # 3: deep fissure
+		Color.html("#6FB854"), # 4: crisp lichen fleck
 	]
 	var g := _new_grid(0)
 	for px: int in range(T):
@@ -499,12 +499,13 @@ static func _tile_oak_bark() -> Image:
 # ==============================================================================
 
 static func _tile_pine_needles() -> Image:
+	# Rich teal-pine canopy contrasting cleanly against warm sunlit oak & emerald grass.
 	var pal: Array[Color] = [
-		Color.html("#2D5232"), # 0: evergreen midtone
-		Color.html("#3A653E"), # 1: sunlit needle cluster
-		Color.html("#224026"), # 2: shaded pine bough
-		Color.html("#48774A"), # 3: bright tip
-		Color.html("#19301C"), # 4: deep interior shadow
+		Color.html("#246E63"), # 0: teal-pine midtone
+		Color.html("#328878"), # 1: sunlit teal cluster
+		Color.html("#1A544D"), # 2: cool shaded bough
+		Color.html("#49A68E"), # 3: bright teal-mint tip
+		Color.html("#123C38"), # 4: deep cool shadow
 	]
 	var g := _new_grid(4)
 	var rng := RandomNumberGenerator.new()
@@ -521,12 +522,13 @@ static func _tile_pine_needles() -> Image:
 
 
 static func _tile_oak_leaves() -> Image:
+	# Warm sunlit oak canopy with crisp chartreuse crown clusters.
 	var pal: Array[Color] = [
-		Color.html("#4D7838"), # 0: mid green canopy
-		Color.html("#5F8E44"), # 1: warm sunlit leaf cluster
-		Color.html("#3C602B"), # 2: shaded underside
-		Color.html("#72A253"), # 3: bright crown highlight
-		Color.html("#2C4820"), # 4: deep gap shadow
+		Color.html("#65A630"), # 0: warm green canopy
+		Color.html("#7EC23E"), # 1: warm sunlit leaf cluster
+		Color.html("#4B8224"), # 2: shaded underside
+		Color.html("#9CDE54"), # 3: bright crown highlight
+		Color.html("#355F1A"), # 4: deep gap shadow
 	]
 	var g := _new_grid(4)
 	var rng := RandomNumberGenerator.new()
@@ -544,12 +546,12 @@ static func _tile_oak_leaves() -> Image:
 
 static func _tile_bush_foliage() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#3F6B32"), # 0: shrub leaf base
-		Color.html("#50803E"), # 1: sunlit leaf
-		Color.html("#2E5024"), # 2: dark leaf
-		Color.html("#64954D"), # 3: highlight leaf
-		Color.html("#223B1B"), # 4: deep crevice
-		Color.html("#A84B47"), # 5: muted wild berry
+		Color.html("#438C36"), # 0: vivid shrub leaf base
+		Color.html("#5AAE44"), # 1: sunlit leaf
+		Color.html("#2F6927"), # 2: shaded leaf
+		Color.html("#78CC52"), # 3: highlight leaf
+		Color.html("#214A1C"), # 4: deep crevice
+		Color.html("#E04A3F"), # 5: vivid wild berry
 	]
 	var g := _new_grid(4)
 	var rng := RandomNumberGenerator.new()
@@ -572,12 +574,12 @@ static func _tile_bush_foliage() -> Image:
 
 static func _tile_mossy_boulder() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#70736E"), # 0: granite base
-		Color.html("#858982"), # 1: chisel facet light
-		Color.html("#585B56"), # 2: shaded facet
-		Color.html("#414440"), # 3: crack / base shadow
-		Color.html("#5A7E41"), # 4: moss cap mid
-		Color.html("#6D944F"), # 5: moss highlight
+		Color.html("#7E8482"), # 0: crisp granite base
+		Color.html("#989F9B"), # 1: chisel facet light
+		Color.html("#626867"), # 2: shaded cool facet
+		Color.html("#454A4B"), # 3: crack / base shadow
+		Color.html("#4FA834"), # 4: vivid moss cap mid
+		Color.html("#7AD44C"), # 5: sunlit moss highlight
 	]
 	var g := _new_grid(0)
 	var rng := RandomNumberGenerator.new()
@@ -607,12 +609,12 @@ static func _tile_mossy_boulder() -> Image:
 
 static func _tile_ruin_ashlar() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#8D8A81"), # 0: dressed stone base
-		Color.html("#A29F95"), # 1: warm top highlight
-		Color.html("#747169"), # 2: shaded face
-		Color.html("#55524C"), # 3: carved mortar seam
-		Color.html("#587640"), # 4: moss in seam
-		Color.html("#B0ADA2"), # 5: bevel lip
+		Color.html("#ABA598"), # 0: dressed limestone base
+		Color.html("#C4BEB0"), # 1: warm top highlight
+		Color.html("#8A8478"), # 2: shaded face
+		Color.html("#5F5A50"), # 3: carved mortar seam
+		Color.html("#52A338"), # 4: vivid moss in seam
+		Color.html("#D4CEC0"), # 5: bright bevel lip
 	]
 	var g := _new_grid(3)
 	var row_h: int = 16
@@ -647,11 +649,11 @@ static func _tile_ruin_ashlar() -> Image:
 
 static func _tile_watchtower_timber() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#7D5434"), # 0: timber plank mid
-		Color.html("#916542"), # 1: lit grain
-		Color.html("#664328"), # 2: shaded grain
-		Color.html("#4A2F1B"), # 3: plank seam / knot
-		Color.html("#3A3D42"), # 4: iron nail head
+		Color.html("#99633B"), # 0: warm cedar timber mid
+		Color.html("#B5784A"), # 1: lit grain
+		Color.html("#7A4C2C"), # 2: shaded grain
+		Color.html("#52311A"), # 3: plank seam / knot
+		Color.html("#424852"), # 4: iron nail head
 	]
 	var g := _new_grid(3)
 	var plank_h: int = 16
@@ -684,11 +686,11 @@ static func _tile_watchtower_timber() -> Image:
 
 static func _tile_shrine_carved() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#7E8488"), # 0: carved altar slate
-		Color.html("#969CA0"), # 1: raised bevel
-		Color.html("#64696D"), # 2: recessed face
-		Color.html("#474C50"), # 3: deep carved groove
-		Color.html("#A6BDC7"), # 4: subtle inlaid trim
+		Color.html("#96A0A8"), # 0: bright carved altar slate
+		Color.html("#B4BEC6"), # 1: raised bevel
+		Color.html("#727B84"), # 2: recessed face
+		Color.html("#4A525A"), # 3: deep carved groove
+		Color.html("#7CE6F0"), # 4: luminous inlaid trim
 	]
 	var g := _new_grid(0)
 	for py: int in range(T):
@@ -722,11 +724,11 @@ static func _tile_shrine_carved() -> Image:
 
 static func _tile_terracotta_pot() -> Image:
 	var pal: Array[Color] = [
-		Color.html("#B4633E"), # 0: baked clay mid
-		Color.html("#C8774F"), # 1: warm sunlit clay
-		Color.html("#964D2E"), # 2: shaded clay
-		Color.html("#723820"), # 3: deep rim shadow
-		Color.html("#D9A36C"), # 4: painted ochre band
+		Color.html("#D6632D"), # 0: vivid burnt-orange clay
+		Color.html("#EB7E40"), # 1: warm sunlit clay
+		Color.html("#B34B20"), # 2: shaded clay
+		Color.html("#7A3015"), # 3: deep rim shadow
+		Color.html("#F2C15A"), # 4: bright painted ochre band
 	]
 	var g := _new_grid(0)
 	for py: int in range(T):
@@ -750,13 +752,13 @@ static func _tile_terracotta_pot() -> Image:
 
 
 static func _tile_rune_accent() -> Image:
-	# Clamped cyan-teal glowing rune accent tile for shrine/prop inlays.
+	# Clamped bright glowing cyan-gold rune accent tile for shrine/prop inlays.
 	var pal: Array[Color] = [
-		Color.html("#2C3740"), # 0: dark slate backing
-		Color.html("#3A4952"), # 1: slate bevel
-		Color.html("#288A9C"), # 2: outer glow halo
-		Color.html("#4CD4E0"), # 3: rune mid glow
-		Color.html("#94F5FA"), # 4: bright rune core
+		Color.html("#2B3945"), # 0: clean dark slate backing
+		Color.html("#3F5464"), # 1: slate bevel
+		Color.html("#23A6BF"), # 2: vibrant cyan halo
+		Color.html("#54EEFA"), # 3: bright cyan rune glow
+		Color.html("#FFE680"), # 4: radiant golden rune core
 	]
 	var g := _new_grid(0)
 	for py: int in range(T):

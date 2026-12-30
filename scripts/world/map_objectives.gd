@@ -145,40 +145,40 @@ func _build_shared_assets() -> void:
 	beacon_shader.code = """shader_type spatial;
 render_mode unshaded, blend_add, cull_disabled, depth_draw_never, fog_disabled;
 
-uniform vec4 beacon_color : source_color = vec4(0.32, 0.96, 1.0, 0.44);
+uniform vec4 beacon_color : source_color = vec4(0.24, 1.0, 0.90, 0.62);
 
 void fragment() {
-	ALBEDO = beacon_color.rgb * COLOR.rgb;
-	ALPHA = beacon_color.a * COLOR.a;
+	ALBEDO = beacon_color.rgb * COLOR.rgb * 1.35;
+	ALPHA = clamp(beacon_color.a * COLOR.a * 1.25, 0.0, 1.0);
 }
 """
 	_beacon_mat = ShaderMaterial.new()
 	_beacon_mat.shader = beacon_shader
-	_beacon_mat.set_shader_parameter("beacon_color", SHRINE_COLOR_BEACON)
+	_beacon_mat.set_shader_parameter("beacon_color", Color(0.18, 1.0, 0.86, 0.64))
 
 	_portal_beacon_mat = ShaderMaterial.new()
 	_portal_beacon_mat.shader = beacon_shader
-	_portal_beacon_mat.set_shader_parameter("beacon_color", PORTAL_COLOR_HIDDEN)
+	_portal_beacon_mat.set_shader_parameter("beacon_color", Color(0.95, 0.28, 0.24, 0.22))
 
 	_curse_crystal_mat = StandardMaterial3D.new()
 	_curse_crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_curse_crystal_mat.albedo_color = CURSE_COLOR_CRYSTAL_ON
+	_curse_crystal_mat.albedo_color = Color(1.18, 0.30, 0.10)
 
 	_extra_icon_mat = StandardMaterial3D.new()
 	_extra_icon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_extra_icon_mat.vertex_color_use_as_albedo = true
-	_extra_icon_mat.albedo_color = Color.WHITE
+	_extra_icon_mat.albedo_color = Color(1.22, 1.22, 1.22)
 
 	_chest_gleam_mat = StandardMaterial3D.new()
 	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	_chest_gleam_mat.albedo_color = Color(1.0, 0.85, 0.25)
+	_chest_gleam_mat.albedo_color = Color(1.25, 0.92, 0.22)
 
 	_portal_veil_mat = StandardMaterial3D.new()
 	_portal_veil_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_portal_veil_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_portal_veil_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_portal_veil_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
-	_portal_veil_mat.albedo_color = Color(0.76, 0.20, 0.24, 0.24)
+	_portal_veil_mat.albedo_color = Color(1.0, 0.20, 0.20, 0.46)
 
 	_shrine_ring_shader = load(SHRINE_RING_SHADER_PATH) as Shader
 
@@ -204,7 +204,7 @@ void fragment() {
 	_burst_ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_burst_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	_burst_ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
-	_burst_ring_mat.albedo_color = Color(0.35, 0.96, 1.0, 0.85)
+	_burst_ring_mat.albedo_color = Color(0.20, 1.0, 0.92, 0.95)
 
 
 func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dictionary:
@@ -488,7 +488,13 @@ func _build_extra_batches() -> void:
 	for i: int in range(n):
 		var xf: Transform3D = _extra_pillar_xforms[i]
 		pmm.set_instance_transform(i, xf)
-		pmm.set_instance_color(i, _extra_pillar_colors[i])
+		var pcol: Color = _extra_pillar_colors[i]
+		pmm.set_instance_color(i, Color(
+			clampf(pcol.r * 1.12, 0.0, 1.25),
+			clampf(pcol.g * 1.12, 0.0, 1.25),
+			clampf(pcol.b * 1.12, 0.0, 1.25),
+			pcol.a
+		))
 		for ix: int in range(2):
 			for iy: int in range(2):
 				for iz: int in range(2):
@@ -519,7 +525,9 @@ func _build_extra_batches() -> void:
 	for i: int in range(n):
 		var pos: Vector3 = _extras[i]["position"] as Vector3
 		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + 3.45, pos.z)))
-		imm.set_instance_color(i, _extra_icon_colors[i])
+		var raw_col: Color = _extra_icon_colors[i]
+		var vivid_col := Color.from_hsv(raw_col.h, clampf(raw_col.s * 1.28, 0.72, 1.0), 1.0, raw_col.a)
+		imm.set_instance_color(i, vivid_col)
 	var icon_aabb := tight_aabb.grow(6.0)
 	imm.custom_aabb = icon_aabb
 	var immi := MultiMeshInstance3D.new()
@@ -680,30 +688,30 @@ func _apply_portal_visual_state() -> void:
 	var veil: MeshInstance3D = _boss_portal.get("veil") as MeshInstance3D
 	var beacon: MeshInstance3D = _boss_portal.get("beacon") as MeshInstance3D
 	var text: String = PORTAL_HIDDEN_LABEL
-	var lcol := Color(0.95, 0.52, 0.48, 0.92)
-	var vcol := PORTAL_COLOR_HIDDEN
-	var bcol := PORTAL_COLOR_HIDDEN
+	var lcol := Color(1.0, 0.56, 0.48, 0.90)
+	var vcol := Color(0.88, 0.24, 0.24, 0.28)
+	var bcol := Color(0.95, 0.28, 0.24, 0.22)
 	match _portal_state:
 		PortalState.HIDDEN:
 			text = PORTAL_HIDDEN_LABEL
-			lcol = Color(0.95, 0.48, 0.44, 0.85)
-			vcol = PORTAL_COLOR_HIDDEN
-			bcol = PORTAL_COLOR_HIDDEN
+			lcol = Color(1.0, 0.56, 0.48, 0.90)
+			vcol = Color(0.88, 0.24, 0.24, 0.28)
+			bcol = Color(0.95, 0.28, 0.24, 0.22)
 		PortalState.DISCOVERED:
 			text = PORTAL_DORMANT_LABEL
-			lcol = Color(1.0, 0.46, 0.36, 0.96)
-			vcol = PORTAL_COLOR_DISCOVERED
-			bcol = PORTAL_COLOR_DISCOVERED
+			lcol = Color(1.0, 0.52, 0.34, 1.0)
+			vcol = Color(1.0, 0.30, 0.18, 0.46)
+			bcol = Color(1.0, 0.34, 0.16, 0.42)
 		PortalState.BOSS_ACTIVE:
 			text = PORTAL_ACTIVE_LABEL
-			lcol = Color(1.0, 0.28, 0.26, 1.0)
-			vcol = PORTAL_COLOR_BOSS
-			bcol = PORTAL_COLOR_BOSS
+			lcol = Color(1.0, 0.24, 0.20, 1.0)
+			vcol = Color(1.15, 0.14, 0.14, 0.68)
+			bcol = Color(1.25, 0.18, 0.12, 0.72)
 		PortalState.PORTAL_OPEN_OVERTIME:
 			text = PORTAL_OVERTIME_LABEL
-			lcol = Color(0.42, 1.0, 0.88, 1.0)
-			vcol = PORTAL_COLOR_OVERTIME
-			bcol = PORTAL_COLOR_OVERTIME
+			lcol = Color(0.45, 1.0, 0.90, 1.0)
+			vcol = Color(0.28, 1.15, 0.92, 0.72)
+			bcol = Color(0.48, 1.18, 0.82, 0.78)
 	if lbl != null:
 		lbl.text = text
 		lbl.modulate = lcol

@@ -20,14 +20,15 @@ void fragment() {
 	}
 	float lum = dot(tex, vec3(0.299, 0.587, 0.114));
 	vec3 contrasted = clamp(
-		(tex - vec3(albedo_pivot)) * albedo_contrast + vec3(albedo_pivot)
-		+ vec3(albedo_lift * smoothstep(0.32, 0.78, lum)),
+		((tex - vec3(albedo_pivot)) * albedo_contrast + vec3(albedo_pivot)
+		+ vec3(albedo_lift * smoothstep(0.32, 0.78, lum))) * 1.08 + vec3(0.03),
 		0.0,
 		1.0
 	);
 	float flash = clamp(hit_flash, 0.0, 1.0);
+	vec3 rim_emit = pow(1.0 - clamp(dot(NORMAL, VIEW), 0.0, 1.0), 2.4) * vec3(0.45, 0.72, 1.0) * 0.42;
 	ALBEDO = mix(contrasted, flash_color, flash);
-	EMISSION = flash_emission * (flash * 1.15);
+	EMISSION = mix(rim_emit, flash_emission * 1.15, flash);
 	ROUGHNESS = 0.82;
 	METALLIC = 0.0;
 	SPECULAR = 0.16;
