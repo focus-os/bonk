@@ -16,6 +16,11 @@ signal mute_toggled(muted: bool)
 signal settings_closed()
 signal interact_pressed()
 signal continue_overtime_pressed()
+signal modal_closed()
+signal vendor_item_selected(card_idx: int)
+signal microwave_item_selected(card_idx: int)
+signal inspect_opened()
+signal inspect_closed()
 
 signal controls_scale_changed(scale: float)
 signal jump_held_changed(held: bool)
@@ -152,6 +157,15 @@ var _game_over_active: bool = false
 var _stage_clear_active: bool = false
 var _level_up_active: bool = false
 var _modal_is_shrine: bool = false
+var _modal_mode: String = "level_up"
+var _modal_close_btn: Button
+var _item_strip_panel: PanelContainer
+var _item_strip_row: HBoxContainer
+var _inspect_open: bool = false
+var _inspect_root: Control
+var _inspect_margin: MarginContainer
+var _inspect_panel: PanelContainer
+var _inspect_content_box: VBoxContainer
 var _next_chest_cost: int = 30
 var _chest_cost_label: Label
 var _build_grid_panel: PanelContainer
@@ -908,11 +922,11 @@ func show_level_up(choices: Array[Dictionary], action_costs: Dictionary = {}) ->
 	_action_skip_cost = int(action_costs.get("skip_cost", 0))
 	if action_costs.has("gold"):
 		_gold = maxi(int(action_costs["gold"]), 0)
-	_open_card_modal(choices, false, "LEVEL UP!", "Choose an upgrade", Color(1.0, 0.88, 0.28, 1.0))
+	_open_card_modal(choices, false, "LEVEL UP!", "Choose an upgrade", Color(1.0, 0.88, 0.28, 1.0), "level_up")
 
 
 func redeal_level_up_cards(choices: Array[Dictionary], action_costs: Dictionary = {}) -> void:
-	if not _level_up_active or _modal_is_shrine:
+	if not _level_up_active or (_modal_mode != "level_up" and _modal_mode != "moai"):
 		return
 	if action_costs.has("refresh_cost"):
 		_action_refresh_cost = int(action_costs["refresh_cost"])
@@ -923,7 +937,7 @@ func redeal_level_up_cards(choices: Array[Dictionary], action_costs: Dictionary 
 	if action_costs.has("gold"):
 		_gold = maxi(int(action_costs["gold"]), 0)
 	_banish_mode_active = false
-	_populate_modal_cards(choices, false)
+	_populate_modal_cards(choices, _modal_mode == "moai")
 	_update_modal_action_buttons()
 	_modal_open_ms = Time.get_ticks_msec()
 	_modal_lock_active = true
@@ -931,7 +945,29 @@ func redeal_level_up_cards(choices: Array[Dictionary], action_costs: Dictionary 
 
 
 func show_shrine_buff_modal(choices: Array[Dictionary]) -> void:
-	_open_card_modal(choices, true, "SHRINE BLESSING!", "Choose a permanent run buff", Color(0.36, 0.94, 1.0, 1.0))
+	_open_card_modal(choices, true, "SHRINE BLESSING!", "Choose a permanent run buff", Color(0.36, 0.94, 1.0, 1.0), "shrine")
+
+
+func show_moai_modal(choices: Array[Dictionary], action_costs: Dictionary = {}, is_golden: bool = false) -> void:
+	_action_refresh_cost = int(action_costs.get("refresh_cost", 0))
+	_action_banish_cost = int(action_costs.get("banish_cost", 0))
+	_action_skip_cost = int(action_costs.get("skip_cost", 0))
+	if action_costs.has("gold"):
+		_gold = maxi(int(action_costs["gold"]), 0)
+	var title: String = "GOLDEN MOAI!" if is_golden else "MOAI SHRINE!"
+	var sub: String = "Pick 1 FREE Legendary item" if is_golden else "Pick 1 FREE item"
+	var col: Color = Color(1.0, 0.84, 0.24, 1.0) if is_golden else Color(0.24, 0.92, 0.82, 1.0)
+	_open_card_modal(choices, true, title, sub, col, "moai")
+
+
+func show_shady_guy_modal(choices: Array[Dictionary], vendor_rarity: int) -> void:
+	var rname: String = BuildTypes.get_rarity_name(vendor_rarity).to_upper()
+	_open_card_modal(choices, true, "SHADY GUY (%s)" % rname, "Gold: %dG  •  Buy items or close" % _gold, Color(1.0, 0.92, 0.62, 1.0), "shady_guy")
+
+
+func show_microwave_modal(choices: Array[Dictionary], chest_cost: int, uses_left: int, rarity_name: String) -> void:
+	var sub: String = "Cost: %dG  •  %d use%s left  •  Trades 1 other %s item" % [chest_cost, uses_left, "" if uses_left == 1 else "s", rarity_name]
+	_open_card_modal(choices, true, "MICROWAVE (%s)" % rarity_name.to_upper(), sub, Color(0.56, 1.0, 0.26, 1.0), "microwave")
 
 
 func _populate_modal_cards(choices: Array[Dictionary], is_shrine: bool) -> void:
@@ -949,13 +985,16 @@ func _populate_modal_cards(choices: Array[Dictionary], is_shrine: bool) -> void:
 		_level_up_cards_box.add_child(card)
 
 
-func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: String, sub_text: String, header_color: Color) -> void:
+func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: String, sub_text: String, header_color: Color, mode: String = "") -> void:
 	if _game_over_active or _stage_clear_active:
 		return
 	if _settings_open:
 		close_settings()
+	if _inspect_open:
+		close_build_inspect()
 	_level_up_active = true
 	_modal_is_shrine = is_shrine
+	_modal_mode = mode if mode != "" else ("shrine" if is_shrine else "level_up")
 	_banish_mode_active = false
 	set_interact_prompt(false)
 	reset_touch_state()
@@ -972,8 +1011,17 @@ func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: S
 		_level_up_sub.text = sub_text
 	_populate_modal_cards(choices, is_shrine)
 	if _level_up_actions_row != null:
-		_level_up_actions_row.visible = not is_shrine
-	if not is_shrine:
+		var show_row: bool = _modal_mode != "shrine"
+		_level_up_actions_row.visible = show_row
+		if _refresh_btn != null:
+			_refresh_btn.visible = _modal_mode == "level_up" or _modal_mode == "moai"
+		if _banish_btn != null:
+			_banish_btn.visible = _modal_mode == "level_up"
+		if _skip_btn != null:
+			_skip_btn.visible = _modal_mode == "level_up" or _modal_mode == "moai"
+		if _modal_close_btn != null:
+			_modal_close_btn.visible = _modal_mode == "shady_guy" or _modal_mode == "microwave"
+	if _modal_mode == "level_up" or _modal_mode == "moai":
 		_update_modal_action_buttons()
 	_modal_open_ms = Time.get_ticks_msec()
 	_modal_lock_active = true
@@ -987,13 +1035,14 @@ func _open_card_modal(choices: Array[Dictionary], is_shrine: bool, title_text: S
 func hide_level_up() -> void:
 	_level_up_active = false
 	_modal_is_shrine = false
+	_modal_mode = "level_up"
 	_banish_mode_active = false
 	_modal_lock_active = false
 	if _level_up_root != null:
 		_level_up_root.visible = false
-	if _burst_button != null and not _game_over_active and not _stage_clear_active and not _settings_open:
+	if _burst_button != null and not _game_over_active and not _stage_clear_active and not _settings_open and not _inspect_open:
 		_burst_button.disabled = false
-	if _settings_button != null and not _game_over_active and not _stage_clear_active:
+	if _settings_button != null and not _game_over_active and not _stage_clear_active and not _inspect_open:
 		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
@@ -1291,6 +1340,295 @@ func _build_4x2_build_grid() -> void:
 		_build_slot_levels.append(lv_lbl)
 
 	add_child(_build_grid_panel)
+	_build_item_strip()
+	_build_inspect_drawer()
+
+
+func _build_item_strip() -> void:
+	_item_strip_panel = PanelContainer.new()
+	_item_strip_panel.name = "ItemsStripPanel"
+	_item_strip_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var ps := StyleBoxFlat.new()
+	ps.bg_color = Color(0.05, 0.08, 0.12, 0.56)
+	ps.set_corner_radius_all(7)
+	ps.border_color = Color(1.0, 1.0, 1.0, 0.14)
+	ps.set_border_width_all(1)
+	ps.content_margin_left = 4.0
+	ps.content_margin_right = 4.0
+	ps.content_margin_top = 3.0
+	ps.content_margin_bottom = 3.0
+	_item_strip_panel.add_theme_stylebox_override("panel", ps)
+
+	_item_strip_row = HBoxContainer.new()
+	_item_strip_row.name = "ItemsStripRow"
+	_item_strip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_item_strip_row.add_theme_constant_override("separation", 3)
+	_item_strip_panel.add_child(_item_strip_row)
+
+	var tap_btn := Button.new()
+	tap_btn.name = "ItemsStripTapBtn"
+	tap_btn.focus_mode = Control.FOCUS_NONE
+	tap_btn.flat = true
+	tap_btn.mouse_filter = Control.MOUSE_FILTER_STOP
+	tap_btn.set_anchors_preset(Control.PRESET_FULL_RECT)
+	tap_btn.pressed.connect(func() -> void:
+		if _game_over_active or _stage_clear_active or _level_up_active or _settings_open:
+			return
+		inspect_opened.emit()
+	)
+	_item_strip_panel.add_child(tap_btn)
+	add_child(_item_strip_panel)
+	set_items_strip([])
+
+
+func set_items_strip(items: Array[Dictionary]) -> void:
+	if _item_strip_row == null:
+		return
+	for child: Node in _item_strip_row.get_children():
+		_item_strip_row.remove_child(child)
+		child.queue_free()
+
+	if items.is_empty():
+		var empty_lbl := Label.new()
+		empty_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		empty_lbl.add_theme_font_size_override("font_size", 9)
+		empty_lbl.add_theme_color_override("font_color", Color(0.76, 0.84, 0.94, 0.70))
+		empty_lbl.text = "ITEMS (0) • INSPECT"
+		_item_strip_row.add_child(empty_lbl)
+		_layout_hud()
+		return
+
+	var sorted: Array[Dictionary] = items.duplicate()
+	sorted.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ca: int = int(a.get("count", 0))
+		var cb: int = int(b.get("count", 0))
+		if ca != cb:
+			return ca > cb
+		return int(a.get("rarity", 0)) > int(b.get("rarity", 0))
+	)
+	var shown: int = mini(sorted.size(), 10)
+	for i: int in range(shown):
+		var it: Dictionary = sorted[i]
+		var col: Color = it.get("rarity_color", Color(0.72, 0.78, 0.86)) as Color
+		var chip := PanelContainer.new()
+		chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var cs := StyleBoxFlat.new()
+		cs.bg_color = Color(col.r * 0.20 + 0.04, col.g * 0.20 + 0.05, col.b * 0.20 + 0.07, 0.90)
+		cs.border_color = Color(col.r, col.g, col.b, 0.92)
+		cs.set_border_width_all(1)
+		cs.set_corner_radius_all(4)
+		cs.content_margin_left = 3.0
+		cs.content_margin_right = 3.0
+		cs.content_margin_top = 1.0
+		cs.content_margin_bottom = 1.0
+		chip.add_theme_stylebox_override("panel", cs)
+
+		var lbl := Label.new()
+		lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		lbl.add_theme_font_size_override("font_size", 8)
+		lbl.add_theme_color_override("font_color", col.lightened(0.32))
+		var tag: String = str(it.get("short_tag", ""))
+		if tag == "":
+			tag = _short_build_tag("", str(it.get("display_name", "?")))
+		lbl.text = "%s×%d" % [tag, int(it.get("count", 1))]
+		chip.add_child(lbl)
+		_item_strip_row.add_child(chip)
+
+	if sorted.size() > shown:
+		var more_chip := PanelContainer.new()
+		more_chip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var ms := StyleBoxFlat.new()
+		ms.bg_color = Color(0.14, 0.18, 0.24, 0.92)
+		ms.border_color = Color(0.76, 0.84, 0.96, 0.72)
+		ms.set_border_width_all(1)
+		ms.set_corner_radius_all(4)
+		ms.content_margin_left = 4.0
+		ms.content_margin_right = 4.0
+		ms.content_margin_top = 1.0
+		ms.content_margin_bottom = 1.0
+		more_chip.add_theme_stylebox_override("panel", ms)
+		var more_lbl := Label.new()
+		more_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		more_lbl.add_theme_font_size_override("font_size", 8)
+		more_lbl.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.94))
+		more_lbl.text = "+%d" % (sorted.size() - shown)
+		more_chip.add_child(more_lbl)
+		_item_strip_row.add_child(more_chip)
+	_layout_hud()
+
+
+func _build_inspect_drawer() -> void:
+	_inspect_root = Control.new()
+	_inspect_root.name = "BuildInspectDrawer"
+	_inspect_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_inspect_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_inspect_root.visible = false
+
+	var scrim := ColorRect.new()
+	scrim.color = Color(0.03, 0.05, 0.09, 0.78)
+	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_inspect_root.add_child(scrim)
+
+	_inspect_margin = MarginContainer.new()
+	_inspect_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_inspect_margin.mouse_filter = Control.MOUSE_FILTER_PASS
+	_inspect_root.add_child(_inspect_margin)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_PASS
+	_inspect_margin.add_child(center)
+
+	_inspect_panel = PanelContainer.new()
+	var ps := StyleBoxFlat.new()
+	ps.bg_color = Color(0.06, 0.09, 0.14, 0.97)
+	ps.border_color = Color(0.42, 0.80, 1.0, 0.78)
+	ps.set_border_width_all(2)
+	ps.set_corner_radius_all(14)
+	ps.content_margin_left = 18.0
+	ps.content_margin_right = 18.0
+	ps.content_margin_top = 14.0
+	ps.content_margin_bottom = 14.0
+	_inspect_panel.add_theme_stylebox_override("panel", ps)
+
+	var root_vbox := VBoxContainer.new()
+	root_vbox.add_theme_constant_override("separation", 10)
+	_inspect_panel.add_child(root_vbox)
+
+	var hdr_row := HBoxContainer.new()
+	var title := Label.new()
+	title.text = "BUILD INSPECT"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_color_override("font_color", Color(0.95, 0.98, 1.0, 0.98))
+	hdr_row.add_child(title)
+
+	var close_btn := _create_modal_action_button("InspectCloseBtn", Color(0.36, 0.86, 1.0))
+	close_btn.custom_minimum_size = Vector2(128.0, 38.0)
+	close_btn.text = "Resume"
+	close_btn.pressed.connect(func() -> void:
+		close_build_inspect()
+		inspect_closed.emit()
+	)
+	hdr_row.add_child(close_btn)
+	root_vbox.add_child(hdr_row)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_inspect_content_box = VBoxContainer.new()
+	_inspect_content_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_inspect_content_box.add_theme_constant_override("separation", 8)
+	scroll.add_child(_inspect_content_box)
+	root_vbox.add_child(scroll)
+
+	center.add_child(_inspect_panel)
+	add_child(_inspect_root)
+
+
+func is_inspect_open() -> bool:
+	return _inspect_open
+
+
+func open_build_inspect(snapshot: Dictionary) -> void:
+	if _inspect_root == null or _inspect_content_box == null or _game_over_active or _stage_clear_active or _level_up_active:
+		return
+	if _settings_open:
+		close_settings()
+	_inspect_open = true
+	reset_touch_state()
+	set_interact_prompt(false)
+	for child: Node in _inspect_content_box.get_children():
+		_inspect_content_box.remove_child(child)
+		child.queue_free()
+
+	# Live stats summary.
+	var st: Dictionary = snapshot.get("stats", {})
+	var stat_lbl := Label.new()
+	stat_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	stat_lbl.add_theme_font_size_override("font_size", 14)
+	stat_lbl.add_theme_color_override("font_color", Color(0.84, 0.94, 1.0, 0.96))
+	stat_lbl.text = "DMG %.0f%%  •  ASPD %.0f%%  •  CRIT %.0f%%  •  ARMOR DR %.0f%%  •  EVADE %.0f%%  •  LUCK %.1f%%  •  SPD %.0f%%" % [
+		float(st.get("damage_pct", 100.0)),
+		float(st.get("atk_spd_pct", 100.0)),
+		float(st.get("crit_pct", 0.0)),
+		float(st.get("armor_dr_pct", 0.0)),
+		float(st.get("evasion_pct", 0.0)),
+		float(st.get("luck_pct", 0.0)),
+		float(st.get("move_spd_pct", 100.0)),
+	]
+	_inspect_content_box.add_child(stat_lbl)
+
+	# Weapons + Ascensions.
+	var w_list: Array = snapshot.get("weapons", [])
+	var w_hdr := Label.new()
+	w_hdr.text = "WEAPONS (%d)" % w_list.size()
+	w_hdr.add_theme_font_size_override("font_size", 15)
+	w_hdr.add_theme_color_override("font_color", Color(1.0, 0.86, 0.34))
+	_inspect_content_box.add_child(w_hdr)
+	for w_var: Variant in w_list:
+		var w: Dictionary = w_var
+		var wl := Label.new()
+		wl.add_theme_font_size_override("font_size", 13)
+		wl.add_theme_color_override("font_color", w.get("color", Color.WHITE) as Color)
+		var asc_str: String = " [ASCENDED]" if bool(w.get("ascended", false)) else ""
+		wl.text = "• %s  Lv%d%s" % [str(w.get("name", "?")), int(w.get("level", 1)), asc_str]
+		_inspect_content_box.add_child(wl)
+
+	# Tomes.
+	var t_list: Array = snapshot.get("tomes", [])
+	var t_hdr := Label.new()
+	t_hdr.text = "TOMES (%d)" % t_list.size()
+	t_hdr.add_theme_font_size_override("font_size", 15)
+	t_hdr.add_theme_color_override("font_color", Color(0.46, 0.86, 1.0))
+	_inspect_content_box.add_child(t_hdr)
+	for t_var: Variant in t_list:
+		var t: Dictionary = t_var
+		var tl := Label.new()
+		tl.add_theme_font_size_override("font_size", 13)
+		tl.add_theme_color_override("font_color", t.get("color", Color.WHITE) as Color)
+		tl.text = "• %s  Lv%d" % [str(t.get("name", "?")), int(t.get("level", 1))]
+		_inspect_content_box.add_child(tl)
+
+	# Items.
+	var i_list: Array = snapshot.get("items", [])
+	var i_hdr := Label.new()
+	i_hdr.text = "ITEMS (%d)" % i_list.size()
+	i_hdr.add_theme_font_size_override("font_size", 15)
+	i_hdr.add_theme_color_override("font_color", Color(0.62, 1.0, 0.62))
+	_inspect_content_box.add_child(i_hdr)
+	for it_var: Variant in i_list:
+		var it: Dictionary = it_var
+		var col: Color = it.get("rarity_color", Color.WHITE) as Color
+		var il := Label.new()
+		il.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		il.add_theme_font_size_override("font_size", 13)
+		il.add_theme_color_override("font_color", col.lightened(0.18))
+		il.text = "• %s ×%d (%s) — %s" % [
+			str(it.get("display_name", "?")),
+			int(it.get("count", 1)),
+			str(it.get("rarity_name", "")),
+			str(it.get("description", "")),
+		]
+		_inspect_content_box.add_child(il)
+
+	_layout_hud()
+	_inspect_root.visible = true
+	if _burst_button != null:
+		_burst_button.disabled = true
+	if _settings_button != null:
+		_settings_button.disabled = true
+
+
+func close_build_inspect() -> void:
+	_inspect_open = false
+	if _inspect_root != null:
+		_inspect_root.visible = false
+	if _burst_button != null and not _game_over_active and not _stage_clear_active and not _settings_open and not _level_up_active:
+		_burst_button.disabled = false
+	if _settings_button != null and not _game_over_active and not _stage_clear_active and not _level_up_active:
+		_settings_button.disabled = false
 
 
 static func _short_build_tag(item_id: String, item_name: String) -> String:
@@ -2268,6 +2606,17 @@ func _build_level_up_overlay() -> void:
 	)
 	_level_up_actions_row.add_child(_skip_btn)
 
+	_modal_close_btn = _create_modal_action_button("ModalCloseBtn", Color(0.76, 0.82, 0.90))
+	_modal_close_btn.text = "Close"
+	_modal_close_btn.visible = false
+	_modal_close_btn.pressed.connect(func() -> void:
+		if _is_modal_tap_locked():
+			return
+		hide_level_up()
+		modal_closed.emit()
+	)
+	_level_up_actions_row.add_child(_modal_close_btn)
+
 	vbox.add_child(_level_up_actions_row)
 
 	center.add_child(vbox)
@@ -2344,6 +2693,8 @@ func _apply_modal_card_borders(flash_t: float) -> void:
 		else:
 			sb.border_color = base_col
 			sb.set_border_width_all(3 if _banish_mode_active else 2)
+		if _modal_mode == "shady_guy" or _modal_mode == "microwave":
+			continue
 		if i < _modal_card_tap_labels.size() and _modal_card_tap_labels[i] != null:
 			var tlbl: Label = _modal_card_tap_labels[i]
 			if _banish_mode_active:
@@ -2540,12 +2891,24 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 	inner.add_child(desc_lbl)
 
 	var tap_lbl := Label.new()
-	tap_lbl.text = "TAP TO PICK"
+	var card_price: int = int(choice.get("price_gold", -1))
+	var card_sold: bool = bool(choice.get("sold", false))
+	var card_disabled: bool = card_sold or (card_price > 0 and _gold < card_price)
+	if card_sold:
+		tap_lbl.text = "SOLD"
+		tap_lbl.add_theme_color_override("font_color", Color(0.55, 0.60, 0.68, 0.72))
+	elif card_price >= 0:
+		tap_lbl.text = "FREE" if card_price == 0 else ("%dG" % card_price)
+		tap_lbl.add_theme_color_override("font_color", Color(1.0, 0.86, 0.28, 0.98) if not card_disabled else Color(1.0, 0.44, 0.40, 0.90))
+	else:
+		tap_lbl.text = "TAP TO PICK"
+		tap_lbl.add_theme_color_override("font_color", Color(rarity_col.r, rarity_col.g, rarity_col.b, 0.94))
 	tap_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tap_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	tap_lbl.add_theme_font_size_override("font_size", 13)
-	tap_lbl.add_theme_color_override("font_color", Color(rarity_col.r, rarity_col.g, rarity_col.b, 0.94))
 	inner.add_child(tap_lbl)
+	if card_disabled:
+		btn.disabled = true
 
 	_modal_card_buttons.append(btn)
 	_modal_card_borders.append(normal_style)
@@ -2555,11 +2918,17 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 	btn.pressed.connect(func() -> void:
 		if _is_modal_tap_locked():
 			return
-		if (not is_shrine) and _banish_mode_active:
+		if _modal_mode == "shady_guy":
+			vendor_item_selected.emit(card_idx)
+			return
+		if _modal_mode == "microwave":
+			microwave_item_selected.emit(card_idx)
+			return
+		if _modal_mode == "level_up" and _banish_mode_active:
 			level_up_banish_selected.emit(card_idx)
 			return
 		hide_level_up()
-		if is_shrine:
+		if _modal_mode == "shrine" or _modal_mode == "moai":
 			shrine_buff_selected.emit(uid)
 		else:
 			upgrade_selected.emit(uid)
@@ -2774,7 +3143,11 @@ func _layout_hud() -> void:
 		stats_bottom = _stats_panel.position.y + stats_sz.y
 	if _build_grid_panel != null:
 		_build_grid_panel.position = Vector2(insets.x + 18.0, stats_bottom + 6.0)
-		_build_grid_panel.size = _build_grid_panel.get_combined_minimum_size()
+		var bg_sz: Vector2 = _build_grid_panel.get_combined_minimum_size()
+		_build_grid_panel.size = bg_sz
+		if _item_strip_panel != null:
+			_item_strip_panel.position = Vector2(insets.x + 18.0, _build_grid_panel.position.y + bg_sz.y + 4.0)
+			_item_strip_panel.size = _item_strip_panel.get_combined_minimum_size()
 
 	var center_bottom: float = top_bar_bottom + 84.0
 	if _top_center_box != null:
@@ -2871,6 +3244,13 @@ func _layout_hud() -> void:
 		_level_up_margin.add_theme_constant_override("margin_right", int(ceil(insets.z)) + 16)
 		_level_up_margin.add_theme_constant_override("margin_top", int(ceil(insets.y)) + 16)
 		_level_up_margin.add_theme_constant_override("margin_bottom", int(ceil(insets.w)) + 16)
+	if _inspect_margin != null:
+		_inspect_margin.add_theme_constant_override("margin_left", int(ceil(insets.x)) + 24)
+		_inspect_margin.add_theme_constant_override("margin_right", int(ceil(insets.z)) + 24)
+		_inspect_margin.add_theme_constant_override("margin_top", int(ceil(insets.y)) + 20)
+		_inspect_margin.add_theme_constant_override("margin_bottom", int(ceil(insets.w)) + 20)
+	if _inspect_panel != null:
+		_inspect_panel.custom_minimum_size = Vector2(clampf(avail_w * 0.68, 520.0, 820.0), clampf(vp_size.y * 0.72, 340.0, 560.0))
 
 
 func _notification(what: int) -> void:
@@ -2936,8 +3316,16 @@ func _is_over_interact_button(pos: Vector2) -> bool:
 	return Rect2(_interact_button.position, _interact_button.size).grow(10.0).has_point(pos)
 
 
+func _is_over_item_strip(pos: Vector2) -> bool:
+	if _item_strip_panel == null or not _item_strip_panel.visible:
+		return false
+	return Rect2(_item_strip_panel.position, _item_strip_panel.size).grow(6.0).has_point(pos)
+
+
 func _handle_touch_down(finger_id: int, pos: Vector2) -> void:
-	if _is_over_top_right_buttons(pos) or _is_over_interact_button(pos):
+	if _inspect_open:
+		return
+	if _is_over_top_right_buttons(pos) or _is_over_interact_button(pos) or _is_over_item_strip(pos):
 		return
 
 	var vp_size: Vector2 = _get_viewport_size()
@@ -3263,7 +3651,7 @@ func set_radar_frame_state(
 	super_gem_count: int = 0,
 	portal_state: int = -1
 ) -> void:
-	var hide_hud: bool = _settings_open or _game_over_active or _stage_clear_active or _level_up_active
+	var hide_hud: bool = _settings_open or _inspect_open or _game_over_active or _stage_clear_active or _level_up_active
 	if _interact_button != null:
 		var want_ib: bool = _interact_active and not hide_hud
 		if _interact_button.visible != want_ib:
@@ -3310,6 +3698,11 @@ func set_radar_frame_state(
 				super_gem_count,
 				portal_state
 			)
+
+
+func set_extra_pois(poi_pos: PackedVector3Array, poi_kind: PackedByteArray, poi_count: int) -> void:
+	if _minimap_overlay != null:
+		_minimap_overlay.set_extra_pois(poi_pos, poi_kind, poi_count)
 
 
 func _update_stats_text() -> void:

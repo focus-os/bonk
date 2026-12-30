@@ -562,6 +562,16 @@ func spawn_xp(x: float, z: float, value: int) -> int:
 	return idx
 
 
+func magnet_all_gems() -> int:
+	var latched: int = 0
+	for i: int in range(active_count):
+		if gem_mag[i] == 0:
+			gem_mag[i] = 1
+			gem_mag_speed[i] = maxf(gem_mag_speed[i], HOMING_MIN_SPEED)
+			latched += 1
+	return latched
+
+
 func _swap_pop(idx: int) -> void:
 	active_count -= 1
 	var last: int = active_count

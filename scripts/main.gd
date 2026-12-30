@@ -58,6 +58,24 @@ var _rear_warning_cooldown: float = 0.0
 var _rear_threat_angles := PackedFloat32Array()
 var _rear_threat_urgencies := PackedFloat32Array()
 var _mm_super_gem_pos := PackedVector3Array()
+var _mm_extra_pos := PackedVector3Array()
+var _mm_extra_kind := PackedByteArray()
+
+var _wax_rail_timer: float = 0.0
+var _phantom_buff_timer: float = 0.0
+var _pre_hit_hp: float = 100.0
+var _pre_hit_shield: float = 0.0
+var _pre_hit_overheal: float = 0.0
+var _inspect_paused: bool = false
+var _active_modal_kind: String = ""
+var _active_vendor_idx: int = -1
+var _active_vendor_rarity: int = 0
+var _active_vendor_offers: Array[Dictionary] = []
+var _active_microwave_idx: int = -1
+var _active_microwave_rarity: int = 0
+var _active_microwave_items: Array[Dictionary] = []
+var _challenge_squad_uids: Array[int] = []
+var _pot_rng := RandomNumberGenerator.new()
 
 
 func _ready() -> void:
@@ -155,12 +173,19 @@ func _ready() -> void:
 	controls.settings_closed.connect(enemy_pool.on_resume_from_pause)
 	controls.interact_pressed.connect(_on_interact_pressed)
 	controls.continue_overtime_pressed.connect(_on_continue_overtime_pressed)
+	controls.modal_closed.connect(_on_modal_closed)
+	controls.vendor_item_selected.connect(_on_vendor_item_selected)
+	controls.microwave_item_selected.connect(_on_microwave_item_selected)
+	controls.inspect_opened.connect(_on_inspect_opened)
+	controls.inspect_closed.connect(_on_inspect_closed)
 
 	player.hp_changed.connect(controls.set_health)
 	player.overheal_changed.connect(controls.set_overheal)
 	player.shield_changed.connect(controls.set_shield)
 	player.shield_broken.connect(_on_player_shield_broken)
 	player.player_thorns_triggered.connect(_on_player_thorns_triggered)
+	player.player_evaded.connect(_on_player_evaded)
+	player.wax_rail_triggered.connect(_on_wax_rail_triggered)
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
 	player.landed.connect(_on_player_landed)
@@ -182,6 +207,39 @@ func _ready() -> void:
 	weapon_pool.weapon_hit.connect(_on_weapon_hit)
 	weapon_pool.weapon_fired.connect(_on_weapon_fired)
 
+	var bus: ItemTriggerBus = build_manager.get_item_bus()
+	bus.big_bonk_procced.connect(func(wpos: Vector3, dmg: float) -> void:
+		_trigger_micro_hitstop(0.050)
+		if damage_numbers != null:
+			damage_numbers.spawn_number(wpos, int(round(dmg)), true, 3)
+	)
+	bus.borgar_heal.connect(func(_wpos: Vector3, heal_amt: float) -> void:
+		if player != null:
+			player.heal_hp(heal_amt, true)
+	)
+	bus.echo_shard_drop.connect(func(wpos: Vector3) -> void:
+		if pickup_pool != null:
+			pickup_pool.spawn_xp(wpos.x, wpos.z, maxi(25, UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time) * 2))
+	)
+	bus.holy_book_blast.connect(func(wpos: Vector3, rad: float, _dmg: float) -> void:
+		if vfx_pool != null:
+			vfx_pool.spawn_ring(wpos, 10, 0.7, rad, 1.15)
+	)
+	bus.demon_blade_heal.connect(func(heal_amt: float) -> void:
+		if player != null:
+			player.heal_hp(heal_amt, true)
+	)
+	bus.golden_sneakers_gold.connect(func(amt: int) -> void:
+		run_gold += amt
+		if controls != null:
+			controls.set_gold(run_gold)
+	)
+	bus.phantom_shroud_ready.connect(func(dmg_mult: float, dur: float) -> void:
+		_phantom_buff_timer = maxf(_phantom_buff_timer, dur)
+		if build_manager != null:
+			build_manager.activate_phantom_shroud(dmg_mult)
+	)
+
 	pickup_pool.xp_collected.connect(_on_xp_collected)
 	pickup_pool.gold_collected.connect(_on_gold_collected)
 	pickup_pool.heart_collected.connect(_on_heart_collected)
@@ -193,8 +251,18 @@ func _ready() -> void:
 	map_objectives.boss_summon_requested.connect(_on_boss_summon_requested)
 	map_objectives.boss_curse_activated.connect(_on_boss_curse_activated)
 	map_objectives.stage_extract_requested.connect(_on_stage_extract_requested)
+	map_objectives.greed_shrine_activated.connect(_on_greed_shrine_activated)
+	map_objectives.moai_shrine_activated.connect(_on_moai_shrine_activated)
+	map_objectives.shady_guy_activated.connect(_on_shady_guy_activated)
+	map_objectives.magnet_shrine_activated.connect(_on_magnet_shrine_activated)
+	map_objectives.challenge_shrine_activated.connect(_on_challenge_shrine_activated)
+	map_objectives.microwave_activated.connect(_on_microwave_activated)
 
+	_pot_rng.randomize()
 	_sync_build_to_world()
+	_pre_hit_hp = player.hp
+	_pre_hit_shield = player.shield
+	_pre_hit_overheal = player.overheal
 	controls.set_health(player.hp, player.max_hp)
 	controls.set_overheal(player.get_overheal(), player.get_max_overheal())
 	controls.set_shield(player.get_shield(), player.get_max_shield())
@@ -207,6 +275,8 @@ func _ready() -> void:
 	_mm_shrine_done.resize(16)
 	_mm_chest_pos.resize(32)
 	_mm_chest_opened.resize(32)
+	_mm_extra_pos.resize(32)
+	_mm_extra_kind.resize(32)
 	_mm_super_gem_pos.resize(64)
 	_rear_threat_angles.resize(4)
 	_rear_threat_urgencies.resize(4)
@@ -315,6 +385,8 @@ func _physics_process(delta: float) -> void:
 			shrine_portal_2d.append(Vector2(sp.x, sp.z))
 		for kp: Vector3 in map_objectives.get_curse_shrine_positions():
 			shrine_portal_2d.append(Vector2(kp.x, kp.z))
+		for ep2: Vector2 in map_objectives.get_all_extra_positions_2d():
+			shrine_portal_2d.append(ep2)
 		var chest_2d: Array[Vector2] = []
 		for cp: Vector3 in map_objectives.get_chest_positions():
 			chest_2d.append(Vector2(cp.x, cp.z))
@@ -330,7 +402,7 @@ func _physics_process(delta: float) -> void:
 		var scale_f: float = clampf(1.0 - air_h * 0.09, 0.42, 1.0)
 		var sh_opacity: float = clampf(0.48 - air_h * 0.045, 0.10, 0.48)
 		blob_shadow_layer.set_dynamic_shadow(0, Vector3(p_pos.x, g_y, p_pos.z), g_n, 1.25 * scale_f, sh_opacity)
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused:
 		return
 	var dt: float = minf(delta, 0.05)
 	if _burst_cooldown > 0.0:
@@ -343,7 +415,27 @@ func _physics_process(delta: float) -> void:
 	if _hitstop_timer > 0.0:
 		_hitstop_timer = maxf(_hitstop_timer - dt, 0.0)
 		return
+	var bus: ItemTriggerBus = build_manager.get_item_bus() if build_manager != null else null
+	if bus != null:
+		bus.reset_frame_budget()
+	if _wax_rail_timer > 0.0:
+		_wax_rail_timer = maxf(_wax_rail_timer - dt, 0.0)
+	if _phantom_buff_timer > 0.0:
+		_phantom_buff_timer = maxf(_phantom_buff_timer - dt, 0.0)
+	if player != null:
+		_pre_hit_hp = player.hp
+		_pre_hit_shield = player.shield
+		_pre_hit_overheal = player.overheal
 	enemy_pool.step_enemies(dt, player)
+	if build_manager != null and player != null:
+		var dot_kills: int = enemy_pool.tick_status_effects(
+			dt,
+			build_manager.stats.get_stat(BuildTypes.StatId.DAMAGE),
+			player.get_player_base_damage(),
+			build_manager.is_weapon_ascended(&"poison_flask")
+		)
+		for _dk: int in range(dot_kills):
+			_on_enemy_killed(player.global_position)
 	var dir: SpawnDirector = enemy_pool.get_spawn_director()
 	var dir_ev: Dictionary = enemy_pool.last_director_event
 	var ev_banner: String = str(dir_ev.get("event_banner", ""))
@@ -362,13 +454,37 @@ func _physics_process(delta: float) -> void:
 		elder_bark_boss.step_bosses(dt, player.global_position, player._velocity, enemy_hazard_pool, _on_hazard_hit_player)
 	if enemy_hazard_pool != null and player != null:
 		enemy_hazard_pool.step_hazards(dt, player.global_position, 0.62, 2.05, _on_hazard_hit_player)
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused:
 		return
 	if arena != null and player != null:
 		var broken_pots: PackedVector3Array = arena.check_breakable_pots(player.global_position, 1.35)
 		if not broken_pots.is_empty():
 			for bp: Vector3 in broken_pots:
 				_trigger_pot_break_fx(bp)
+	var p_vel: Vector3 = player._velocity
+	var p_horiz_spd: float = player.get_horizontal_speed()
+	var p_vel_xz := Vector2(p_vel.x, p_vel.z)
+	if build_manager != null and player != null:
+		build_manager.update_dynamic_combat_state(
+			p_horiz_spd,
+			player.is_airborne(),
+			enemy_pool.get_poisoned_enemy_count(),
+			_wax_rail_timer,
+			_phantom_buff_timer
+		)
+		if bus != null:
+			var moved_m: float = player.get_and_reset_moved_distance()
+			if moved_m > 0.0:
+				bus.dispatch_distance_moved(
+					moved_m,
+					player.global_position,
+					build_manager.stats.get_stat(BuildTypes.StatId.DURATION),
+					player.get_player_base_damage()
+				)
+			var healed_amt: float = player.get_and_reset_healed_window()
+			if healed_amt > 0.0:
+				bus.record_healed_amount(healed_amt)
+			bus.step_periodic(dt, player.global_position, _level, build_manager.stats.get_stat(BuildTypes.StatId.SIZE))
 	_pre_weapon_enemy_count = enemy_pool.active_count
 	weapon_pool.step_weapons(
 		dt,
@@ -379,15 +495,23 @@ func _physics_process(delta: float) -> void:
 		enemy_pool,
 		elder_bark_boss
 	)
-	var p_vel: Vector3 = player._velocity
-	var p_horiz_spd: float = player.get_horizontal_speed()
-	var p_vel_xz := Vector2(p_vel.x, p_vel.z)
+	_check_challenge_squad()
 	if not _pity_heart_dropped and _run_time < 180.0 and player.hp > 0.0 and player.hp < player.max_hp * 0.5:
 		_pity_heart_dropped = true
 		var drop_dir: Vector3 = player.get_facing_direction()
 		pickup_pool.spawn_heart(player.global_position + Vector3(drop_dir.x, 0.0, drop_dir.z) * 6.5)
 	pickup_pool.step_pickups(dt, player.global_position, player.pickup_radius, p_horiz_spd, p_vel_xz)
-	map_objectives.step_objectives(dt, player.global_position, run_gold, not _game_over, p_horiz_spd)
+	var wrench_mults: Dictionary = build_manager.get_wrench_multipliers() if build_manager != null else {"charge_speed_mult": 1.0}
+	var free_chest_ch: float = build_manager.get_key_free_chest_chance() if build_manager != null else 0.0
+	map_objectives.step_objectives(
+		dt,
+		player.global_position,
+		run_gold,
+		not _game_over,
+		p_horiz_spd,
+		float(wrench_mults.get("charge_speed_mult", 1.0)),
+		free_chest_ch
+	)
 	var prompt: Dictionary = map_objectives.get_active_interact_prompt(player.global_position)
 	controls.set_interact_prompt(
 		bool(prompt.get("active", false)),
@@ -416,6 +540,24 @@ func _trigger_pot_break_fx(pos: Vector3) -> void:
 			sfx.call("play_bonk", 0.35)
 		elif sfx.has_method("play_enemy_hit"):
 			sfx.call("play_enemy_hit")
+	if _game_over or build_manager == null or map_objectives == null:
+		return
+	var is_big_pot: bool = _pot_rng.randf() < 0.22
+	var luck_gain: float = 0.0075 if is_big_pot else 0.005
+	build_manager.add_permanent_stat_mod(BuildTypes.StatId.LUCK, BuildTypes.ModType.FLAT, luck_gain)
+	var chest_cost: int = map_objectives.get_current_chest_cost()
+	var gold_gain: int = maxi(1, roundi(float(chest_cost) * 0.12))
+	run_gold += gold_gain
+	if controls != null:
+		controls.set_gold(run_gold)
+	if pickup_pool != null and player != null:
+		pickup_pool.spawn_gold_arc(pos, player.global_position)
+	if _pot_rng.randf() < 0.40 and player != null:
+		player.heal_hp(8.0, true)
+	elif pickup_pool != null and enemy_pool != null:
+		pickup_pool.spawn_xp(pos.x, pos.z, maxi(5, UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)))
+	if controls != null:
+		controls.show_toast("POT! +%.2f%% LUCK  +%dG" % [luck_gain * 100.0, gold_gain], Color(0.54, 1.0, 0.56), 1.4)
 
 
 func _on_spawn_burst_requested() -> void:
@@ -427,8 +569,41 @@ func _on_spawn_burst_requested() -> void:
 
 
 func _on_player_damaged(_amount: float) -> void:
+	if player != null and weapon_pool != null and build_manager != null:
+		var aegis_res: Dictionary = weapon_pool.consume_aegis_block(player.global_position, build_manager, enemy_pool, elder_bark_boss)
+		if bool(aegis_res.get("blocked", false)):
+			var restore_frac: float = float(aegis_res.get("shield_restore_frac", 0.0))
+			player.hp = _pre_hit_hp
+			player.overheal = _pre_hit_overheal
+			var next_sh: float = _pre_hit_shield
+			if restore_frac > 0.0 and player.max_shield > 0.0:
+				next_sh = minf(player.max_shield, next_sh + player.max_shield * restore_frac)
+			player.shield = next_sh
+			player.hp_changed.emit(player.hp, player.max_hp)
+			player.overheal_changed.emit(player.overheal, player.get_max_overheal())
+			player.shield_changed.emit(player.shield, player.max_shield)
+			if vfx_pool != null:
+				vfx_pool.spawn_ring(player.global_position, 10, 0.7, 5.2, 1.15)
+			if sfx != null:
+				sfx.play_shield_break()
+			return
 	sfx.play_player_hurt()
 	controls.trigger_damage_flash()
+	if build_manager != null and player != null:
+		build_manager.get_item_bus().dispatch_on_damage_taken(
+			player.global_position,
+			player.thorns_damage,
+			build_manager.stats.get_stat(BuildTypes.StatId.SIZE)
+		)
+
+
+func _on_player_evaded() -> void:
+	if build_manager != null:
+		build_manager.get_item_bus().dispatch_on_evade()
+
+
+func _on_wax_rail_triggered(duration_sec: float) -> void:
+	_wax_rail_timer = maxf(_wax_rail_timer, duration_sec)
 
 
 func _on_player_jumped(world_pos: Vector3, is_double_jump: bool) -> void:
@@ -479,6 +654,8 @@ func _on_player_landed(impact_speed: float) -> void:
 		return
 	var puff_scale: float = clampf(impact_speed / 13.5, 0.82, 1.28)
 	vfx_pool.spawn_ring(player.global_position, 9, 0.50, 3.7, puff_scale)
+	if build_manager != null and build_manager.get_item_count(ItemTriggerBus.ITEM_WAX_RAIL) > 0:
+		_wax_rail_timer = maxf(_wax_rail_timer, 3.0)
 
 
 func _on_player_died() -> void:
@@ -609,6 +786,9 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	elif _hitstop_cooldown <= 0.0:
 		_hitstop_timer = 0.022
 		_hitstop_cooldown = 0.14
+	if build_manager != null:
+		build_manager.record_enemy_kill()
+		build_manager.get_item_bus().dispatch_on_kill(world_pos, player.max_hp if player != null else 100.0, _level)
 	controls.set_kills(_kills)
 
 
@@ -654,6 +834,7 @@ func _sync_build_to_world() -> void:
 			_synced_build_difficulty = build_diff
 	if controls != null:
 		controls.set_build_slots(build_manager.get_hud_slots_snapshot())
+		controls.set_items_strip(build_manager.get_owned_items_snapshot())
 
 
 func _format_stat_reward_label(reward: Dictionary) -> String:
@@ -680,12 +861,30 @@ func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	if choices.is_empty():
 		return
 	_current_shrine_offers = choices
+	_active_modal_kind = "shrine"
 	_shrine_modal_paused = true
 	_hitstop_timer = 0.0
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.show_shrine_buff_modal(choices)
+
+
+func _resume_after_modal() -> void:
+	_active_modal_kind = ""
+	_active_vendor_idx = -1
+	_active_microwave_idx = -1
+	_active_vendor_offers.clear()
+	_active_microwave_items.clear()
+	_shrine_modal_paused = false
+	if _xp >= _xp_to_next and not _level_up_paused:
+		_try_trigger_level_up()
+		if _level_up_paused:
+			return
+	player.set_physics_process(true)
+	enemy_pool.on_resume_from_pause()
+	damage_numbers.paused = false
+	controls.hide_shrine_buff_modal()
 
 
 func _on_shrine_buff_selected(buff_id: String) -> void:
@@ -698,25 +897,22 @@ func _on_shrine_buff_selected(buff_id: String) -> void:
 			break
 	if not chosen.is_empty():
 		build_manager.apply_offer(chosen)
+		if _active_modal_kind == "moai":
+			controls.show_toast("MOAI: %s" % _format_stat_reward_label(chosen), chosen.get("rarity_color", MapObjectives.EXTRA_COLOR_MOAI), 2.8)
 	_current_shrine_offers.clear()
 	_sync_build_to_world()
-	_shrine_modal_paused = false
-	if _xp >= _xp_to_next and not _level_up_paused:
-		_try_trigger_level_up()
-		if _level_up_paused:
-			return
-	player.set_physics_process(true)
-	enemy_pool.on_resume_from_pause()
-	damage_numbers.paused = false
-	controls.hide_shrine_buff_modal()
+	_resume_after_modal()
 
 
 func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> void:
 	if _game_over or build_manager == null:
 		return
+	var was_key_free: bool = cost_paid == 0
 	run_gold = maxi(run_gold - cost_paid, 0)
 	controls.set_gold(run_gold)
 	controls.set_next_chest_cost(map_objectives.get_current_chest_cost())
+	if not was_key_free:
+		build_manager.record_chest_opened()
 	sfx.play_chest_open()
 	vfx_pool.spawn_ring(world_pos, 9, 0.65, 4.4, 1.15)
 	player.add_screen_shake(0.20, 0.12)
@@ -724,7 +920,8 @@ func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> 
 	if not reward.is_empty():
 		build_manager.apply_offer(reward)
 		_sync_build_to_world()
-		var msg: String = "CHEST OPENED!  %s" % _format_stat_reward_label(reward)
+		var prefix: String = "KEY! FREE CHEST!" if was_key_free else "CHEST OPENED!"
+		var msg: String = "%s  %s" % [prefix, _format_stat_reward_label(reward)]
 		controls.show_toast(msg, reward.get("rarity_color", Color(1.0, 0.86, 0.28)))
 
 
@@ -751,9 +948,265 @@ func _grant_free_chest_rewards(count: int, world_pos: Vector3, toast_prefix: Str
 
 
 func _on_interact_pressed() -> void:
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or player == null or map_objectives == null:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or player == null or map_objectives == null:
 		return
 	map_objectives.trigger_active_interact(player.global_position)
+
+
+func _on_greed_shrine_activated(world_pos: Vector3) -> void:
+	if _game_over:
+		return
+	enemy_pool.get_spawn_director().add_difficulty(0.05)
+	var gold_gain: int = maxi(1, roundi(float(map_objectives.get_current_chest_cost()) * 0.10))
+	run_gold += gold_gain
+	controls.set_gold(run_gold)
+	sfx.play_gold_pickup()
+	vfx_pool.spawn_ring(world_pos, 8, 0.75, 4.6, 1.15)
+	controls.show_toast("GREED! +5%% DIFFICULTY  +%dG" % gold_gain, MapObjectives.EXTRA_COLOR_GREED, 2.8)
+
+
+func _on_moai_shrine_activated(world_pos: Vector3) -> void:
+	if _game_over or build_manager == null:
+		return
+	var choices: Array[Dictionary] = build_manager.roll_moai_offers()
+	if choices.is_empty():
+		return
+	var is_golden: bool = bool(choices[0].get("is_golden_moai", false))
+	sfx.play_shrine_complete()
+	vfx_pool.spawn_ring(world_pos, 10, 0.9, 5.2, 1.28)
+	_current_shrine_offers = choices
+	_active_modal_kind = "moai"
+	_shrine_modal_paused = true
+	_hitstop_timer = 0.0
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.reset_touch_state()
+	controls.show_moai_modal(choices, _get_level_up_action_costs(), is_golden)
+
+
+func _on_shady_guy_activated(vendor_idx: int, vendor_rarity: int, _world_pos: Vector3) -> void:
+	if _game_over or build_manager == null or map_objectives == null:
+		return
+	var st: Dictionary = map_objectives.get_vendor_state(vendor_idx)
+	var offers: Array[Dictionary] = []
+	var existing: Array = st.get("offers", [])
+	if existing.is_empty():
+		offers = build_manager.roll_shady_guy_offers(vendor_rarity)
+		var base_price: int = map_objectives.get_shady_guy_price(vendor_rarity)
+		for o: Dictionary in offers:
+			o["price_gold"] = base_price
+			o["sold"] = false
+		map_objectives.set_vendor_offers(vendor_idx, offers)
+	else:
+		for o_var: Variant in existing:
+			offers.append(o_var as Dictionary)
+	if offers.is_empty():
+		return
+	_active_vendor_idx = vendor_idx
+	_active_vendor_rarity = vendor_rarity
+	_active_vendor_offers = offers
+	_active_modal_kind = "shady_guy"
+	_shrine_modal_paused = true
+	_hitstop_timer = 0.0
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.reset_touch_state()
+	controls.show_shady_guy_modal(offers, vendor_rarity)
+
+
+func _on_vendor_item_selected(card_idx: int) -> void:
+	if _game_over or _active_modal_kind != "shady_guy" or card_idx < 0 or card_idx >= _active_vendor_offers.size():
+		return
+	var offer: Dictionary = _active_vendor_offers[card_idx]
+	if bool(offer.get("sold", false)):
+		return
+	var price: int = int(offer.get("price_gold", 0))
+	if run_gold < price:
+		return
+	run_gold -= price
+	controls.set_gold(run_gold)
+	offer["sold"] = true
+	map_objectives.mark_vendor_card_sold(_active_vendor_idx, card_idx)
+	build_manager.apply_offer(offer)
+	_sync_build_to_world()
+	sfx.play_chest_open()
+	controls.show_toast("BOUGHT: %s" % _format_stat_reward_label(offer), offer.get("rarity_color", MapObjectives.EXTRA_COLOR_SHADY), 2.4)
+	var any_left: bool = false
+	for o: Dictionary in _active_vendor_offers:
+		if not bool(o.get("sold", false)):
+			any_left = true
+			break
+	if any_left:
+		controls.show_shady_guy_modal(_active_vendor_offers, _active_vendor_rarity)
+	else:
+		_resume_after_modal()
+
+
+func _on_magnet_shrine_activated(world_pos: Vector3) -> void:
+	if _game_over or pickup_pool == null:
+		return
+	var latched: int = pickup_pool.magnet_all_gems()
+	sfx.play_shrine_complete()
+	vfx_pool.spawn_ring(world_pos, 12, 1.0, 9.0, 1.35)
+	controls.show_toast("SHRINE OF SUCC! %d GEMS MAGNETIZED" % latched, MapObjectives.EXTRA_COLOR_MAGNET, 2.8)
+
+
+func _on_challenge_shrine_activated(world_pos: Vector3) -> void:
+	if _game_over or enemy_pool == null:
+		return
+	sfx.play_shrine_complete()
+	vfx_pool.spawn_ring(world_pos, 10, 0.9, 6.2, 1.3)
+	var base_hp: float = enemy_pool.get_scaled_enemy_hp()
+	var spawned_n: int = 0
+	for k: int in range(5):
+		var ang: float = TAU * float(k) / 5.0
+		var sx: float = world_pos.x + cos(ang) * 5.2
+		var sz: float = world_pos.z + sin(ang) * 5.2
+		var is_elite: bool = (k == 0)
+		var arch: int = EnemyPool.ARCH_BRUTE if is_elite else EnemyPool.ARCH_SWARMER
+		var ch_hp: float = base_hp * (15.0 if is_elite else 7.0)
+		var idx: int = enemy_pool.spawn_at(sx, sz, arch, EnemyPool.SUBTYPE_NORMAL, -1, "golem" if is_elite else "goblin", ch_hp, false)
+		if idx >= 0:
+			enemy_pool.e_flags[idx] = (enemy_pool.e_flags[idx] & 15) | (EnemyPool.ELITE_CURSED << 4)
+			enemy_pool.e_rim_pulse[idx] = 1.0
+			enemy_pool.e_scale[idx] *= 1.18
+			_challenge_squad_uids.append(enemy_pool.enemy_uid[idx])
+			spawned_n += 1
+	controls.show_toast("CHALLENGE! DEFEAT %d SQUAD FOR FREE CHEST" % spawned_n, MapObjectives.EXTRA_COLOR_CHALLENGE, 3.2)
+
+
+func _check_challenge_squad() -> void:
+	if _challenge_squad_uids.is_empty() or enemy_pool == null:
+		return
+	var alive_n: int = enemy_pool.active_count
+	for i: int in range(_challenge_squad_uids.size() - 1, -1, -1):
+		var uid: int = _challenge_squad_uids[i]
+		var found: bool = false
+		for e: int in range(alive_n):
+			if enemy_pool.enemy_uid[e] == uid:
+				found = true
+				break
+		if not found:
+			_challenge_squad_uids.remove_at(i)
+	if _challenge_squad_uids.is_empty():
+		_grant_free_chest_rewards(1, player.global_position, "CHALLENGE CLEARED! FREE CHEST!")
+
+
+func _on_microwave_activated(microwave_idx: int, rarity: int, uses_left: int, _world_pos: Vector3) -> void:
+	if _game_over or build_manager == null or map_objectives == null or uses_left <= 0:
+		return
+	var chest_cost: int = map_objectives.get_current_chest_cost()
+	var owned: Array[Dictionary] = build_manager.get_owned_items_snapshot()
+	var same_rar: Array[Dictionary] = []
+	var total_copies: int = 0
+	for it: Dictionary in owned:
+		if int(it.get("rarity", -1)) == rarity:
+			same_rar.append(it)
+			total_copies += int(it.get("count", 0))
+	var rname: String = BuildTypes.get_rarity_name(rarity)
+	if total_copies < 2:
+		controls.show_toast("MICROWAVE (%s): NEED 2+ %s ITEMS" % [rname.to_upper(), rname.to_upper()], MapObjectives.EXTRA_COLOR_MICROWAVE, 2.6)
+		return
+	var cards: Array[Dictionary] = []
+	for i: int in range(mini(same_rar.size(), 3)):
+		var it: Dictionary = same_rar[i]
+		cards.append({
+			"id": str(it.get("item_key", "")),
+			"item_id": int(it.get("id", -1)),
+			"kind": "item",
+			"display_name": "%s (×%d)" % [str(it.get("display_name", "Item")), int(it.get("count", 1))],
+			"description": "Duplicate +1 copy\n(trades 1 random other %s item)" % rname,
+			"rarity": rarity,
+			"rarity_name": rname,
+			"rarity_color": it.get("rarity_color", MapObjectives.EXTRA_COLOR_MICROWAVE),
+			"badge_text": "DUPLICATE",
+			"price_gold": chest_cost,
+			"sold": false,
+		})
+	_active_microwave_idx = microwave_idx
+	_active_microwave_rarity = rarity
+	_active_microwave_items = cards
+	_active_modal_kind = "microwave"
+	_shrine_modal_paused = true
+	_hitstop_timer = 0.0
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.reset_touch_state()
+	controls.show_microwave_modal(cards, chest_cost, uses_left, rname)
+
+
+func _on_microwave_item_selected(card_idx: int) -> void:
+	if _game_over or _active_modal_kind != "microwave" or card_idx < 0 or card_idx >= _active_microwave_items.size():
+		return
+	var chest_cost: int = map_objectives.get_current_chest_cost()
+	if run_gold < chest_cost:
+		return
+	var target_id: int = int(_active_microwave_items[card_idx].get("item_id", -1))
+	if target_id < 0:
+		return
+	var sacrifice_pool: Array[int] = []
+	for it: Dictionary in build_manager.get_owned_items_snapshot():
+		if int(it.get("rarity", -1)) != _active_microwave_rarity:
+			continue
+		var iid: int = int(it.get("id", -1))
+		var cnt: int = int(it.get("count", 0))
+		if iid != target_id and cnt > 0:
+			sacrifice_pool.append(iid)
+	var sacrifice_id: int = target_id
+	if not sacrifice_pool.is_empty():
+		sacrifice_id = sacrifice_pool[_pot_rng.randi_range(0, sacrifice_pool.size() - 1)]
+	run_gold -= chest_cost
+	controls.set_gold(run_gold)
+	build_manager.remove_item(sacrifice_id, 1)
+	build_manager.add_item(target_id, 1)
+	_sync_build_to_world()
+	var uses_left: int = map_objectives.consume_microwave_use(_active_microwave_idx)
+	sfx.play_chest_open()
+	controls.show_toast("MICROWAVED! (%d uses left)" % uses_left, MapObjectives.EXTRA_COLOR_MICROWAVE, 2.4)
+	_resume_after_modal()
+
+
+func _on_modal_closed() -> void:
+	if _shrine_modal_paused:
+		_resume_after_modal()
+
+
+func _on_inspect_opened() -> void:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or build_manager == null or player == null:
+		return
+	_inspect_paused = true
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	var raw_armor: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.ARMOR), 0.0)
+	var raw_evade: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.EVASION), 0.0)
+	var armor_dr_pct: float = (raw_armor / (raw_armor + 0.75)) * 99.9
+	var evasion_pct: float = (raw_evade / (raw_evade + 1.0)) * 99.9
+	var slots: Dictionary = build_manager.get_hud_slots_snapshot()
+	var snap: Dictionary = {
+		"weapons": slots.get("weapons", []),
+		"tomes": slots.get("tomes", []),
+		"items": build_manager.get_owned_items_snapshot(),
+		"stats": {
+			"damage_pct": build_manager.stats.get_stat(BuildTypes.StatId.DAMAGE) * 100.0,
+			"atk_spd_pct": build_manager.stats.get_stat(BuildTypes.StatId.ATTACK_SPEED) * 100.0,
+			"crit_pct": build_manager.stats.get_stat(BuildTypes.StatId.CRIT_CHANCE) * 100.0,
+			"armor_dr_pct": armor_dr_pct,
+			"evasion_pct": evasion_pct,
+			"luck_pct": build_manager.stats.get_luck_pct(),
+			"move_spd_pct": build_manager.stats.get_stat(BuildTypes.StatId.MOVE_SPEED) * 100.0,
+		},
+	}
+	controls.open_build_inspect(snap)
+
+
+func _on_inspect_closed() -> void:
+	if not _inspect_paused:
+		return
+	_inspect_paused = false
+	if not _game_over and not _level_up_paused and not _shrine_modal_paused and not _stage_clear_paused:
+		player.set_physics_process(true)
+		enemy_pool.on_resume_from_pause()
+		damage_numbers.paused = false
 
 
 func _on_boss_portal_discovered(_portal_pos: Vector3) -> void:
@@ -900,7 +1353,18 @@ func _on_upgrade_selected(upgrade_id: String) -> void:
 
 
 func _on_level_up_refresh_pressed() -> void:
-	if _game_over or not _level_up_paused:
+	if _game_over:
+		return
+	if _shrine_modal_paused and _active_modal_kind == "moai":
+		var m_cost: int = build_manager.get_refresh_cost() if build_manager != null else 0
+		if run_gold < m_cost:
+			return
+		run_gold = maxi(run_gold - m_cost, 0)
+		controls.set_gold(run_gold)
+		_current_shrine_offers = build_manager.roll_moai_offers()
+		controls.redeal_level_up_cards(_current_shrine_offers, _get_level_up_action_costs())
+		return
+	if not _level_up_paused:
 		return
 	var res: Dictionary = build_manager.refresh_offers(run_gold, player.get_recent_hp_loss_frac())
 	if not bool(res.get("ok", false)):
@@ -924,7 +1388,20 @@ func _on_level_up_banish_selected(card_idx: int) -> void:
 
 
 func _on_level_up_skip_pressed() -> void:
-	if _game_over or not _level_up_paused:
+	if _game_over:
+		return
+	if _shrine_modal_paused and _active_modal_kind == "moai":
+		var s_cost: int = build_manager.get_skip_cost() if build_manager != null else 0
+		if run_gold < s_cost:
+			return
+		run_gold = maxi(run_gold - s_cost, 0)
+		controls.set_gold(run_gold)
+		player.heal_hp(player.max_hp * 0.12, true)
+		_current_shrine_offers.clear()
+		controls.show_toast("SKIPPED MOAI! +12% HP", Color(0.38, 0.94, 0.56), 2.0)
+		_resume_after_modal()
+		return
+	if not _level_up_paused:
 		return
 	var res: Dictionary = build_manager.skip_level_up(run_gold)
 	if not bool(res.get("ok", false)):
@@ -951,6 +1428,15 @@ func restart_game() -> void:
 	_pre_weapon_enemy_count = 0
 	_current_level_up_offers.clear()
 	_current_shrine_offers.clear()
+	_active_vendor_offers.clear()
+	_active_microwave_items.clear()
+	_challenge_squad_uids.clear()
+	_active_modal_kind = ""
+	_active_vendor_idx = -1
+	_active_microwave_idx = -1
+	_inspect_paused = false
+	_wax_rail_timer = 0.0
+	_phantom_buff_timer = 0.0
 	_game_over = false
 	_stage_clear_paused = false
 	_level_up_paused = false
@@ -974,6 +1460,7 @@ func restart_game() -> void:
 	enemy_pool.get_spawn_director().reset_for_stage(0, true)
 	if build_manager != null:
 		build_manager.reset_run()
+		build_manager.get_item_bus().reset()
 	if weapon_pool != null:
 		weapon_pool.reset_pool()
 	pickup_pool.reset_pool()
@@ -988,10 +1475,12 @@ func restart_game() -> void:
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
 
+	controls.close_build_inspect()
 	controls.hide_level_up()
 	controls.hide_stage_clear()
 	controls.hide_game_over()
 	controls.hide_event_banner()
+	controls.set_items_strip([])
 	controls.set_interact_prompt(false)
 	controls.set_miniboss_bar(false, "", 0.0, 1.0)
 	controls.reset_speed_hud()
@@ -1006,6 +1495,9 @@ func restart_game() -> void:
 	# 3. Teleport player cleanly onto rebuilt terrain and snap camera rig interpolation.
 	player.reset_player()
 	player.reset_physics_interpolation()
+	_pre_hit_hp = player.hp
+	_pre_hit_shield = player.shield
+	_pre_hit_overheal = player.overheal
 	_sync_build_to_world()
 	var cam_rig: VerticalCameraRig = player.get_camera_rig()
 	if cam_rig != null:
@@ -1156,3 +1648,6 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 		super_gem_count,
 		portal_state
 	)
+	if map_objectives != null:
+		var extra_n: int = map_objectives.get_extra_pois(_mm_extra_pos, _mm_extra_kind)
+		controls.set_extra_pois(_mm_extra_pos, _mm_extra_kind, extra_n)

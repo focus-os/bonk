@@ -9,8 +9,23 @@ signal boss_portal_discovered(world_pos: Vector3)
 signal boss_summon_requested(world_pos: Vector3)
 signal stage_extract_requested()
 signal boss_curse_activated(world_pos: Vector3)
+signal greed_shrine_activated(world_pos: Vector3)
+signal moai_shrine_activated(world_pos: Vector3)
+signal shady_guy_activated(vendor_idx: int, vendor_rarity: int, world_pos: Vector3)
+signal magnet_shrine_activated(world_pos: Vector3)
+signal challenge_shrine_activated(world_pos: Vector3)
+signal microwave_activated(microwave_idx: int, rarity: int, uses_left: int, world_pos: Vector3)
 
 enum PortalState { HIDDEN, DISCOVERED, BOSS_ACTIVE, PORTAL_OPEN_OVERTIME }
+
+enum ExtraKind {
+	GREED = 0,
+	MOAI = 1,
+	SHADY_GUY = 2,
+	MAGNET = 3,
+	CHALLENGE = 4,
+	MICROWAVE = 5,
+}
 
 const SHRINE_RING_SHADER_PATH: String = "res://scripts/shaders/shrine_ring.gdshader"
 
@@ -24,6 +39,28 @@ const PORTAL_COLOR_BOSS := Color(1.0, 0.16, 0.18, 0.62)
 const PORTAL_COLOR_OVERTIME := Color(0.34, 0.98, 0.88, 0.68)
 const CHEST_COLOR_AFFORD := Color(1.0, 0.88, 0.28, 1.0)
 const CHEST_COLOR_LOCKED := Color(1.0, 0.48, 0.42, 1.0)
+
+const EXTRA_COLOR_GREED := Color(1.0, 0.56, 0.14, 1.0)
+const EXTRA_COLOR_MOAI := Color(0.22, 0.88, 0.80, 1.0)
+const EXTRA_COLOR_SHADY := Color(1.0, 0.94, 0.72, 1.0)
+const EXTRA_COLOR_MAGNET := Color(0.24, 0.96, 1.0, 1.0)
+const EXTRA_COLOR_CHALLENGE := Color(0.98, 0.28, 0.90, 1.0)
+const EXTRA_COLOR_MICROWAVE := Color(0.56, 1.0, 0.24, 1.0)
+
+const EXTRA_PILLAR_TINT_GREED := Color(0.95, 0.64, 0.38, 1.0)
+const EXTRA_PILLAR_TINT_MOAI := Color(0.62, 0.84, 0.82, 1.0)
+const EXTRA_PILLAR_TINT_SHADY := Color(0.96, 0.90, 0.68, 1.0)
+const EXTRA_PILLAR_TINT_MAGNET := Color(0.58, 0.90, 0.98, 1.0)
+const EXTRA_PILLAR_TINT_CHALLENGE := Color(0.88, 0.46, 0.82, 1.0)
+const EXTRA_PILLAR_TINT_MICROWAVE := Color(0.68, 0.92, 0.54, 1.0)
+
+const GREED_SHRINE_COUNT: int = 8
+const MOAI_SHRINE_COUNT: int = 3
+const SHADY_GUY_COUNT: int = 3
+const MAGNET_SHRINE_COUNT: int = 3
+const CHALLENGE_SHRINE_COUNT: int = 2
+const MICROWAVE_COUNT: int = 2
+const EXTRA_INTERACT_DIST: float = 6.5
 
 const PORTAL_HIDDEN_LABEL: String = "???"
 const PORTAL_DORMANT_LABEL: String = "Boss Portal — Ready"
@@ -48,6 +85,7 @@ var _rng := RandomNumberGenerator.new()
 var _shrines: Array[Dictionary] = []
 var _curse_shrines: Array[Dictionary] = []
 var _chests: Array[Dictionary] = []
+var _extras: Array[Dictionary] = []
 var _boss_portal: Dictionary = {}
 var _portal_state: int = PortalState.HIDDEN
 var _chests_opened: int = 0
@@ -61,6 +99,7 @@ var _stone_mat: Material
 var _beacon_mat: ShaderMaterial
 var _portal_beacon_mat: ShaderMaterial
 var _curse_crystal_mat: StandardMaterial3D
+var _extra_icon_mat: StandardMaterial3D
 var _burst_ring_mat: StandardMaterial3D
 var _chest_wood_mat: Material
 var _chest_gleam_mat: StandardMaterial3D
@@ -70,6 +109,8 @@ var _shrine_ring_shader: Shader
 var _shrine_stone_mesh: ArrayMesh
 var _curse_pillar_mesh: ArrayMesh
 var _curse_diamond_mesh: ArrayMesh
+var _extra_pedestal_mesh: ArrayMesh
+var _extra_icon_mesh: ArrayMesh
 var _beacon_mesh: ArrayMesh
 var _ring_quad_mesh: PlaneMesh
 var _chest_base_mesh: ArrayMesh
@@ -79,10 +120,14 @@ var _portal_veil_mesh: PlaneMesh
 var _burst_mesh: ArrayMesh
 
 var _spawned_root: Node3D
+var _extra_icon_mm: MultiMesh = null
 var _burst_effects: Array[Dictionary] = []
 var _shrine_pillar_xforms: Array[Transform3D] = []
 var _curse_pillar_xforms: Array[Transform3D] = []
 var _chest_base_xforms: Array[Transform3D] = []
+var _extra_pillar_xforms: Array[Transform3D] = []
+var _extra_pillar_colors: Array[Color] = []
+var _extra_icon_colors: Array[Color] = []
 
 
 func _ready() -> void:
@@ -119,6 +164,11 @@ void fragment() {
 	_curse_crystal_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_curse_crystal_mat.albedo_color = CURSE_COLOR_CRYSTAL_ON
 
+	_extra_icon_mat = StandardMaterial3D.new()
+	_extra_icon_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_extra_icon_mat.vertex_color_use_as_albedo = true
+	_extra_icon_mat.albedo_color = Color.WHITE
+
 	_chest_gleam_mat = StandardMaterial3D.new()
 	_chest_gleam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	_chest_gleam_mat.albedo_color = Color(1.0, 0.85, 0.25)
@@ -135,6 +185,8 @@ void fragment() {
 	_shrine_stone_mesh = _build_shrine_pillar_mesh()
 	_curse_pillar_mesh = _build_curse_pillar_mesh()
 	_curse_diamond_mesh = _build_diamond_mesh(0.38, 0.70)
+	_extra_pedestal_mesh = _build_extra_pedestal_mesh()
+	_extra_icon_mesh = _build_diamond_mesh(0.46, 0.78)
 	_beacon_mesh = _build_beacon_mesh()
 	_ring_quad_mesh = PlaneMesh.new()
 	_ring_quad_mesh.size = Vector2(ObjectiveConfig.SHRINE_RADIUS * 2.0, ObjectiveConfig.SHRINE_RADIUS * 2.0)
@@ -289,6 +341,15 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 	_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, _stone_mat, _curse_pillar_xforms)
 	_build_static_batch("ChestBases", _chest_base_mesh, _chest_wood_mat, _chest_base_xforms)
 
+	# 4) Spawn remaining Forest Stage 1 interactables batched into 2 shared MultiMeshes (+2 draw calls total).
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, GREED_SHRINE_COUNT, ExtraKind.GREED, 26.0, 26.0)
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, MOAI_SHRINE_COUNT, ExtraKind.MOAI, 34.0, 42.0)
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, SHADY_GUY_COUNT, ExtraKind.SHADY_GUY, 32.0, 40.0)
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, MAGNET_SHRINE_COUNT, ExtraKind.MAGNET, 30.0, 40.0)
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, CHALLENGE_SHRINE_COUNT, ExtraKind.CHALLENGE, 38.0, 48.0)
+	_spawn_extra_type(space_state, arena, player_spawn, all_placed_2d, MICROWAVE_COUNT, ExtraKind.MICROWAVE, 36.0, 46.0)
+	_build_extra_batches()
+
 	var summary: Dictionary = {
 		"shrine_count": _shrines.size(),
 		"shrine_positions": get_shrine_positions(),
@@ -296,6 +357,7 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		"curse_shrine_positions": get_curse_shrine_positions(),
 		"chest_count": _chests.size(),
 		"chest_positions": get_chest_positions(),
+		"extra_count": _extras.size(),
 		"portal_count": 1 if not _boss_portal.is_empty() else 0,
 		"portal_position": get_boss_portal_position(),
 		"ray_hits": spawner.last_ray_hit_count,
@@ -306,6 +368,168 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 	}
 	objectives_spawned.emit(summary)
 	return summary
+
+
+func _spawn_extra_type(
+	space_state: PhysicsDirectSpaceState3D,
+	arena: Node3D,
+	player_spawn: Vector3,
+	all_placed_2d: Array[Vector2],
+	count: int,
+	kind: int,
+	min_from_spawn: float,
+	min_between: float
+) -> void:
+	var hits: Array[Dictionary] = spawner.sample_positions(
+		space_state,
+		arena,
+		player_spawn,
+		count,
+		all_placed_2d,
+		_rng,
+		{
+			"min_dist_from_spawn": min_from_spawn,
+			"min_dist_between": min_between,
+			"clearance_radius": ObjectiveConfig.SHRINE_CLEARANCE_RADIUS,
+			"footprint_radius": ObjectiveConfig.CHEST_FOOTPRINT_RADIUS,
+			"require_flat_tile": true,
+			"cliff_margin": 4.5,
+			"avoid_ramp_apron": true,
+			"max_attempts": 3600,
+		}
+	)
+	for i: int in range(hits.size()):
+		var pos: Vector3 = hits[i]["position"]
+		all_placed_2d.append(Vector2(pos.x, pos.z))
+		_register_extra(kind, i, pos)
+
+
+func _register_extra(kind: int, sub_idx: int, pos: Vector3) -> void:
+	var rarity: int = BuildTypes.Rarity.COMMON
+	var uses_left: int = 1
+	var p_tint := Color.WHITE
+	var i_col := Color.WHITE
+	match kind:
+		ExtraKind.GREED:
+			p_tint = EXTRA_PILLAR_TINT_GREED
+			i_col = EXTRA_COLOR_GREED
+		ExtraKind.MOAI:
+			p_tint = EXTRA_PILLAR_TINT_MOAI
+			i_col = EXTRA_COLOR_MOAI
+		ExtraKind.SHADY_GUY:
+			rarity = _roll_shady_guy_rarity()
+			p_tint = EXTRA_PILLAR_TINT_SHADY
+			i_col = EXTRA_COLOR_SHADY
+		ExtraKind.MAGNET:
+			p_tint = EXTRA_PILLAR_TINT_MAGNET
+			i_col = EXTRA_COLOR_MAGNET
+		ExtraKind.CHALLENGE:
+			p_tint = EXTRA_PILLAR_TINT_CHALLENGE
+			i_col = EXTRA_COLOR_CHALLENGE
+		ExtraKind.MICROWAVE:
+			var spec: Vector2i = _roll_microwave_spec()
+			rarity = spec.x
+			uses_left = spec.y
+			p_tint = EXTRA_PILLAR_TINT_MICROWAVE
+			i_col = EXTRA_COLOR_MICROWAVE
+	_extras.append({
+		"kind": kind,
+		"sub_idx": sub_idx,
+		"position": pos,
+		"used": false,
+		"rarity": rarity,
+		"uses_left": uses_left,
+		"offers": [],
+		"phase": _rng.randf_range(0.0, TAU),
+	})
+	_extra_pillar_xforms.append(Transform3D(Basis.IDENTITY, pos))
+	_extra_pillar_colors.append(p_tint)
+	_extra_icon_colors.append(i_col)
+
+
+func _roll_shady_guy_rarity() -> int:
+	# 53.3% C / 26.7% R / 13.3% E / 6.7% L
+	var r: float = _rng.randf()
+	if r < 0.533:
+		return BuildTypes.Rarity.COMMON
+	if r < 0.800:
+		return BuildTypes.Rarity.RARE
+	if r < 0.933:
+		return BuildTypes.Rarity.EPIC
+	return BuildTypes.Rarity.LEGENDARY
+
+
+func _roll_microwave_spec() -> Vector2i:
+	# 75% C [3 uses] / 15% R [2] / 7.5% E [2] / 2.5% L [1]
+	var r: float = _rng.randf()
+	if r < 0.750:
+		return Vector2i(BuildTypes.Rarity.COMMON, 3)
+	if r < 0.900:
+		return Vector2i(BuildTypes.Rarity.RARE, 2)
+	if r < 0.975:
+		return Vector2i(BuildTypes.Rarity.EPIC, 2)
+	return Vector2i(BuildTypes.Rarity.LEGENDARY, 1)
+
+
+func _build_extra_batches() -> void:
+	var n: int = _extra_pillar_xforms.size()
+	if n == 0 or _spawned_root == null:
+		return
+
+	# Batch 1: ONE shared static pedestal MultiMesh (+1 draw call).
+	var pmm := MultiMesh.new()
+	pmm.transform_format = MultiMesh.TRANSFORM_3D
+	pmm.use_colors = true
+	pmm.mesh = _extra_pedestal_mesh
+	pmm.instance_count = n
+	var local_aabb: AABB = _extra_pedestal_mesh.get_aabb()
+	var min_p := Vector3(INF, INF, INF)
+	var max_p := Vector3(-INF, -INF, -INF)
+	for i: int in range(n):
+		var xf: Transform3D = _extra_pillar_xforms[i]
+		pmm.set_instance_transform(i, xf)
+		pmm.set_instance_color(i, _extra_pillar_colors[i])
+		for ix: int in range(2):
+			for iy: int in range(2):
+				for iz: int in range(2):
+					var corner := Vector3(
+						local_aabb.position.x + local_aabb.size.x * float(ix),
+						local_aabb.position.y + local_aabb.size.y * float(iy),
+						local_aabb.position.z + local_aabb.size.z * float(iz)
+					)
+					var wp: Vector3 = xf * corner
+					min_p = min_p.min(wp)
+					max_p = max_p.max(wp)
+	var tight_aabb := AABB(min_p, max_p - min_p)
+	pmm.custom_aabb = tight_aabb
+	var pmmi := MultiMeshInstance3D.new()
+	pmmi.name = "ExtraInteractablePillars"
+	pmmi.multimesh = pmm
+	pmmi.material_override = _stone_mat
+	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pmmi.custom_aabb = tight_aabb
+	_spawned_root.add_child(pmmi)
+
+	# Batch 2: ONE shared tintable floating-icon MultiMesh (+1 draw call).
+	var imm := MultiMesh.new()
+	imm.transform_format = MultiMesh.TRANSFORM_3D
+	imm.use_colors = true
+	imm.mesh = _extra_icon_mesh
+	imm.instance_count = n
+	for i: int in range(n):
+		var pos: Vector3 = _extras[i]["position"] as Vector3
+		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + 3.45, pos.z)))
+		imm.set_instance_color(i, _extra_icon_colors[i])
+	var icon_aabb := tight_aabb.grow(6.0)
+	imm.custom_aabb = icon_aabb
+	var immi := MultiMeshInstance3D.new()
+	immi.name = "ExtraInteractableIcons"
+	immi.multimesh = imm
+	immi.material_override = _extra_icon_mat
+	immi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	immi.custom_aabb = icon_aabb
+	_spawned_root.add_child(immi)
+	_extra_icon_mm = imm
 
 
 func _build_static_batch(node_name: String, mesh: ArrayMesh, mat: Material, xforms: Array[Transform3D]) -> void:
@@ -350,12 +574,17 @@ func _clear_spawned() -> void:
 	_shrines.clear()
 	_curse_shrines.clear()
 	_chests.clear()
+	_extras.clear()
 	_boss_portal.clear()
 	_portal_state = PortalState.HIDDEN
 	_burst_effects.clear()
 	_shrine_pillar_xforms.clear()
 	_curse_pillar_xforms.clear()
 	_chest_base_xforms.clear()
+	_extra_pillar_xforms.clear()
+	_extra_pillar_colors.clear()
+	_extra_icon_colors.clear()
+	_extra_icon_mm = null
 	if _spawned_root != null:
 		_spawned_root.queue_free()
 		_spawned_root = null
@@ -570,6 +799,60 @@ func get_active_interact_prompt(player_pos: Vector3) -> Dictionary:
 				"kind": "boss_curse",
 				"accent_color": Color(1.0, 0.22, 0.26, 1.0),
 			}
+	var ex_r_sq: float = EXTRA_INTERACT_DIST * EXTRA_INTERACT_DIST
+	for ex: Dictionary in _extras:
+		if bool(ex["used"]):
+			continue
+		var epos: Vector3 = ex["position"] as Vector3
+		var ed_sq: float = Vector2(player_pos.x - epos.x, player_pos.z - epos.z).length_squared()
+		if ed_sq <= ex_r_sq:
+			var kind: int = int(ex["kind"])
+			match kind:
+				ExtraKind.GREED:
+					return {
+						"active": true,
+						"label": "GREED SHRINE (+5%% DIFF / +%dG)" % maxi(1, roundi(float(get_current_chest_cost()) * 0.10)),
+						"kind": "greed",
+						"accent_color": EXTRA_COLOR_GREED,
+					}
+				ExtraKind.MOAI:
+					return {
+						"active": true,
+						"label": "MOAI SHRINE (FREE ITEM)",
+						"kind": "moai",
+						"accent_color": EXTRA_COLOR_MOAI,
+					}
+				ExtraKind.SHADY_GUY:
+					var vr: int = int(ex["rarity"])
+					return {
+						"active": true,
+						"label": "SHADY GUY (%s • %dG+)" % [BuildTypes.get_rarity_name(vr).to_upper(), get_shady_guy_price(vr)],
+						"kind": "shady_guy",
+						"accent_color": EXTRA_COLOR_SHADY,
+					}
+				ExtraKind.MAGNET:
+					return {
+						"active": true,
+						"label": "SHRINE OF SUCC (MAGNET ALL XP)",
+						"kind": "magnet",
+						"accent_color": EXTRA_COLOR_MAGNET,
+					}
+				ExtraKind.CHALLENGE:
+					return {
+						"active": true,
+						"label": "CHALLENGE SHRINE (5 MOBS → FREE CHEST)",
+						"kind": "challenge",
+						"accent_color": EXTRA_COLOR_CHALLENGE,
+					}
+				ExtraKind.MICROWAVE:
+					var mr: int = int(ex["rarity"])
+					var uses: int = int(ex["uses_left"])
+					return {
+						"active": true,
+						"label": "MICROWAVE (%s • %d USES • %dG)" % [BuildTypes.get_rarity_name(mr).to_upper(), uses, get_current_chest_cost()],
+						"kind": "microwave",
+						"accent_color": EXTRA_COLOR_MICROWAVE,
+					}
 	return {
 		"active": false,
 		"label": "",
@@ -598,7 +881,130 @@ func trigger_active_interact(player_pos: Vector3) -> bool:
 			_spawn_burst_ring(kpos, Color(1.0, 0.22, 0.26, 0.92), 8.5)
 			boss_curse_activated.emit(kpos)
 			return true
+	var ex_r_sq: float = EXTRA_INTERACT_DIST * EXTRA_INTERACT_DIST
+	for ex: Dictionary in _extras:
+		if bool(ex["used"]):
+			continue
+		var epos: Vector3 = ex["position"] as Vector3
+		var ed_sq: float = Vector2(player_pos.x - epos.x, player_pos.z - epos.z).length_squared()
+		if ed_sq <= ex_r_sq:
+			var kind: int = int(ex["kind"])
+			var sub_idx: int = int(ex["sub_idx"])
+			match kind:
+				ExtraKind.GREED:
+					ex["used"] = true
+					_spawn_burst_ring(epos, EXTRA_COLOR_GREED, 7.0)
+					greed_shrine_activated.emit(epos)
+					return true
+				ExtraKind.MOAI:
+					ex["used"] = true
+					_spawn_burst_ring(epos, EXTRA_COLOR_MOAI, 7.5)
+					moai_shrine_activated.emit(epos)
+					return true
+				ExtraKind.SHADY_GUY:
+					shady_guy_activated.emit(sub_idx, int(ex["rarity"]), epos)
+					return true
+				ExtraKind.MAGNET:
+					ex["used"] = true
+					_spawn_burst_ring(epos, EXTRA_COLOR_MAGNET, 11.0)
+					magnet_shrine_activated.emit(epos)
+					return true
+				ExtraKind.CHALLENGE:
+					ex["used"] = true
+					_spawn_burst_ring(epos, EXTRA_COLOR_CHALLENGE, 9.0)
+					challenge_shrine_activated.emit(epos)
+					return true
+				ExtraKind.MICROWAVE:
+					microwave_activated.emit(sub_idx, int(ex["rarity"]), int(ex["uses_left"]), epos)
+					return true
 	return false
+
+
+func get_shady_guy_base_price() -> int:
+	return roundi(30.0 * pow(1.22, 0.65 * float(_chests_opened)))
+
+
+func get_shady_guy_price(vendor_rarity: int) -> int:
+	var mult: float = 1.0
+	match vendor_rarity:
+		BuildTypes.Rarity.RARE: mult = 2.0
+		BuildTypes.Rarity.EPIC: mult = 4.0
+		BuildTypes.Rarity.LEGENDARY: mult = 8.0
+		BuildTypes.Rarity.UNCOMMON: mult = 1.5
+		_: mult = 1.0
+	return roundi(float(get_shady_guy_base_price()) * mult)
+
+
+func get_vendor_state(vendor_idx: int) -> Dictionary:
+	for ex: Dictionary in _extras:
+		if int(ex["kind"]) == ExtraKind.SHADY_GUY and int(ex["sub_idx"]) == vendor_idx:
+			return ex
+	return {}
+
+
+func set_vendor_offers(vendor_idx: int, offers: Array[Dictionary]) -> void:
+	for ex: Dictionary in _extras:
+		if int(ex["kind"]) == ExtraKind.SHADY_GUY and int(ex["sub_idx"]) == vendor_idx:
+			ex["offers"] = offers
+			return
+
+
+func mark_vendor_card_sold(vendor_idx: int, offer_idx: int) -> void:
+	for ex: Dictionary in _extras:
+		if int(ex["kind"]) == ExtraKind.SHADY_GUY and int(ex["sub_idx"]) == vendor_idx:
+			var offers: Array = ex.get("offers", [])
+			if offer_idx >= 0 and offer_idx < offers.size():
+				var entry: Dictionary = offers[offer_idx]
+				entry["sold"] = true
+			var any_left: bool = false
+			for o_var: Variant in offers:
+				if not bool((o_var as Dictionary).get("sold", false)):
+					any_left = true
+					break
+			if not any_left:
+				ex["used"] = true
+			return
+
+
+func get_microwave_uses(microwave_idx: int) -> int:
+	for ex: Dictionary in _extras:
+		if int(ex["kind"]) == ExtraKind.MICROWAVE and int(ex["sub_idx"]) == microwave_idx:
+			return int(ex["uses_left"])
+	return 0
+
+
+func consume_microwave_use(microwave_idx: int) -> int:
+	for ex: Dictionary in _extras:
+		if int(ex["kind"]) == ExtraKind.MICROWAVE and int(ex["sub_idx"]) == microwave_idx:
+			var left: int = maxi(int(ex["uses_left"]) - 1, 0)
+			ex["uses_left"] = left
+			if left <= 0:
+				ex["used"] = true
+				_spawn_burst_ring(ex["position"] as Vector3, EXTRA_COLOR_MICROWAVE, 7.0)
+			return left
+	return 0
+
+
+func get_extra_pois(out_pos: PackedVector3Array, out_kind: PackedByteArray) -> int:
+	var cap: int = mini(out_pos.size(), out_kind.size())
+	var n: int = 0
+	for ex: Dictionary in _extras:
+		if bool(ex["used"]):
+			continue
+		if n >= cap:
+			break
+		out_pos[n] = ex["position"] as Vector3
+		out_kind[n] = int(ex["kind"])
+		n += 1
+	return n
+
+
+func get_all_extra_positions_2d() -> Array[Vector2]:
+	var out: Array[Vector2] = []
+	for ex: Dictionary in _extras:
+		var p: Vector3 = ex["position"] as Vector3
+		out.append(Vector2(p.x, p.z))
+	return out
 
 
 func _spawn_curse_shrine(idx: int, pos: Vector3) -> void:
@@ -813,14 +1219,32 @@ func step_objectives(
 	player_pos: Vector3,
 	run_gold: int,
 	player_alive: bool = true,
-	player_horiz_speed: float = 0.0
+	player_horiz_speed: float = 0.0,
+	charge_speed_mult: float = 1.0,
+	free_chest_chance: float = 0.0
 ) -> void:
 	_elapsed += dt
-	_step_shrines(dt, player_pos, player_alive, player_horiz_speed)
+	_step_shrines(dt, player_pos, player_alive, player_horiz_speed, charge_speed_mult)
 	_step_curse_shrines()
-	_step_chests(dt, player_pos, run_gold, player_alive)
+	_step_extra_icons()
+	_step_chests(dt, player_pos, run_gold, player_alive, free_chest_chance)
 	_step_portal(dt, player_pos)
 	_step_bursts(dt)
+
+
+func _step_extra_icons() -> void:
+	if _extra_icon_mm == null or _extras.is_empty():
+		return
+	var count: int = mini(_extras.size(), _extra_icon_mm.instance_count)
+	for i: int in range(count):
+		var ex: Dictionary = _extras[i]
+		if bool(ex["used"]):
+			_extra_icon_mm.set_instance_transform(i, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3.ZERO))
+			continue
+		var pos: Vector3 = ex["position"] as Vector3
+		var ph: float = float(ex["phase"])
+		var b := Basis.from_euler(Vector3(0.0, _elapsed * 1.65 + ph, 0.0))
+		_extra_icon_mm.set_instance_transform(i, Transform3D(b, Vector3(pos.x, pos.y + 3.45 + sin(_elapsed * 2.6 + ph) * 0.22, pos.z)))
 
 
 func _step_curse_shrines() -> void:
@@ -838,7 +1262,8 @@ func _step_shrines(
 	dt: float,
 	player_pos: Vector3,
 	player_alive: bool,
-	player_horiz_speed: float = 0.0
+	player_horiz_speed: float = 0.0,
+	charge_speed_mult: float = 1.0
 ) -> void:
 	var shrine_r_sq: float = SHRINE_DOME_RADIUS * SHRINE_DOME_RADIUS
 	var charge_rate: float = 1.0 / ObjectiveConfig.SHRINE_CHARGE_TIME
@@ -874,7 +1299,7 @@ func _step_shrines(
 		if inside:
 			s["grace_timer"] = SHRINE_LEAVE_GRACE_SEC
 			var speed_mult: float = SHRINE_MOMENTUM_BONUS if player_horiz_speed > SHRINE_MOMENTUM_SPEED else 1.0
-			prog = minf(prog + charge_rate * speed_mult * dt, 1.0)
+			prog = minf(prog + charge_rate * speed_mult * maxf(charge_speed_mult, 0.1) * dt, 1.0)
 			ui_active = true
 			ui_progress = maxf(ui_progress, prog)
 			_active_shrine_idx = i
@@ -915,7 +1340,7 @@ func _step_shrines(
 		shrine_completed.emit(completed_idx, completed_pos)
 
 
-func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: bool) -> void:
+func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: bool, free_chest_chance: float = 0.0) -> void:
 	var cost: int = get_current_chest_cost()
 	var interact_r_sq: float = ObjectiveConfig.CHEST_INTERACT_RADIUS * ObjectiveConfig.CHEST_INTERACT_RADIUS
 	var label_r_sq: float = ObjectiveConfig.CHEST_LABEL_RANGE * ObjectiveConfig.CHEST_LABEL_RANGE
@@ -957,9 +1382,13 @@ func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: b
 				if lbl != null:
 					lbl.visible = false
 				(c["gleam"] as Node3D).visible = false
-				_chests_opened += 1
+				var cost_paid: int = cost
+				if free_chest_chance > 0.0 and _rng.randf() < clampf(free_chest_chance, 0.0, 0.99):
+					cost_paid = 0
+				else:
+					_chests_opened += 1
 				_spawn_burst_ring(cpos, Color(1.0, 0.86, 0.28, 0.92), 4.0)
-				chest_opened.emit(i, cpos, cost)
+				chest_opened.emit(i, cpos, cost_paid)
 				# Refresh cost immediately for any remaining chests.
 				cost = get_current_chest_cost()
 				continue
@@ -1055,6 +1484,30 @@ func _step_bursts(dt: float) -> void:
 
 
 # --- Low-poly PS1 procedural meshes ---
+
+func _build_extra_pedestal_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var stone_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.SHRINE_CARVED_STONE)
+	var rune_uv2: Vector2 = AtlasCells.get_uv2(AtlasCells.RUNE_ACCENT)
+
+	var col_dark := Color(0.68, 0.70, 0.74)
+	var col_mid := Color(0.88, 0.90, 0.94)
+	var col_top := Color(1.0, 1.0, 1.0)
+
+	# Compact low-poly stepped altar/booth pedestal tinted per instance color.
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.0, 0.0), Vector3(1.92, 0.26, 1.92), stone_uv2, col_dark)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.26, 0.0), Vector3(1.36, 0.24, 1.36), stone_uv2, col_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 0.50, 0.0), Vector3(0.92, 1.96, 0.92), stone_uv2, col_mid)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.24, 0.48), Vector3(0.28, 0.62, 0.08), rune_uv2, col_top)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 1.24, -0.48), Vector3(0.28, 0.62, 0.08), rune_uv2, col_top)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.48, 1.24, 0.0), Vector3(0.08, 0.62, 0.28), rune_uv2, col_top)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(-0.48, 1.24, 0.0), Vector3(0.08, 0.62, 0.28), rune_uv2, col_top)
+	Ps1PropMeshes.add_colored_atlas_box(st, Vector3(0.0, 2.46, 0.0), Vector3(1.18, 0.22, 1.18), stone_uv2, col_top)
+
+	return st.commit()
+
 
 func _build_shrine_pillar_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()

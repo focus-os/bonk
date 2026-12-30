@@ -69,6 +69,19 @@ var _super_gem_count: int = 0
 var _super_gem_poly_out := PackedVector2Array()
 var _super_gem_poly_in := PackedVector2Array()
 
+const MAX_EXTRA_POIS: int = 32
+const EXTRA_POI_COLORS: Array[Color] = [
+	Color(1.0, 0.56, 0.14, 1.0), # Greed (orange)
+	Color(0.22, 0.88, 0.80, 1.0), # Moai (teal)
+	Color(1.0, 0.94, 0.72, 1.0), # Shady Guy (gold-white)
+	Color(0.24, 0.96, 1.0, 1.0), # Magnet (cyan)
+	Color(0.98, 0.28, 0.90, 1.0), # Challenge (magenta)
+	Color(0.56, 1.0, 0.24, 1.0), # Microwave (lime)
+]
+var _extra_poi_pos := PackedVector3Array()
+var _extra_poi_kind := PackedByteArray()
+var _extra_poi_count: int = 0
+
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -198,6 +211,17 @@ func set_frame_state(
 		_upload_enemy_swarm()
 
 	queue_redraw()
+
+
+func set_extra_pois(poi_pos: PackedVector3Array, poi_kind: PackedByteArray, poi_count: int) -> void:
+	if _extra_poi_pos.size() < MAX_EXTRA_POIS:
+		_extra_poi_pos.resize(MAX_EXTRA_POIS)
+		_extra_poi_kind.resize(MAX_EXTRA_POIS)
+	var n: int = mini(poi_count, mini(MAX_EXTRA_POIS, mini(poi_pos.size(), poi_kind.size())))
+	_extra_poi_count = n
+	for i: int in range(n):
+		_extra_poi_pos[i] = poi_pos[i]
+		_extra_poi_kind[i] = poi_kind[i]
 
 
 func _sync_bg_shader() -> void:
@@ -339,6 +363,16 @@ func _draw() -> void:
 			continue
 		var cp: Vector2 = center + rel
 		draw_texture_rect_region(_atlas, Rect2(cp.x - 4.5, cp.y - 4.5, 9.0, 9.0), MinimapBaker.RECT_CHEST, CHEST_COL)
+
+	# 2a. Forest Stage 1 interactables (color-coded dots clipped inside rim).
+	for i: int in range(_extra_poi_count):
+		var erel: Vector2 = _world_to_radar(_extra_poi_pos[i], px_per_m, c_rot, s_rot)
+		if erel.x < -rim_half or erel.x > rim_half or erel.y < -rim_half or erel.y > rim_half:
+			continue
+		var ekind: int = clampi(int(_extra_poi_kind[i]), 0, EXTRA_POI_COLORS.size() - 1)
+		var ep: Vector2 = center + erel
+		draw_circle(ep, 4.4, Color(0.04, 0.06, 0.10, 0.90))
+		draw_circle(ep, 3.0, EXTRA_POI_COLORS[ekind])
 
 	# 2b. Super-Gems (>= 50 XP, rim-clamped violet diamonds).
 	for i: int in range(_super_gem_count):
