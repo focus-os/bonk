@@ -1264,7 +1264,7 @@ func _step_melee_arcs(delta: float, player_pos: Vector3, build_mgr: BuildManager
 				var dsq: float = dx * dx + dz * dz
 				if dsq > r_sq or absf(enemy_pool.pos_y[e] - player_pos.y) > 3.0:
 					continue
-				if dsq > 1.0:
+				if dsq > 2.25:
 					var inv: float = 1.0 / sqrt(dsq)
 					if (dx * inv * fx + dz * inv * fz) < CONE_COS:
 						continue

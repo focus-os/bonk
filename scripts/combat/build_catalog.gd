@@ -153,7 +153,7 @@ static func _register_weapons() -> void:
 	# 1. Sword (Melee Arc, default starter)
 	_reg_weapon(_make_weapon(
 		&"sword", "Sword", a.MELEE_ARC,
-		11.0, 0.75, 0.80, 1.0, 12.0, 0.22, 0.0, 0, 5.2, false,
+		11.0, 0.75, 0.80, 1.0, 12.0, 0.22, 0.0, 0, 7.5, false,
 		[s.DAMAGE, s.SIZE, s.PROJ_COUNT, s.KNOCKBACK],
 		[2.0, 0.20, 1.0, 0.25],
 		Color(0.86, 0.90, 0.98, 1.0)

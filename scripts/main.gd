@@ -359,7 +359,7 @@ func _physics_process(delta: float) -> void:
 	if dir.stage_sec >= 480.0 and not map_objectives.is_boss_portal_discovered():
 		map_objectives.force_discover_portal()
 	if elder_bark_boss != null and elder_bark_boss.is_any_alive() and player != null:
-		elder_bark_boss.step_bosses(dt, player.global_position, player.velocity, enemy_hazard_pool, _on_hazard_hit_player)
+		elder_bark_boss.step_bosses(dt, player.global_position, player._velocity, enemy_hazard_pool, _on_hazard_hit_player)
 	if enemy_hazard_pool != null and player != null:
 		enemy_hazard_pool.step_hazards(dt, player.global_position, 0.62, 2.05, _on_hazard_hit_player)
 	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused:
@@ -373,13 +373,13 @@ func _physics_process(delta: float) -> void:
 	weapon_pool.step_weapons(
 		dt,
 		player.global_position,
-		player.velocity,
+		player._velocity,
 		player.get_camera(),
 		build_manager,
 		enemy_pool,
 		elder_bark_boss
 	)
-	var p_vel: Vector3 = player.velocity
+	var p_vel: Vector3 = player._velocity
 	var p_horiz_spd: float = player.get_horizontal_speed()
 	var p_vel_xz := Vector2(p_vel.x, p_vel.z)
 	if not _pity_heart_dropped and _run_time < 180.0 and player.hp > 0.0 and player.hp < player.max_hp * 0.5:
