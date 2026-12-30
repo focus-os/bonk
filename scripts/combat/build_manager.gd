@@ -68,6 +68,12 @@ const SHRINE_STAT_POOL: Array[int] = [
 var max_weapon_slots: int = 4
 var max_tome_slots: int = 4
 
+var _meta: MetaProgression = null
+var _selected_hero_id: StringName = HeroCatalog.DEFAULT_HERO_ID
+var _free_refreshes: int = 0
+var _free_skips: int = 0
+var _free_banishes: int = 0
+
 var stats: PlayerStatsCache = PlayerStatsCache.new()
 var _item_bus: ItemTriggerBus = ItemTriggerBus.new()
 var _item_counts: PackedInt32Array = PackedInt32Array()
@@ -85,6 +91,7 @@ var _last_hand_all_common: bool = false
 var _chests_opened: int = 0
 var _enemies_killed: int = 0
 var _dyn_speed_bucket: int = 0
+var _dyn_calcium_speed_bucket: int = 0
 var _dyn_airborne: bool = false
 var _dyn_poisoned_count: int = 0
 var _dyn_wax_rail_active: bool = false
@@ -104,10 +111,72 @@ const DEMONIC_SOUL_STACK_CAP_PER_COPY: int = 1000
 
 func _init() -> void:
 	BuildCatalog.ensure_initialized()
+	HeroCatalog.ensure_initialized()
 	_item_counts.resize(ItemTriggerBus.ITEM_COUNT)
 	_item_counts.fill(0)
 	_rng.randomize()
 	reset_run()
+
+
+func configure_meta(meta: MetaProgression) -> void:
+	_meta = meta
+	_apply_meta_config()
+
+
+func _apply_meta_config() -> void:
+	if _meta != null:
+		max_weapon_slots = _meta.get_max_weapon_slots()
+		max_tome_slots = _meta.get_max_tome_slots()
+		_free_refreshes = _meta.get_free_refresh_count()
+		_free_skips = _meta.get_free_skip_count()
+		_free_banishes = _meta.get_free_banish_count()
+		if HeroCatalog.has_hero(_meta.selected_hero) and _meta.is_hero_unlocked(_meta.selected_hero):
+			_selected_hero_id = _meta.selected_hero
+		else:
+			_selected_hero_id = HeroCatalog.DEFAULT_HERO_ID
+	else:
+		max_weapon_slots = 4
+		max_tome_slots = 4
+		_free_refreshes = 0
+		_free_skips = 0
+		_free_banishes = 0
+		if not HeroCatalog.has_hero(_selected_hero_id):
+			_selected_hero_id = HeroCatalog.DEFAULT_HERO_ID
+
+
+func get_meta_progression() -> MetaProgression:
+	return _meta
+
+
+func set_selected_hero(hero_id: StringName) -> bool:
+	if not HeroCatalog.has_hero(hero_id):
+		return false
+	if _meta != null and not _meta.is_hero_unlocked(hero_id):
+		return false
+	_selected_hero_id = hero_id
+	if _meta != null:
+		_meta.select_hero(hero_id)
+	return true
+
+
+func get_selected_hero_id() -> StringName:
+	return _selected_hero_id
+
+
+func get_selected_hero() -> Dictionary:
+	return HeroCatalog.get_hero(_selected_hero_id)
+
+
+func get_free_refreshes_remaining() -> int:
+	return maxi(_free_refreshes - _refresh_uses, 0)
+
+
+func get_free_skips_remaining() -> int:
+	return maxi(_free_skips - _skip_uses, 0)
+
+
+func get_free_banishes_remaining() -> int:
+	return maxi(_free_banishes - _banish_uses, 0)
 
 
 func set_seed(seed_value: int) -> void:
@@ -120,6 +189,8 @@ func get_item_bus() -> ItemTriggerBus:
 
 
 func reset_run() -> void:
+	if _meta != null:
+		_apply_meta_config()
 	weapon_order.clear()
 	weapons.clear()
 	tome_order.clear()
@@ -134,6 +205,7 @@ func reset_run() -> void:
 	_chests_opened = 0
 	_enemies_killed = 0
 	_dyn_speed_bucket = 0
+	_dyn_calcium_speed_bucket = 0
 	_dyn_airborne = false
 	_dyn_poisoned_count = 0
 	_dyn_wax_rail_active = false
@@ -144,7 +216,16 @@ func reset_run() -> void:
 	_skip_uses = 0
 
 	stats.reset_to_defaults()
-	_equip_weapon(&"sword")
+	var hero: Dictionary = HeroCatalog.get_hero(_selected_hero_id)
+	var starter_weapon: StringName = &"sword"
+	if not hero.is_empty():
+		stats.apply_hero_base_stats(
+			float(hero.get("base_hp", 100.0)),
+			float(hero.get("base_shield", 15.0)),
+			float(hero.get("base_luck", 0.0))
+		)
+		starter_weapon = hero.get("starter_weapon", &"sword") as StringName
+	_equip_weapon(starter_weapon)
 	sync_stats()
 	build_changed.emit()
 
@@ -191,16 +272,23 @@ func get_eligible_ascension_ids() -> Array[StringName]:
 	return out
 
 
+func _get_blp_cost(uses: int, free_count: int) -> int:
+	if uses < free_count:
+		return 0
+	var paid_idx: int = (uses - free_count + 1) if free_count > 0 else uses
+	return BLP_COSTS[mini(maxi(paid_idx, 0), BLP_COSTS.size() - 1)]
+
+
 func get_refresh_cost() -> int:
-	return BLP_COSTS[mini(_refresh_uses, BLP_COSTS.size() - 1)]
+	return _get_blp_cost(_refresh_uses, _free_refreshes)
 
 
 func get_banish_cost() -> int:
-	return BLP_COSTS[mini(_banish_uses, BLP_COSTS.size() - 1)]
+	return _get_blp_cost(_banish_uses, _free_banishes)
 
 
 func get_skip_cost() -> int:
-	return BLP_COSTS[mini(_skip_uses, BLP_COSTS.size() - 1)]
+	return _get_blp_cost(_skip_uses, _free_skips)
 
 
 func get_current_offers() -> Array[Dictionary]:
@@ -390,6 +478,16 @@ func update_dynamic_combat_state(
 		_dyn_speed_bucket = 0
 		dirty = true
 
+	if _selected_hero_id == &"calcium":
+		var cal_excess: float = maxf(horiz_speed - HeroCatalog.CALCIUM_SPEED_THRESHOLD, 0.0)
+		var cal_bucket: int = int(floorf(cal_excess * 10.0))
+		if cal_bucket != _dyn_calcium_speed_bucket:
+			_dyn_calcium_speed_bucket = cal_bucket
+			dirty = true
+	elif _dyn_calcium_speed_bucket != 0:
+		_dyn_calcium_speed_bucket = 0
+		dirty = true
+
 	var air_state: bool = is_airborne if _item_counts[ItemTriggerBus.ITEM_SCARF] > 0 else false
 	if air_state != _dyn_airborne:
 		_dyn_airborne = air_state
@@ -478,6 +576,26 @@ func sync_stats() -> void:
 		stats.add_modifier(int(st["stat_id"]), int(st["mod_type"]), float(st["accum_value"]))
 	for mod: Dictionary in _bonus_mods:
 		stats.add_modifier(int(mod["stat_id"]), int(mod["mod_type"]), float(mod["value"]))
+	if _meta != null:
+		var diff_bonus: float = _meta.get_challenge_difficulty_bonus()
+		if diff_bonus > 0.0:
+			stats.add_modifier(BuildTypes.StatId.DIFFICULTY, BuildTypes.ModType.FLAT, diff_bonus)
+	var hero: Dictionary = HeroCatalog.get_hero(_selected_hero_id)
+	if not hero.is_empty():
+		var lvl: float = float(stats.player_level)
+		var armor_per_lvl: float = float(hero.get("armor_per_level", 0.0))
+		if armor_per_lvl > 0.0:
+			stats.add_modifier(BuildTypes.StatId.ARMOR, BuildTypes.ModType.FLAT, armor_per_lvl * lvl)
+		var luck_per_lvl: float = float(hero.get("luck_per_level", 0.0))
+		if luck_per_lvl > 0.0:
+			stats.add_modifier(BuildTypes.StatId.LUCK, BuildTypes.ModType.FLAT, luck_per_lvl * lvl)
+		var crit_per_lvl: float = float(hero.get("crit_per_level", 0.0))
+		if crit_per_lvl > 0.0:
+			stats.add_modifier(BuildTypes.StatId.CRIT_CHANCE, BuildTypes.ModType.FLAT, crit_per_lvl * lvl)
+		if _selected_hero_id == &"calcium" and _dyn_calcium_speed_bucket > 0:
+			var spd_excess: float = float(_dyn_calcium_speed_bucket) * 0.1
+			var dmg_per_spd: float = float(hero.get("speed_dmg_per_unit", HeroCatalog.CALCIUM_DMG_PER_UNIT_SPEED))
+			stats.add_modifier(BuildTypes.StatId.DAMAGE, BuildTypes.ModType.ADDITION, dmg_per_spd * spd_excess)
 	_apply_item_static_and_dynamic_mods()
 	stats.recompute_if_dirty()
 
@@ -510,7 +628,10 @@ func add_permanent_stat_mod(stat_id: int, mod_type: int, value: float) -> void:
 
 
 func set_player_level(level: int) -> void:
+	var prev_level: int = stats.player_level
 	stats.set_level(level)
+	if stats.player_level != prev_level:
+		sync_stats()
 
 
 func get_weapon_effective_damage(id: StringName) -> float:
@@ -592,6 +713,8 @@ func _collect_eligible_candidates(exclude_ids: Dictionary, sustain_only: bool = 
 		var is_owned: bool = weapons.has(wid)
 		if (not is_owned) and (not can_add_weapon):
 			continue
+		if _meta != null and (not is_owned) and (not _meta.is_weapon_enabled(wid)):
+			continue
 		var wdata: WeaponData = BuildCatalog.get_weapon(wid)
 		if is_owned and int((weapons[wid] as Dictionary)["level"]) >= wdata.max_level:
 			continue
@@ -605,6 +728,11 @@ func _collect_eligible_candidates(exclude_ids: Dictionary, sustain_only: bool = 
 		var is_owned: bool = tomes.has(tid)
 		if (not is_owned) and (not can_add_tome):
 			continue
+		if _meta != null:
+			if not _meta.is_tome_unlocked(tid):
+				continue
+			if (not is_owned) and (not _meta.is_tome_enabled(tid)):
+				continue
 		var tdata: TomeData = BuildCatalog.get_tome(tid)
 		if is_owned and int((tomes[tid] as Dictionary)["level"]) >= tdata.max_level:
 			continue
@@ -993,11 +1121,17 @@ func _pick_available_item_for_rarity(target_rarity: int, exclude_ids: Dictionary
 		for item: ItemData in bucket:
 			if exclude_ids.has(item.id):
 				continue
+			if _meta != null and not _meta.is_item_enabled(item.id):
+				continue
 			if item.stack_cap > 0 and _item_counts[item.id] >= item.stack_cap:
 				continue
 			avail.append(item)
 		if not avail.is_empty():
 			return avail[_rng.randi_range(0, avail.size() - 1)]
+	if _meta != null and not _meta.is_item_enabled(0):
+		for iid: int in BuildCatalog.get_all_item_ids():
+			if _meta.is_item_enabled(iid):
+				return BuildCatalog.get_item(iid)
 	return BuildCatalog.get_item(0)
 
 

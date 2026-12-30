@@ -371,6 +371,10 @@ static func _register_tomes() -> void:
 	_reg_tome(&"duration", "Duration", s.DURATION, m.ADDITION, 0.15, Color(0.68, 0.74, 1.00))
 	_reg_tome(&"thorns", "Thorns", s.THORNS, m.FLAT, 15.0, Color(0.74, 0.88, 0.34))
 
+	# Veteran mastery tomes (unlocked via MetaProgression quests)
+	_reg_tome(&"cursed", "Cursed", s.DIFFICULTY, m.FLAT, 0.04, Color(0.76, 0.16, 0.54))
+	_reg_tome(&"attraction", "Attraction", s.PICKUP_RANGE, m.ADDITION, 0.75, Color(0.32, 0.88, 1.00))
+
 
 static func _reg_item(
 	id: int,

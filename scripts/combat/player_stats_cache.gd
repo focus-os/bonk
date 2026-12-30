@@ -80,6 +80,13 @@ func set_base(stat_id: int, value: float) -> void:
 	_dirty = true
 
 
+func apply_hero_base_stats(base_hp: float, base_shield: float, base_luck: float = 0.0) -> void:
+	_base[BuildTypes.StatId.MAX_HP] = base_hp
+	_base[BuildTypes.StatId.SHIELD] = base_shield
+	_base[BuildTypes.StatId.LUCK] = base_luck
+	_dirty = true
+
+
 func add_modifier(stat_id: int, mod_type: int, value: float) -> void:
 	if stat_id < 0 or stat_id >= STAT_COUNT:
 		return
