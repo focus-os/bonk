@@ -141,6 +141,14 @@ const PLAYER_CONTACT_RADIUS: float = 0.55
 const VERTICAL_HIT_TOLERANCE: float = 2.4
 const FLOOR_MAX_ANGLE_DEG: float = 48.0
 
+# Milestone 1.50f-3a 2 Hz Status Effects constants.
+const DEBUFF_TICK_INTERVAL: float = 0.5
+const POISON_BASE_TICKS: int = 10 # 5.0 s at 2 Hz
+const FREEZE_STUN_MAX_PROCS: int = 15
+const PLAGUE_MIASMA_RADIUS: float = 6.5
+const EXECUTE_IMMUNE_HP_FRAC: float = 0.02
+const MIASMA_QUEUE_CAP: int = 32
+
 const VAT_SHADER_PATH: String = "res://shaders/enemy_vat_ps1.gdshader"
 const MULTIMESH_CUSTOM_AABB := AABB(Vector3(-320.0, -40.0, -320.0), Vector3(640.0, 200.0, 640.0))
 
@@ -183,6 +191,22 @@ var e_has_token: PackedByteArray = PackedByteArray()
 var e_is_flying: PackedByteArray = PackedByteArray()
 var e_card_id: PackedByteArray = PackedByteArray()
 var e_stun_timer: PackedFloat32Array = PackedFloat32Array()
+
+# Milestone 1.50f-3a 2 Hz Status Effects SoA buffers.
+var e_poison_stacks: PackedInt32Array = PackedInt32Array()
+var e_poison_ticks: PackedInt32Array = PackedInt32Array()
+var e_burn_ticks: PackedInt32Array = PackedInt32Array()
+var e_freeze_ticks: PackedInt32Array = PackedInt32Array()
+var e_freeze_procs: PackedInt32Array = PackedInt32Array()
+var e_stun_ticks: PackedInt32Array = PackedInt32Array()
+var e_stun_procs: PackedInt32Array = PackedInt32Array()
+var e_bloodmark_dmg: PackedFloat32Array = PackedFloat32Array()
+var _debuff_accum: float = 0.0
+var _plague_miasma_active: bool = false
+var _in_miasma_spread: bool = false
+var _miasma_q_count: int = 0
+var _miasma_q_pos: PackedVector3Array = PackedVector3Array()
+var _miasma_q_stacks: PackedInt32Array = PackedInt32Array()
 
 # Preserved public SoA fields consumed by projectile_pool.gd and legacy helpers.
 var pos_x: PackedFloat32Array = PackedFloat32Array()
@@ -346,6 +370,17 @@ func _allocate() -> void:
 	e_is_flying.resize(cap)
 	e_card_id.resize(cap)
 	e_stun_timer.resize(cap)
+
+	e_poison_stacks.resize(cap)
+	e_poison_ticks.resize(cap)
+	e_burn_ticks.resize(cap)
+	e_freeze_ticks.resize(cap)
+	e_freeze_procs.resize(cap)
+	e_stun_ticks.resize(cap)
+	e_stun_procs.resize(cap)
+	e_bloodmark_dmg.resize(cap)
+	_miasma_q_pos.resize(MIASMA_QUEUE_CAP)
+	_miasma_q_stacks.resize(MIASMA_QUEUE_CAP)
 
 	pos_x.resize(cap)
 	pos_y.resize(cap)
@@ -570,6 +605,18 @@ func reset_pool(is_retry: bool = true) -> void:
 	e_is_flying.fill(0)
 	e_card_id.fill(0)
 	e_stun_timer.fill(0.0)
+	e_poison_stacks.fill(0)
+	e_poison_ticks.fill(0)
+	e_burn_ticks.fill(0)
+	e_freeze_ticks.fill(0)
+	e_freeze_procs.fill(0)
+	e_stun_ticks.fill(0)
+	e_stun_procs.fill(0)
+	e_bloodmark_dmg.fill(0.0)
+	_debuff_accum = 0.0
+	_plague_miasma_active = false
+	_in_miasma_spread = false
+	_miasma_q_count = 0
 	last_killed_is_elite = false
 	last_killed_is_miniboss = false
 	last_killed_name = ""
@@ -1147,7 +1194,7 @@ func spawn_burst(count: int, player_pos: Vector3) -> void:
 	_sync_multimesh_counts()
 
 
-func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: float) -> bool:
+func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: float, apply_hit_feel: bool = true) -> bool:
 	if idx < 0 or idx >= active_count:
 		return false
 
@@ -1165,8 +1212,9 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 	hp[idx] = new_hp
 	e_hit_flash[idx] = HIT_FLASH_DURATION
 	flash_timer[idx] = HIT_FLASH_DURATION
-	e_hit_freeze[idx] = HIT_FREEZE_DURATION
-	_release_token(idx)
+	if apply_hit_feel:
+		e_hit_freeze[idx] = HIT_FREEZE_DURATION
+		_release_token(idx)
 
 	var eff_kb: float = knockback / (1.0 + maxf(e_kb_res[idx], 0.0))
 	var dir_len_sq: float = dir_x * dir_x + dir_z * dir_z
@@ -1185,6 +1233,8 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 		var killed_is_miniboss: bool = e_arch[idx] == ARCH_ELITE and e_subtype[idx] > 0
 		var killed_name: String = _miniboss_name_for_subtype(e_subtype[idx]) if killed_is_miniboss else ""
 		var killed_dmg: float = e_damage[idx]
+		var killed_poison_stacks: int = e_poison_stacks[idx]
+		var killed_poison_ticks: int = e_poison_ticks[idx]
 		last_killed_is_elite = killed_mod > 0 and not killed_is_miniboss and e_arch[idx] != ARCH_GHOST
 		last_killed_is_miniboss = killed_is_miniboss
 		last_killed_name = killed_name
@@ -1201,11 +1251,191 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 				false
 			)
 			enemy_cast.emit()
+		if _plague_miasma_active and (not _in_miasma_spread) and killed_poison_stacks > 0 and killed_poison_ticks > 0:
+			_enqueue_miasma(killed_pos, maxi(1, killed_poison_stacks >> 1))
 		_swap_pop(idx)
 		if killed_is_miniboss:
 			miniboss_killed.emit(killed_name, killed_pos)
 		return true
 	return false
+
+
+func _enqueue_miasma(pos: Vector3, spread_stacks: int) -> void:
+	if _miasma_q_count >= MIASMA_QUEUE_CAP:
+		return
+	var q: int = _miasma_q_count
+	_miasma_q_count += 1
+	_miasma_q_pos[q] = pos
+	_miasma_q_stacks[q] = maxi(1, spread_stacks)
+
+
+func apply_poison(idx: int, stacks: int, duration_mult: float = 1.0) -> void:
+	if idx < 0 or idx >= active_count or stacks <= 0:
+		return
+	e_poison_stacks[idx] += stacks
+	var new_ticks: int = maxi(1, int(roundf(float(POISON_BASE_TICKS) * maxf(duration_mult, 0.1))))
+	e_poison_ticks[idx] = maxi(e_poison_ticks[idx], new_ticks)
+
+
+func apply_burn(idx: int, duration_sec: float) -> void:
+	if idx < 0 or idx >= active_count or duration_sec <= 0.0:
+		return
+	var new_ticks: int = maxi(1, int(roundf(duration_sec * 2.0)))
+	e_burn_ticks[idx] = maxi(e_burn_ticks[idx], new_ticks)
+
+
+func apply_freeze(idx: int, duration_sec: float) -> void:
+	if idx < 0 or idx >= active_count or duration_sec <= 0.0:
+		return
+	if e_freeze_procs[idx] >= FREEZE_STUN_MAX_PROCS:
+		return
+	e_freeze_procs[idx] += 1
+	var new_ticks: int = maxi(1, int(roundf(duration_sec * 2.0)))
+	e_freeze_ticks[idx] = maxi(e_freeze_ticks[idx], new_ticks)
+	_release_token(idx)
+
+
+func apply_stun(idx: int, duration_sec: float) -> void:
+	if idx < 0 or idx >= active_count or duration_sec <= 0.0:
+		return
+	if e_stun_procs[idx] >= FREEZE_STUN_MAX_PROCS:
+		return
+	e_stun_procs[idx] += 1
+	var new_ticks: int = maxi(1, int(roundf(duration_sec * 2.0)))
+	e_stun_ticks[idx] = maxi(e_stun_ticks[idx], new_ticks)
+	_release_token(idx)
+
+
+func apply_bloodmark(idx: int, pop_threshold_add: float) -> void:
+	if idx < 0 or idx >= active_count or pop_threshold_add <= 0.0:
+		return
+	e_bloodmark_dmg[idx] += pop_threshold_add
+
+
+func execute_enemy(idx: int) -> bool:
+	if idx < 0 or idx >= active_count:
+		return false
+	var dmg: float = (e_max_hp[idx] * EXECUTE_IMMUNE_HP_FRAC) if is_execute_immune(idx) else maxf(e_hp[idx] + e_shield[idx] + 1.0, 1.0)
+	return damage_enemy(idx, dmg, 0.0, 0.0, 0.0, false)
+
+
+func get_poisoned_enemy_count() -> int:
+	var c: int = 0
+	for i: int in range(active_count):
+		if e_poison_ticks[i] > 0 and e_poison_stacks[i] > 0:
+			c += 1
+	return c
+
+
+func apply_gravity_pull(center: Vector3, radius: float, pull_speed: float, delta: float) -> void:
+	if active_count <= 0 or radius <= 0.0 or pull_speed <= 0.0 or delta <= 0.0:
+		return
+	var r_sq: float = radius * radius
+	var max_arena_r: float = TerrainMath.ARENA_RADIUS - _enemy_radius
+	var max_arena_r_sq: float = max_arena_r * max_arena_r
+	var step_dist: float = pull_speed * delta
+	for i: int in range(active_count):
+		var is_miniboss: bool = e_arch[i] == ARCH_ELITE and e_subtype[i] > 0
+		if is_miniboss:
+			continue
+		var p: Vector3 = e_pos[i]
+		var dx: float = center.x - p.x
+		var dz: float = center.z - p.z
+		var d_sq: float = dx * dx + dz * dz
+		if d_sq > r_sq or d_sq <= 0.25:
+			continue
+		if absf(p.y - center.y) > maxf(radius, 4.0):
+			continue
+		var dist: float = sqrt(d_sq)
+		var eff_step: float = minf(step_dist / (1.0 + maxf(e_kb_res[i], 0.0) * 0.5), dist - 0.5)
+		if eff_step <= 0.0:
+			continue
+		var nx: float = p.x + (dx / dist) * eff_step
+		var nz: float = p.z + (dz / dist) * eff_step
+		var nr_sq: float = nx * nx + nz * nz
+		if nr_sq > max_arena_r_sq:
+			var sc: float = max_arena_r / sqrt(nr_sq)
+			nx *= sc
+			nz *= sc
+		var ny: float = p.y if (e_is_flying[i] != 0 or e_arch[i] == ARCH_GHOST) else TerrainMath.get_height(nx, nz)
+		e_pos[i] = Vector3(nx, ny, nz)
+		pos_x[i] = nx
+		pos_y[i] = ny
+		pos_z[i] = nz
+
+
+func tick_status_effects(delta: float, stats_damage_mult: float, player_base_dmg: float, plague_miasma_active: bool = false) -> int:
+	_plague_miasma_active = plague_miasma_active
+	_debuff_accum += maxf(delta, 0.0)
+	if _debuff_accum < DEBUFF_TICK_INTERVAL:
+		return 0
+	var kills: int = 0
+	var safe_dmg_mult: float = maxf(stats_damage_mult, 0.0)
+	var safe_base_dmg: float = maxf(player_base_dmg, 0.0)
+	while _debuff_accum >= DEBUFF_TICK_INTERVAL:
+		_debuff_accum -= DEBUFF_TICK_INTERVAL
+		for i: int in range(active_count - 1, -1, -1):
+			# Bloodmark pop check.
+			var bm: float = e_bloodmark_dmg[i]
+			if bm > 0.0 and bm >= e_hp[i]:
+				e_bloodmark_dmg[i] = 0.0
+				if execute_enemy(i):
+					kills += 1
+					continue
+
+			var total_dot: float = 0.0
+			# Poison (proc_coeff = 0): max(stacks, stacks * stats_damage_mult) per 0.5 s tick.
+			if e_poison_ticks[i] > 0:
+				var stacks: int = e_poison_stacks[i]
+				if stacks > 0:
+					total_dot += maxf(float(stacks), float(stacks) * safe_dmg_mult)
+				var pt: int = e_poison_ticks[i] - 1
+				e_poison_ticks[i] = pt
+				if pt <= 0:
+					e_poison_stacks[i] = 0
+			elif e_poison_stacks[i] != 0:
+				e_poison_stacks[i] = 0
+
+			# Burn (proc_coeff = 0): fires once per second ((e_burn_ticks[i] & 1) == 0).
+			if e_burn_ticks[i] > 0:
+				if (e_burn_ticks[i] & 1) == 0:
+					total_dot += safe_base_dmg * safe_dmg_mult * 0.85
+				e_burn_ticks[i] -= 1
+
+			# Freeze / Stun tick down; release attack token while active.
+			if e_freeze_ticks[i] > 0:
+				e_freeze_ticks[i] -= 1
+				_release_token(i)
+			if e_stun_ticks[i] > 0:
+				e_stun_ticks[i] -= 1
+				_release_token(i)
+
+			if total_dot > 0.0:
+				if damage_enemy(i, total_dot, 0.0, 0.0, 0.0, false):
+					kills += 1
+		kills += _flush_miasma_queue(safe_base_dmg, safe_dmg_mult)
+	return kills
+
+
+func _flush_miasma_queue(player_base_dmg: float, stats_damage_mult: float) -> int:
+	if _miasma_q_count <= 0:
+		return 0
+	var count: int = _miasma_q_count
+	_miasma_q_count = 0
+	var kills: int = 0
+	var splash_dmg: float = 2.0 * player_base_dmg * stats_damage_mult
+	var r_sq: float = PLAGUE_MIASMA_RADIUS * PLAGUE_MIASMA_RADIUS
+	_in_miasma_spread = true
+	for q: int in range(count):
+		var cpos: Vector3 = _miasma_q_pos[q]
+		var sp_stacks: int = _miasma_q_stacks[q]
+		for j: int in range(active_count - 1, -1, -1):
+			if (e_pos[j] - cpos).length_squared() <= r_sq:
+				apply_poison(j, sp_stacks, 1.0)
+				if splash_dmg > 0.0 and damage_enemy(j, splash_dmg, 0.0, 0.0, 0.0, false):
+					kills += 1
+	_in_miasma_spread = false
+	return kills
 
 
 func _swap_pop(idx: int) -> void:
@@ -1251,6 +1481,15 @@ func _swap_pop(idx: int) -> void:
 		e_card_id[idx] = e_card_id[last]
 		e_stun_timer[idx] = e_stun_timer[last]
 
+		e_poison_stacks[idx] = e_poison_stacks[last]
+		e_poison_ticks[idx] = e_poison_ticks[last]
+		e_burn_ticks[idx] = e_burn_ticks[last]
+		e_freeze_ticks[idx] = e_freeze_ticks[last]
+		e_freeze_procs[idx] = e_freeze_procs[last]
+		e_stun_ticks[idx] = e_stun_ticks[last]
+		e_stun_procs[idx] = e_stun_procs[last]
+		e_bloodmark_dmg[idx] = e_bloodmark_dmg[last]
+
 		pos_x[idx] = pos_x[last]
 		pos_y[idx] = pos_y[last]
 		pos_z[idx] = pos_z[last]
@@ -1266,6 +1505,14 @@ func _swap_pop(idx: int) -> void:
 		scramble_timer[idx] = scramble_timer[last]
 		scramble_vy[idx] = scramble_vy[last]
 		enemy_uid[idx] = enemy_uid[last]
+	e_poison_stacks[last] = 0
+	e_poison_ticks[last] = 0
+	e_burn_ticks[last] = 0
+	e_freeze_ticks[last] = 0
+	e_freeze_procs[last] = 0
+	e_stun_ticks[last] = 0
+	e_stun_procs[last] = 0
+	e_bloodmark_dmg[last] = 0.0
 
 
 func _run_fairness_director(player_pos: Vector3, cam_fwd_xz: Vector2) -> void:
@@ -1629,7 +1876,10 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		if e_stun_timer[i] > 0.0:
 			e_stun_timer[i] = maxf(e_stun_timer[i] - eff_dt, 0.0)
 			_release_token(i)
-		if not hit_frozen:
+		var status_locked: bool = e_freeze_ticks[i] > 0 or e_stun_ticks[i] > 0
+		if status_locked:
+			_release_token(i)
+		if not hit_frozen and not status_locked:
 			e_anim_t[i] += eff_dt * (0.85 + base_spd * 0.05)
 
 		var dist_p: float = sqrt(dist_p_sq) if dist_p_sq > 0.0001 else 0.0
@@ -1744,7 +1994,7 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 						enemy_cast.emit()
 
 		# 22-deg flanking wave that fades cleanly as enemy converges onto player.
-		if hit_frozen or e_stun_timer[i] > 0.0:
+		if hit_frozen or e_stun_timer[i] > 0.0 or status_locked:
 			pause_move = true
 		elif arch != ARCH_MAGE and e_has_token[i] == 0 and dist_p <= ORBIT_MAX_DIST and (not pause_move):
 			# Non-token holders orbit cleanly in a 2.6-3.4 m ring instead of crowding the player.
@@ -1961,7 +2211,7 @@ func step_enemies(raw_dt: float, player: PlayerController) -> void:
 		var contact_dist: float = r_a + PLAYER_CONTACT_RADIUS
 		var cdx: float = player_pos.x - px
 		var cdz: float = player_pos.z - pz
-		if e_has_token[i] > 0 and (cdx * cdx + cdz * cdz) <= (contact_dist * contact_dist) and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
+		if (not status_locked) and e_has_token[i] > 0 and (cdx * cdx + cdz * cdz) <= (contact_dist * contact_dist) and absf(py - player_pos.y) < VERTICAL_HIT_TOLERANCE:
 			if (not is_rear) or _rear_attack_cd <= 0.0:
 				if player.take_damage(e_damage[i], is_miniboss):
 					if is_rear:

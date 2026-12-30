@@ -244,6 +244,61 @@ static func _register_weapons() -> void:
 		Color(1.00, 0.82, 0.34, 1.0)
 	))
 
+	# 11. Sniper Rifle (Projectile piercing high-velocity boss/Overcrit nuke)
+	_reg_weapon(_make_weapon(
+		&"sniper_rifle", "Sniper Rifle", a.PROJECTILE,
+		22.0, 1.00, 1.50, 1.0, 9.0, 1.4, 64.0, 0, 48.0, true,
+		[s.DAMAGE, s.PROJ_COUNT, s.SIZE],
+		[4.0, 1.0, 0.13],
+		Color(1.00, 0.72, 0.28, 1.0)
+	))
+
+	# 12. Katana (Melee Arc fast closest-target crit slash)
+	_reg_weapon(_make_weapon(
+		&"katana", "Katana", a.MELEE_ARC,
+		11.0, 0.40, 0.95, 1.0, 7.0, 0.18, 0.0, 0, 7.2, false,
+		[s.DAMAGE, s.SIZE, s.PROJ_COUNT, s.CRIT_CHANCE, s.CRIT_DMG],
+		[2.2, 0.20, 1.0, 0.08, 0.20],
+		Color(0.95, 0.36, 0.48, 1.0)
+	))
+
+	# 13. Aegis (Orbital shield charges + Thorns counter-shockwave)
+	_reg_weapon(_make_weapon(
+		&"aegis", "Aegis", a.ORBITAL,
+		10.0, 1.50, 1.00, 1.0, 12.0, 3.0, 2.8, 0, 6.5, false,
+		[s.DAMAGE, s.SIZE, s.PROJ_COUNT, s.KNOCKBACK],
+		[2.0, 0.15, 1.0, 0.25],
+		Color(0.38, 0.88, 0.96, 1.0)
+	))
+
+	# 14. Poison Flask (Ground AoE lobbed acid flask + persistent poison pool)
+	_reg_weapon(_make_weapon(
+		&"poison_flask", "Poison Flask", a.GROUND_AOE,
+		1.0, 0.80, 0.90, 2.4, 1.5, 4.0, 16.0, 0, 24.0, false,
+		[s.DAMAGE, s.SIZE, s.PROJ_COUNT, s.DURATION, s.PROJ_SPEED],
+		[0.5, 0.15, 1.0, 1.0, 2.0],
+		Color(0.36, 0.92, 0.24, 1.0),
+		0.0, 1, 2.4
+	))
+
+	# 15. Dragon's Breath (Chain/Beam auto-rotating continuous flame beam + 3s Burn)
+	_reg_weapon(_make_weapon(
+		&"dragons_breath", "Dragon's Breath", a.CHAIN_BEAM,
+		16.0, 2.00, 0.70, 1.0, 2.5, 1.2, 2.4, 0, 16.0, false,
+		[s.DAMAGE, s.SIZE, s.DURATION],
+		[4.0, 0.15, 0.2],
+		Color(1.00, 0.42, 0.12, 1.0)
+	))
+
+	# 16. Bananarang (Ricochet piercing boomerang returning to Gladius)
+	_reg_weapon(_make_weapon(
+		&"bananarang", "Bananarang", a.RICOCHET,
+		9.0, 0.80, 1.00, 1.0, 6.0, 2.4, 26.0, 0, 24.0, false,
+		[s.DAMAGE, s.SIZE, s.PROJ_COUNT, s.PROJ_SPEED],
+		[2.0, 0.14, 1.0, 0.10],
+		Color(1.00, 0.90, 0.22, 1.0)
+	))
+
 
 static func _reg_tome(
 	id: StringName,

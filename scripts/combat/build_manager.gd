@@ -7,6 +7,41 @@ const BLP_COSTS: Array[int] = [0, 5, 25, 50, 85, 140, 235]
 const GOLDEN_SHRINE_CHANCE: float = 0.05
 const SUSTAIN_HP_LOSS_THRESHOLD: float = 0.35
 
+const ASCENSION_WEAPON_LVL_REQ: int = 15
+const ASCENSION_TOME_LVL_REQ: int = 5
+const WEAPON_ASCENSIONS: Dictionary = {
+	&"sword": {
+		"tome": &"precision",
+		"title": "Dexecutioner Ascended",
+		"desc": "Wide piercing slash + 3% Execute (2% Max HP vs Bosses)",
+	},
+	&"aura": {
+		"tome": &"size",
+		"title": "Singularity",
+		"desc": "Periodic 2.5s gravity vortex pulls enemies inward",
+	},
+	&"flamewalker": {
+		"tome": &"agility",
+		"title": "Solar Surf",
+		"desc": "+40% trail width at >30 u/s + 3s Burn ignition",
+	},
+	&"poison_flask": {
+		"tome": &"duration",
+		"title": "Plague Miasma",
+		"desc": "Poisoned deaths detonate & spread Poison stacks",
+	},
+	&"aegis": {
+		"tome": &"thorns",
+		"title": "Bulwark Nova",
+		"desc": "Aegis blocks emit 360° 2x-Thorns shockwave & restore 15% Max Shield",
+	},
+	&"revolver": {
+		"tome": &"quantity",
+		"title": "Ricochet Storm",
+		"desc": "Every 4th volley fires a piercing double-bounce fan",
+	},
+}
+
 const SHRINE_STAT_POOL: Array[int] = [
 	BuildTypes.StatId.MAX_HP,
 	BuildTypes.StatId.HP_REGEN,
@@ -99,6 +134,30 @@ func get_tome_level(id: StringName) -> int:
 	return int((tomes[id] as Dictionary)["level"])
 
 
+func is_weapon_ascended(weapon_id: StringName) -> bool:
+	if not weapons.has(weapon_id):
+		return false
+	return bool((weapons[weapon_id] as Dictionary).get("ascended", false))
+
+
+func get_eligible_ascension_ids() -> Array[StringName]:
+	var out: Array[StringName] = []
+	for wid: StringName in weapon_order:
+		if not WEAPON_ASCENSIONS.has(wid):
+			continue
+		var st: Dictionary = weapons[wid]
+		if bool(st.get("ascended", false)):
+			continue
+		if int(st["level"]) < ASCENSION_WEAPON_LVL_REQ:
+			continue
+		var cfg: Dictionary = WEAPON_ASCENSIONS[wid]
+		var req_tome: StringName = cfg["tome"]
+		if get_tome_level(req_tome) < ASCENSION_TOME_LVL_REQ:
+			continue
+		out.append(wid)
+	return out
+
+
 func get_refresh_cost() -> int:
 	return BLP_COSTS[mini(_refresh_uses, BLP_COSTS.size() - 1)]
 
@@ -141,6 +200,8 @@ func _equip_weapon(id: StringName) -> Dictionary:
 		"cooldown_timer": 0.0,
 		"stride_accum": 0.0,
 		"swing_phase": 0.0,
+		"ascended": false,
+		"volley_count": 0,
 	}
 	weapons[id] = state
 	weapon_order.append(id)
@@ -326,7 +387,7 @@ func _build_weapon_offer(wid: StringName, rarity: int, is_new: bool) -> Dictiona
 			stat_rolls.append({
 				"stat_id": stat_id,
 				"value": val,
-				"is_flat_sec": (wid == &"frostwalker" and stat_id == BuildTypes.StatId.DURATION),
+				"is_flat_sec": (stat_id == BuildTypes.StatId.DURATION and (wid == &"frostwalker" or wid == &"poison_flask" or wid == &"dragons_breath")),
 			})
 
 	return {
@@ -380,14 +441,44 @@ func _build_offer_from_cand(cand: Dictionary, forced_rarity: int = -1) -> Dictio
 	return _build_tome_offer(id, rarity, is_new)
 
 
+func _build_ascension_offer(wid: StringName) -> Dictionary:
+	var wdata: WeaponData = BuildCatalog.get_weapon(wid)
+	var cfg: Dictionary = WEAPON_ASCENSIONS[wid]
+	var cur_lvl: int = int((weapons[wid] as Dictionary)["level"])
+	return {
+		"kind": "weapon",
+		"id": wid,
+		"title": "★ %s" % str(cfg["title"]),
+		"is_new": false,
+		"is_ascension": true,
+		"ascension_title": str(cfg["title"]),
+		"ascension_desc": str(cfg["desc"]),
+		"paired_tome": cfg["tome"],
+		"next_level": cur_lvl + 1,
+		"rarity": BuildTypes.Rarity.LEGENDARY,
+		"rarity_name": BuildTypes.get_rarity_name(BuildTypes.Rarity.LEGENDARY),
+		"rarity_color": BuildTypes.get_rarity_color(BuildTypes.Rarity.LEGENDARY),
+		"accent_color": Color(1.0, 0.84, 0.22, 1.0),
+		"rolls": [],
+		"archetype": wdata.archetype if wdata != null else BuildTypes.Archetype.MELEE_ARC,
+	}
+
+
 func _deal_hand(recent_hp_loss_frac: float, exclude_ids: Dictionary) -> Array[Dictionary]:
 	var hand: Array[Dictionary] = []
 	var picked: Dictionary = exclude_ids.duplicate()
 	var need_sustain: bool = recent_hp_loss_frac > SUSTAIN_HP_LOSS_THRESHOLD
 
-	for slot: int in range(3):
+	var asc_ids: Array[StringName] = get_eligible_ascension_ids()
+	if not asc_ids.is_empty():
+		var asc_wid: StringName = asc_ids[0]
+		hand.append(_build_ascension_offer(asc_wid))
+		picked[asc_wid] = true
+
+	var start_slot: int = hand.size()
+	for slot: int in range(start_slot, 3):
 		var cands: Array[Dictionary] = []
-		if slot == 0 and need_sustain:
+		if slot == start_slot and need_sustain:
 			cands = _collect_eligible_candidates(picked, true)
 		if cands.is_empty():
 			cands = _collect_eligible_candidates(picked, false)
@@ -507,6 +598,8 @@ func apply_offer(offer: Dictionary) -> void:
 		else:
 			var st: Dictionary = weapons[wid]
 			var wdata: WeaponData = BuildCatalog.get_weapon(wid)
+			if bool(offer.get("is_ascension", false)):
+				st["ascended"] = true
 			st["level"] = mini(int(st["level"]) + 1, wdata.max_level)
 			var rolls: Array = offer.get("rolls", [])
 			for r_var: Variant in rolls:
@@ -623,12 +716,14 @@ func get_hud_slots_snapshot() -> Dictionary:
 	for wid: StringName in weapon_order:
 		var st: Dictionary = weapons[wid]
 		var wdata: WeaponData = BuildCatalog.get_weapon(wid)
+		var is_asc: bool = bool(st.get("ascended", false))
 		w_slots.append({
 			"id": wid,
-			"name": wdata.display_name,
+			"name": ("★ %s" % wdata.display_name) if is_asc else wdata.display_name,
 			"level": int(st["level"]),
-			"color": wdata.color,
+			"color": Color(1.0, 0.84, 0.22, 1.0) if is_asc else wdata.color,
 			"archetype": wdata.archetype,
+			"ascended": is_asc,
 		})
 	var t_slots: Array[Dictionary] = []
 	for tid: StringName in tome_order:
