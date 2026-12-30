@@ -1,0 +1,18 @@
+{
+  "pine_tree": "res://assets/models/world/nature/Pine_2.gltf",
+  "oak_tree": "res://assets/models/world/nature/CommonTree_2.gltf",
+  "boulder": "res://assets/models/world/nature/Rock_Medium_1.gltf",
+  "bush": "res://assets/models/world/nature/Bush_Common.gltf",
+  "chest": "res://assets/models/world/props/Chest_Wood.gltf",
+  "breakable_pot": "res://assets/models/world/props/Vase_2.gltf",
+  "shrine_charge": "res://assets/models/world/props/BookStand.gltf",
+  "shrine_curse": "res://assets/models/world/props/Cage_Small.gltf",
+  "shrine_greed": "res://assets/models/world/props/Cauldron.gltf",
+  "shrine_moai": "res://assets/models/world/props/Dummy.gltf",
+  "shrine_vendor": "res://assets/models/world/props/Stall_Empty.gltf",
+  "shrine_magnet": "res://assets/models/world/props/CandleStick_Stand.gltf",
+  "shrine_microwave": "res://assets/models/world/props/Anvil_Log.gltf",
+  "watchtower": "res://assets/models/world/rts/Houses_SecondAge_1_Level3.gltf",
+  "fort_wall": "res://assets/models/world/rts/Barracks_FirstAge_Level3.gltf",
+  "ruin_arch": "res://assets/models/world/rts/Archery_FirstAge_Level3.gltf"
+}
