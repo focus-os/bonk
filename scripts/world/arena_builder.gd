@@ -1790,8 +1790,10 @@ func _add_multimesh(
 	var mmi := MultiMeshInstance3D.new()
 	mmi.name = node_name
 	mmi.multimesh = mm
-	mmi.material_override = mat
+	if mat != null and not Ps1PropMeshes.is_gltf_mesh(mesh):
+		mmi.material_override = mat
 	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	mmi.custom_aabb = tight_aabb
 	if vis_range_end > 0.0:
 		mmi.visibility_range_end = vis_range_end

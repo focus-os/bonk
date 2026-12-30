@@ -132,6 +132,10 @@ var _beam_mmi: MultiMeshInstance3D
 var _beam_mm: MultiMesh
 var _rico_mmi: MultiMeshInstance3D
 var _rico_mm: MultiMesh
+var _banana_mmi: MultiMeshInstance3D
+var _banana_mm: MultiMesh
+var _rico_vis_count: int = 0
+var _banana_vis_count: int = 0
 var _spark_mmi: MultiMeshInstance3D
 var _spark_mm: MultiMesh
 
@@ -619,11 +623,18 @@ func _build_multimeshes() -> void:
 	var b_pair: Array = _make_glow_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, glow_mat, 2.0)
 	_beam_mmi = b_pair[0]; _beam_mm = b_pair[1]
 
-	# 6. Ricochet (Bone, Revolver, Bananarang)
+	# 6. Ricochet (Bone, Revolver)
 	var rico_mesh := BoxMesh.new()
 	rico_mesh.size = Vector3(0.24, 0.16, 0.78)
 	var r_pair: Array = _make_mmi("RicochetMultiMesh", rico_mesh, MAX_RICO, _make_unshaded_mat(false, false, false))
 	_rico_mmi = r_pair[0]; _rico_mm = r_pair[1]
+
+	# 6b. Bananarang (curved crescent boomerang)
+	var banana_mat := StandardMaterial3D.new()
+	banana_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	banana_mat.vertex_color_use_as_albedo = true
+	var bn_pair: Array = _make_mmi("BananarangMultiMesh", _build_bananarang_mesh(), MAX_RICO, banana_mat)
+	_banana_mmi = bn_pair[0]; _banana_mm = bn_pair[1]
 
 	# Hit Sparks (MAX_SPARKS = 64)
 	var spark_mesh := SphereMesh.new()
@@ -667,7 +678,7 @@ func _build_aura_visual() -> void:
 func prepare_warmup() -> void:
 	_ensure_initialized()
 	var tiny := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * 0.05), Vector3(0.0, -25.0, 0.0))
-	var mmis: Array[MultiMeshInstance3D] = [_proj_mmi, _melee_mmi, _orbit_mmi, _aoe_mmi, _beam_mmi, _rico_mmi, _spark_mmi]
+	var mmis: Array[MultiMeshInstance3D] = [_proj_mmi, _melee_mmi, _orbit_mmi, _aoe_mmi, _beam_mmi, _rico_mmi, _banana_mmi, _spark_mmi]
 	for mmi: MultiMeshInstance3D in mmis:
 		mmi.multimesh.set_instance_transform(0, tiny)
 		mmi.multimesh.set_instance_color(0, Color.WHITE)
@@ -708,7 +719,11 @@ func _sync_all_visibility() -> void:
 	_orbit_mm.visible_instance_count = _o_count; _orbit_mmi.visible = _o_count > 0
 	_aoe_mm.visible_instance_count = _a_count; _aoe_mmi.visible = _a_count > 0
 	_beam_mm.visible_instance_count = _b_count; _beam_mmi.visible = _b_count > 0
-	_rico_mm.visible_instance_count = _r_count; _rico_mmi.visible = _r_count > 0
+	if _r_count == 0:
+		_rico_vis_count = 0
+		_banana_vis_count = 0
+	_rico_mm.visible_instance_count = _rico_vis_count; _rico_mmi.visible = _rico_vis_count > 0
+	_banana_mm.visible_instance_count = _banana_vis_count; _banana_mmi.visible = _banana_vis_count > 0
 	_spark_mm.visible_instance_count = _s_count; _spark_mmi.visible = _s_count > 0
 
 
@@ -2468,23 +2483,109 @@ func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager,
 		elif py <= TerrainMath.get_height(px, pz) + 0.12:
 			_pop_ricochet(i)
 
+	var rico_vis: int = 0
+	var banana_vis: int = 0
 	for i: int in range(_r_count):
 		var pos := Vector3(_r_pos_x[i], _r_pos_y[i], _r_pos_z[i])
 		var sz: float = _r_size[i]
 		if _r_kind[i] == RICO_KIND_BONE:
 			var b: Basis = Basis(Vector3.UP, _r_spin[i] * 1.15).rotated(Vector3.RIGHT, _r_spin[i] * 0.65).scaled(Vector3.ONE * sz)
-			_rico_mm.set_instance_transform(i, Transform3D(b, pos))
-			_rico_mm.set_instance_color(i, Color(1.0, 0.98, 0.90, 1.0))
+			_rico_mm.set_instance_transform(rico_vis, Transform3D(b, pos))
+			_rico_mm.set_instance_color(rico_vis, Color(1.0, 0.98, 0.90, 1.0))
+			rico_vis += 1
 		elif _r_kind[i] == RICO_KIND_BANANARANG:
-			var bb: Basis = Basis(Vector3.UP, _r_spin[i] * 1.8).scaled(Vector3(1.42 * sz, 0.36 * sz, 0.78 * sz))
-			_rico_mm.set_instance_transform(i, Transform3D(bb, pos))
-			_rico_mm.set_instance_color(i, Color(1.0, 0.94, 0.16, 1.0))
+			var bb: Basis = Basis(Vector3.UP, _r_spin[i] * 1.8).scaled(Vector3.ONE * sz)
+			_banana_mm.set_instance_transform(banana_vis, Transform3D(bb, pos))
+			_banana_mm.set_instance_color(banana_vis, Color.WHITE)
+			banana_vis += 1
 		else:
 			var vel := Vector3(_r_vel_x[i], _r_vel_y[i], _r_vel_z[i])
 			var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
 			var b2: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.46 * sz, 0.46 * sz, 1.95 * sz))
-			_rico_mm.set_instance_transform(i, Transform3D(b2, pos))
-			_rico_mm.set_instance_color(i, Color(1.0, 0.94, 0.56, 1.0))
+			_rico_mm.set_instance_transform(rico_vis, Transform3D(b2, pos))
+			_rico_mm.set_instance_color(rico_vis, Color(1.0, 0.94, 0.56, 1.0))
+			rico_vis += 1
+	_rico_vis_count = rico_vis
+	_banana_vis_count = banana_vis
+	_rico_mm.visible_instance_count = rico_vis
+	_rico_mmi.visible = rico_vis > 0
+	_banana_mm.visible_instance_count = banana_vis
+	_banana_mmi.visible = banana_vis > 0
+
+
+static func _build_bananarang_mesh() -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs: int = 12
+	var radius: float = 0.72
+	var half_span: float = 1.15
+	var center_z_offset: float = 0.58 * radius
+	var rings: Array[Array] = []
+	var ring_cols: Array[Color] = []
+
+	for s: int in range(segs + 1):
+		var t: float = float(s) / float(segs)
+		var u: float = t * 2.0 - 1.0
+		var ang: float = u * half_span
+		var spine := Vector3(sin(ang) * radius, 0.0, cos(ang) * radius - center_z_offset)
+		var radial := Vector3(sin(ang), 0.0, cos(ang))
+		var taper: float = 0.24 + 0.76 * sin(t * PI)
+		var w: float = 0.17 * taper
+		var h: float = 0.085 * (0.35 + 0.65 * sin(t * PI))
+		rings.append([
+			spine + radial * w,
+			spine + Vector3(0.0, h, 0.0),
+			spine - radial * w,
+			spine - Vector3(0.0, h, 0.0),
+		])
+		var col: Color
+		if absf(u) > 0.84:
+			col = Color(0.32, 0.20, 0.06, 1.0)
+		elif absf(u) > 0.66:
+			col = Color(0.95, 0.76, 0.08, 1.0)
+		else:
+			col = Color(1.0, 0.92, 0.16, 1.0)
+		ring_cols.append(col)
+
+	var shade: Array[float] = [1.0, 1.06, 0.90, 0.78]
+	for s: int in range(segs):
+		var r0: Array = rings[s]
+		var r1: Array = rings[s + 1]
+		var c0: Color = ring_cols[s]
+		var c1: Color = ring_cols[s + 1]
+		for k: int in range(4):
+			var nk: int = (k + 1) % 4
+			var a: Vector3 = r0[k] as Vector3
+			var b: Vector3 = r0[nk] as Vector3
+			var c: Vector3 = r1[nk] as Vector3
+			var d: Vector3 = r1[k] as Vector3
+			var ca := Color(c0.r * shade[k], c0.g * shade[k], c0.b * shade[k], 1.0)
+			var cb := Color(c0.r * shade[nk], c0.g * shade[nk], c0.b * shade[nk], 1.0)
+			var cc := Color(c1.r * shade[nk], c1.g * shade[nk], c1.b * shade[nk], 1.0)
+			var cd := Color(c1.r * shade[k], c1.g * shade[k], c1.b * shade[k], 1.0)
+			st.set_color(ca); st.add_vertex(a)
+			st.set_color(cd); st.add_vertex(d)
+			st.set_color(cb); st.add_vertex(b)
+			st.set_color(cb); st.add_vertex(b)
+			st.set_color(cd); st.add_vertex(d)
+			st.set_color(cc); st.add_vertex(c)
+
+	# Cap both tapered tips.
+	var tip0: Vector3 = ((rings[0][0] as Vector3) + (rings[0][2] as Vector3)) * 0.5
+	var tip1: Vector3 = ((rings[segs][0] as Vector3) + (rings[segs][2] as Vector3)) * 0.5
+	var tcol0: Color = ring_cols[0]
+	var tcol1: Color = ring_cols[segs]
+	for k: int in range(4):
+		var nk: int = (k + 1) % 4
+		st.set_color(tcol0); st.add_vertex(tip0)
+		st.set_color(tcol0); st.add_vertex(rings[0][k] as Vector3)
+		st.set_color(tcol0); st.add_vertex(rings[0][nk] as Vector3)
+		st.set_color(tcol1); st.add_vertex(tip1)
+		st.set_color(tcol1); st.add_vertex(rings[segs][nk] as Vector3)
+		st.set_color(tcol1); st.add_vertex(rings[segs][k] as Vector3)
+
+	st.generate_normals()
+	return st.commit()
 
 
 func _find_ricochet_target_dir(origin: Vector3, base: int, boss_mask: int, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> Vector3:

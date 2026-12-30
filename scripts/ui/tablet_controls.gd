@@ -401,6 +401,18 @@ func _ready() -> void:
 	_build_stage_clear_overlay()
 	_build_meta_hub_overlay()
 
+	var hud_theme := Theme.new()
+	var fredoka_font: Font = null
+	if ResourceLoader.exists("res://assets/fonts/Fredoka-SemiBold.ttf"):
+		fredoka_font = load("res://assets/fonts/Fredoka-SemiBold.ttf") as Font
+	elif ResourceLoader.exists("res://assets/fonts/Fredoka-Bold.ttf"):
+		fredoka_font = load("res://assets/fonts/Fredoka-Bold.ttf") as Font
+	if fredoka_font != null:
+		hud_theme.default_font = fredoka_font
+	for child: Node in get_children():
+		if child is Control:
+			(child as Control).theme = hud_theme
+
 	_layout_hud()
 	_update_stats_text()
 	_update_health_visual()
@@ -1896,6 +1908,8 @@ func _build_top_center_hud() -> void:
 	_hp_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_hp_label.add_theme_font_size_override("font_size", 13)
 	_hp_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
+	_hp_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_hp_label.add_theme_constant_override("outline_size", 2)
 	_hp_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 	_hp_label.add_theme_constant_override("shadow_offset_x", 1)
 	_hp_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1930,6 +1944,8 @@ func _build_top_center_hud() -> void:
 	_timer_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_timer_label.add_theme_font_size_override("font_size", 18)
 	_timer_label.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0, 1.0))
+	_timer_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_timer_label.add_theme_constant_override("outline_size", 2)
 	_timer_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_timer_label.add_theme_constant_override("shadow_offset_x", 1)
 	_timer_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1940,6 +1956,8 @@ func _build_top_center_hud() -> void:
 	_gold_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_gold_label.add_theme_font_size_override("font_size", 18)
 	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.32, 1.0))
+	_gold_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_gold_label.add_theme_constant_override("outline_size", 2)
 	_gold_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.03, 0.01, 0.92))
 	_gold_label.add_theme_constant_override("shadow_offset_x", 1)
 	_gold_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1950,6 +1968,8 @@ func _build_top_center_hud() -> void:
 	_chest_cost_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_chest_cost_label.add_theme_font_size_override("font_size", 14)
 	_chest_cost_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.99, 0.95))
+	_chest_cost_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_chest_cost_label.add_theme_constant_override("outline_size", 2)
 	_chest_cost_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_chest_cost_label.add_theme_constant_override("shadow_offset_x", 1)
 	_chest_cost_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1961,6 +1981,8 @@ func _build_top_center_hud() -> void:
 	_kills_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_kills_label.add_theme_font_size_override("font_size", 17)
 	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.97, 0.90, 1.0))
+	_kills_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_kills_label.add_theme_constant_override("outline_size", 2)
 	_kills_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_kills_label.add_theme_constant_override("shadow_offset_x", 1)
 	_kills_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -2023,6 +2045,8 @@ func _build_top_center_hud() -> void:
 	_miniboss_name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_miniboss_name_label.add_theme_font_size_override("font_size", 11)
 	_miniboss_name_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.96, 0.98))
+	_miniboss_name_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	_miniboss_name_label.add_theme_constant_override("outline_size", 2)
 	_miniboss_name_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 	_miniboss_name_label.add_theme_constant_override("shadow_offset_x", 1)
 	_miniboss_name_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -3159,6 +3183,8 @@ func _create_upgrade_card(choice: Dictionary, is_shrine: bool = false, card_idx:
 	title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	title_lbl.add_theme_font_size_override("font_size", 26)
 	title_lbl.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.98))
+	title_lbl.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
+	title_lbl.add_theme_constant_override("outline_size", 2)
 	inner.add_child(title_lbl)
 
 	var desc_lbl := Label.new()

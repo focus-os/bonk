@@ -1063,10 +1063,23 @@ func _on_shrine_buff_selected(buff_id: String) -> void:
 	if not chosen.is_empty():
 		build_manager.apply_offer(chosen)
 		if _active_modal_kind == "moai":
-			controls.show_toast("MOAI: %s" % _format_stat_reward_label(chosen), chosen.get("rarity_color", MapObjectives.EXTRA_COLOR_MOAI), 2.8)
+			controls.show_toast(_format_toast_reward("MOAI", chosen), chosen.get("rarity_color", MapObjectives.EXTRA_COLOR_MOAI), 2.8)
 	_current_shrine_offers.clear()
 	_sync_build_to_world()
 	_resume_after_modal()
+
+
+func _format_toast_reward(prefix: String, offer: Dictionary) -> String:
+	var kind: String = str(offer.get("kind", offer.get("category", "")))
+	if kind == "item" or offer.has("item_id"):
+		var rarity: int = int(offer.get("rarity", BuildTypes.Rarity.COMMON))
+		var rname: String = str(offer.get("rarity_name", BuildTypes.get_rarity_name(rarity)))
+		var item_name: String = str(offer.get("title", ""))
+		if item_name.is_empty():
+			item_name = str(offer.get("display_name", "Item"))
+		var count: int = int(offer.get("next_count", 1))
+		return "%s! [%s] %s (x%d)" % [prefix, rname, item_name, count]
+	return "%s: %s" % [prefix, _format_stat_reward_label(offer)]
 
 
 func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> void:
@@ -1216,7 +1229,7 @@ func _on_vendor_item_selected(card_idx: int) -> void:
 	build_manager.apply_offer(offer)
 	_sync_build_to_world()
 	sfx.play_chest_open()
-	controls.show_toast("BOUGHT: %s" % _format_stat_reward_label(offer), offer.get("rarity_color", MapObjectives.EXTRA_COLOR_SHADY), 2.4)
+	controls.show_toast(_format_toast_reward("BOUGHT", offer), offer.get("rarity_color", MapObjectives.EXTRA_COLOR_SHADY), 2.4)
 	var any_left: bool = false
 	for o: Dictionary in _active_vendor_offers:
 		if not bool(o.get("sold", false)):

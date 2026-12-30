@@ -9,8 +9,183 @@ const TILE_METERS: float = AtlasCells.WORLD_TILE_METERS # 4.0m per 64px tile (16
 const FOLIAGE_TILE_METERS: float = 4.8 # ~13.3 PPM (within 12-16 PPM target)
 const PS1_ATLAS_SHADER_PATH: String = "res://shaders/ps1_atlas_opaque.gdshader"
 
+const GLTF_PINE_TREE: String = "res://assets/models/world/nature/Pine_2.gltf"
+const GLTF_OAK_TREE: String = "res://assets/models/world/nature/CommonTree_2.gltf"
+const GLTF_BOULDER: String = "res://assets/models/world/nature/Rock_Medium_1.gltf"
+const GLTF_BUSH: String = "res://assets/models/world/nature/Bush_Common.gltf"
+const GLTF_BREAKABLE_POT: String = "res://assets/models/world/props/Vase_2.gltf"
+const GLTF_RUIN_ARCH: String = "res://assets/models/world/rts/Archery_FirstAge_Level3.gltf"
+const GLTF_WATCHTOWER: String = "res://assets/models/world/rts/Houses_SecondAge_1_Level3.gltf"
+const GLTF_FORT_WALL: String = "res://assets/models/world/rts/Barracks_FirstAge_Level3.gltf"
+
 static var _cached_material: ShaderMaterial = null
 static var _cached_atlas_tex: Texture2D = null
+static var _gltf_mesh_cache: Dictionary = {}
+
+
+static func is_gltf_mesh(mesh: Mesh) -> bool:
+	return mesh != null and bool(mesh.get_meta(&"is_gltf_mesh", false))
+
+
+static func load_normalized_gltf_mesh(gltf_path: String, target_height: float) -> ArrayMesh:
+	var cache_key: String = "%s|%.4f" % [gltf_path, target_height]
+	if _gltf_mesh_cache.has(cache_key):
+		return _gltf_mesh_cache[cache_key] as ArrayMesh
+	if not ResourceLoader.exists(gltf_path):
+		return null
+	var packed: PackedScene = load(gltf_path) as PackedScene
+	if packed == null:
+		return null
+	var root: Node = packed.instantiate()
+	if root == null:
+		return null
+
+	var entries: Array[Dictionary] = []
+	_collect_gltf_mesh_entries(root, Transform3D.IDENTITY, entries)
+	if entries.is_empty():
+		root.free()
+		return null
+
+	var raw_min := Vector3(INF, INF, INF)
+	var raw_max := Vector3(-INF, -INF, -INF)
+	var has_verts: bool = false
+	for e: Dictionary in entries:
+		var m: Mesh = e["mesh"] as Mesh
+		var s_idx: int = int(e["s_idx"])
+		var xf: Transform3D = e["xf"] as Transform3D
+		var arrays: Array = m.surface_get_arrays(s_idx)
+		if arrays.size() <= Mesh.ARRAY_VERTEX:
+			continue
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		for v: Vector3 in verts:
+			var wp: Vector3 = xf * v
+			raw_min = raw_min.min(wp)
+			raw_max = raw_max.max(wp)
+			has_verts = true
+
+	if not has_verts:
+		root.free()
+		return null
+
+	var raw_size: Vector3 = raw_max - raw_min
+	if raw_size.y <= 0.0001:
+		root.free()
+		return null
+
+	var scale_f: float = target_height / raw_size.y
+	var center_x: float = (raw_min.x + raw_max.x) * 0.5
+	var center_z: float = (raw_min.z + raw_max.z) * 0.5
+	var shift := Vector3(-center_x, -raw_min.y, -center_z)
+	var norm_xf := Transform3D(Basis.from_scale(Vector3.ONE * scale_f), shift * scale_f)
+
+	var mat_cache: Dictionary = {}
+	var buckets: Dictionary = {}
+	var bucket_order: Array[String] = []
+	for e: Dictionary in entries:
+		var m: Mesh = e["mesh"] as Mesh
+		var s_idx: int = int(e["s_idx"])
+		var xf: Transform3D = e["xf"] as Transform3D
+		var orig_mat: Material = e["mat"] as Material
+		var arrays: Array = m.surface_get_arrays(s_idx)
+		var fmt_sig: int = _surface_format_sig(arrays)
+		var orig_id: int = orig_mat.get_instance_id() if orig_mat != null else 0
+		var b_key: String = "%d|%d" % [orig_id, fmt_sig]
+		if not buckets.has(b_key):
+			var prepared_mat: Material = _prepare_gltf_material(orig_mat, mat_cache)
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			buckets[b_key] = {"st": st, "mat": prepared_mat}
+			bucket_order.append(b_key)
+		var bucket_st: SurfaceTool = (buckets[b_key] as Dictionary)["st"] as SurfaceTool
+		bucket_st.append_from(m, s_idx, norm_xf * xf)
+
+	var out_mesh := ArrayMesh.new()
+	for b_key: String in bucket_order:
+		var b: Dictionary = buckets[b_key] as Dictionary
+		var st: SurfaceTool = b["st"] as SurfaceTool
+		var mat: Material = b["mat"] as Material
+		var surf_idx: int = out_mesh.get_surface_count()
+		st.commit(out_mesh)
+		if mat != null and out_mesh.get_surface_count() > surf_idx:
+			out_mesh.surface_set_material(surf_idx, mat)
+
+	root.free()
+	if out_mesh.get_surface_count() == 0:
+		return null
+	out_mesh.set_meta(&"is_gltf_mesh", true)
+	_gltf_mesh_cache[cache_key] = out_mesh
+	return out_mesh
+
+
+static func _collect_gltf_mesh_entries(node: Node, parent_xf: Transform3D, out_entries: Array[Dictionary]) -> void:
+	var cur_xf: Transform3D = parent_xf
+	if node is Node3D:
+		cur_xf = parent_xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi: MeshInstance3D = node as MeshInstance3D
+		if mi.mesh != null:
+			var sc: int = mi.mesh.get_surface_count()
+			for s_idx: int in range(sc):
+				var mat: Material = mi.get_surface_override_material(s_idx)
+				if mat == null:
+					mat = mi.mesh.surface_get_material(s_idx)
+				out_entries.append({
+					"mesh": mi.mesh,
+					"s_idx": s_idx,
+					"xf": cur_xf,
+					"mat": mat,
+				})
+	for child: Node in node.get_children():
+		_collect_gltf_mesh_entries(child, cur_xf, out_entries)
+
+
+static func _surface_format_sig(arrays: Array) -> int:
+	var sig: int = 0
+	if arrays.size() > Mesh.ARRAY_NORMAL and arrays[Mesh.ARRAY_NORMAL] != null:
+		sig |= 1
+	if arrays.size() > Mesh.ARRAY_TANGENT and arrays[Mesh.ARRAY_TANGENT] != null:
+		sig |= 2
+	if arrays.size() > Mesh.ARRAY_COLOR and arrays[Mesh.ARRAY_COLOR] != null:
+		sig |= 4
+	if arrays.size() > Mesh.ARRAY_TEX_UV and arrays[Mesh.ARRAY_TEX_UV] != null:
+		sig |= 8
+	if arrays.size() > Mesh.ARRAY_TEX_UV2 and arrays[Mesh.ARRAY_TEX_UV2] != null:
+		sig |= 16
+	return sig
+
+
+static func _prepare_gltf_material(orig_mat: Material, mat_cache: Dictionary) -> Material:
+	if orig_mat == null:
+		return null
+	var mid: int = orig_mat.get_instance_id()
+	if mat_cache.has(mid):
+		return mat_cache[mid] as Material
+	var mat: Material = orig_mat.duplicate()
+	if mat is BaseMaterial3D:
+		var bm: BaseMaterial3D = mat as BaseMaterial3D
+		bm.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		bm.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+		var mname: String = bm.resource_name.to_lower()
+		var tpath: String = ""
+		if bm.albedo_texture != null:
+			tpath = bm.albedo_texture.resource_path.to_lower()
+		var looks_alpha_masked: bool = (
+			bm.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED
+			or mname.contains("leaf")
+			or mname.contains("leaves")
+			or mname.contains("foliage")
+			or mname.contains("pine")
+			or mname.contains("bush")
+			or tpath.contains("leaf")
+			or tpath.contains("leaves")
+			or tpath.contains("foliage")
+		)
+		if looks_alpha_masked:
+			bm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			bm.alpha_scissor_threshold = 0.5
+			bm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat_cache[mid] = mat
+	return mat
 
 
 static func get_shared_material() -> ShaderMaterial:
@@ -29,9 +204,11 @@ static func get_shared_material() -> ShaderMaterial:
 	return _cached_material
 
 
-# Pine Tree: tapered trunk + 4 tiered 8-sided faceted cones; lower branches start at 3.7m.
-# Single opaque mesh surface (~176 tris, within 140-280 tris).
+# Pine Tree: curated Quaternius glTF scaled to 10.5m height (fallback: procedural PS1 mesh).
 static func build_pine_tree_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_PINE_TREE, 10.5)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -69,9 +246,11 @@ static func build_pine_tree_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Oak Tree: trunk + 2 fork limbs starting at 3.65m + faceted icosphere crown clusters.
-# Single opaque mesh surface (~196 tris, within 140-280 tris).
+# Oak Tree: curated Quaternius glTF scaled to 9.0m height (fallback: procedural PS1 mesh).
 static func build_oak_tree_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_OAK_TREE, 9.0)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -101,8 +280,11 @@ static func build_oak_tree_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Faceted mossy boulder (~54 tris, within 36-84 tris).
+# Faceted mossy boulder: curated Quaternius glTF scaled to 2.6m height (fallback: procedural PS1 mesh).
 static func build_boulder_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_BOULDER, 2.6)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -159,9 +341,11 @@ static func build_boulder_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Bush / Fern Clump: opaque faceted low dome (pass-through, no collider, height <= 1.15m).
-# 2 faceted dome lobes = 48 tris (within 24-64 tris).
+# Bush / Fern Clump: curated Quaternius glTF scaled to 1.05m height (pass-through, no collider).
 static func build_bush_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_BUSH, 1.05)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -171,8 +355,11 @@ static func build_bush_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Breakable Pot: opaque terracotta amphora (7-sided lathe = 49 tris, within 28-56 tris).
+# Breakable Pot: curated Quaternius glTF scaled to 1.0m height (fallback: procedural terracotta amphora).
 static func build_breakable_pot_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_BREAKABLE_POT, 1.0)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -244,8 +431,11 @@ static func build_fence_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Stone Ruin Arch / Gateway: ashlar masonry + base AO (~168 tris, within 120-320 tris).
+# Stone Ruin Arch / Gateway: curated Quaternius glTF scaled to 10.2m height (fallback: procedural ashlar arch).
 static func build_ruin_arch_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_RUIN_ARCH, 10.2)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -270,8 +460,11 @@ static func build_ruin_arch_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Watchtower: ashlar stone + timber landmark with base AO (~480 tris, within 380-650 tris).
+# Watchtower: curated Quaternius glTF scaled to 16.5m height (fallback: procedural tower).
 static func build_watchtower_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_WATCHTOWER, 16.5)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
@@ -323,8 +516,11 @@ static func build_watchtower_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-# Fort Wall L-corner mapped onto opaque RUIN_ASHLAR_STONE.
+# Fort Wall L-corner: curated Quaternius glTF scaled to 5.6m height (fallback: procedural ashlar wall).
 static func build_fort_wall_mesh() -> ArrayMesh:
+	var gltf: ArrayMesh = load_normalized_gltf_mesh(GLTF_FORT_WALL, 5.6)
+	if gltf != null:
+		return gltf
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 
