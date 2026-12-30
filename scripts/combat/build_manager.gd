@@ -69,6 +69,8 @@ var max_weapon_slots: int = 4
 var max_tome_slots: int = 4
 
 var stats: PlayerStatsCache = PlayerStatsCache.new()
+var _item_bus: ItemTriggerBus = ItemTriggerBus.new()
+var _item_counts: PackedInt32Array = PackedInt32Array()
 var weapon_order: Array[StringName] = []
 var weapons: Dictionary = {} # StringName -> Dictionary (runtime state)
 var tome_order: Array[StringName] = []
@@ -80,20 +82,41 @@ var _current_offers: Array[Dictionary] = []
 var _last_hand_ids: Dictionary = {}     # StringName -> true
 var _last_hand_all_common: bool = false
 
+var _chests_opened: int = 0
+var _enemies_killed: int = 0
+var _dyn_speed_bucket: int = 0
+var _dyn_airborne: bool = false
+var _dyn_poisoned_count: int = 0
+var _dyn_wax_rail_active: bool = false
+var _dyn_phantom_active: bool = false
+var _phantom_next_hit_mult: float = 1.0
+
 var _refresh_uses: int = 0
 var _banish_uses: int = 0
 var _skip_uses: int = 0
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
+const GOLDEN_MOAI_CHANCE: float = 0.08
+const TURBO_SKATES_BASE_SPEED: float = 10.5
+const TURBO_SKATES_FULL_SPAN: float = 18.0
+const DEMONIC_SOUL_STACK_CAP_PER_COPY: int = 1000
+
 
 func _init() -> void:
 	BuildCatalog.ensure_initialized()
+	_item_counts.resize(ItemTriggerBus.ITEM_COUNT)
+	_item_counts.fill(0)
 	_rng.randomize()
 	reset_run()
 
 
 func set_seed(seed_value: int) -> void:
 	_rng.seed = seed_value
+	_item_bus.set_seed(seed_value)
+
+
+func get_item_bus() -> ItemTriggerBus:
+	return _item_bus
 
 
 func reset_run() -> void:
@@ -106,6 +129,16 @@ func reset_run() -> void:
 	_current_offers.clear()
 	_last_hand_ids.clear()
 	_last_hand_all_common = false
+	_item_counts.fill(0)
+	_item_bus.reset()
+	_chests_opened = 0
+	_enemies_killed = 0
+	_dyn_speed_bucket = 0
+	_dyn_airborne = false
+	_dyn_poisoned_count = 0
+	_dyn_wax_rail_active = false
+	_dyn_phantom_active = false
+	_phantom_next_hit_mult = 1.0
 	_refresh_uses = 0
 	_banish_uses = 0
 	_skip_uses = 0
@@ -229,6 +262,215 @@ func _equip_tome(id: StringName, initial_value: float) -> Dictionary:
 	return state
 
 
+func add_item(item_id: int, count: int = 1) -> int:
+	if item_id < 0 or item_id >= ItemTriggerBus.ITEM_COUNT or count <= 0:
+		return 0
+	var data: ItemData = BuildCatalog.get_item(item_id)
+	var prev: int = _item_counts[item_id]
+	var next: int = prev + count
+	if data != null and data.stack_cap > 0:
+		next = mini(next, data.stack_cap)
+	if next == prev:
+		return prev
+	_item_counts[item_id] = next
+	_item_bus.set_item_count(item_id, next)
+	sync_stats()
+	build_changed.emit()
+	return next
+
+
+func remove_item(item_id: int, count: int = 1) -> int:
+	if item_id < 0 or item_id >= ItemTriggerBus.ITEM_COUNT or count <= 0:
+		return 0
+	var prev: int = _item_counts[item_id]
+	var next: int = maxi(prev - count, 0)
+	if next == prev:
+		return prev
+	_item_counts[item_id] = next
+	_item_bus.set_item_count(item_id, next)
+	sync_stats()
+	build_changed.emit()
+	return next
+
+
+func get_item_count(item_id: int) -> int:
+	if item_id < 0 or item_id >= ItemTriggerBus.ITEM_COUNT:
+		return 0
+	return _item_counts[item_id]
+
+
+func get_owned_items_snapshot() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for id: int in range(ItemTriggerBus.ITEM_COUNT):
+		var c: int = _item_counts[id]
+		if c <= 0:
+			continue
+		var data: ItemData = BuildCatalog.get_item(id)
+		if data == null:
+			continue
+		out.append({
+			"id": data.id,
+			"item_key": data.item_key,
+			"display_name": String(data.display_name),
+			"short_tag": data.short_tag,
+			"description": data.description,
+			"rarity": int(data.rarity),
+			"rarity_name": BuildTypes.get_rarity_name(int(data.rarity)),
+			"rarity_color": BuildTypes.get_rarity_color(int(data.rarity)),
+			"hook": int(data.hook),
+			"count": c,
+		})
+	return out
+
+
+func get_key_free_chest_chance() -> float:
+	var n: int = _item_counts[ItemTriggerBus.ITEM_KEY]
+	if n <= 0:
+		return 0.0
+	var fn: float = float(n)
+	return (0.10 * fn) / (0.10 * fn + 1.0)
+
+
+func get_wrench_multipliers() -> Dictionary:
+	var n: int = _item_counts[ItemTriggerBus.ITEM_WRENCH]
+	var fn: float = float(n)
+	return {
+		"charge_speed_mult": 1.0 + 0.04 * fn,
+		"reward_mult": 1.0 + 0.075 * fn,
+	}
+
+
+func record_chest_opened() -> void:
+	_chests_opened += 1
+	if _item_counts[ItemTriggerBus.ITEM_CREDIT_CARD_RED] > 0:
+		sync_stats()
+		build_changed.emit()
+
+
+func record_enemy_kill() -> void:
+	_enemies_killed += 1
+	var ds_n: int = _item_counts[ItemTriggerBus.ITEM_DEMONIC_SOUL]
+	if ds_n > 0 and _enemies_killed <= DEMONIC_SOUL_STACK_CAP_PER_COPY * ds_n:
+		sync_stats()
+
+
+func activate_phantom_shroud(dmg_mult: float) -> void:
+	_phantom_next_hit_mult = maxf(_phantom_next_hit_mult, dmg_mult)
+	if not _dyn_phantom_active:
+		_dyn_phantom_active = true
+		sync_stats()
+
+
+func get_phantom_next_hit_mult() -> float:
+	return _phantom_next_hit_mult
+
+
+func consume_phantom_next_hit() -> float:
+	var m: float = _phantom_next_hit_mult
+	_phantom_next_hit_mult = 1.0
+	return m
+
+
+func update_dynamic_combat_state(
+	horiz_speed: float,
+	is_airborne: bool,
+	poisoned_count: int,
+	wax_rail_timer: float,
+	phantom_buff_timer: float
+) -> void:
+	var dirty: bool = false
+
+	if _item_counts[ItemTriggerBus.ITEM_TURBO_SKATES] > 0:
+		var t_spd: float = clampf((horiz_speed - TURBO_SKATES_BASE_SPEED) / TURBO_SKATES_FULL_SPAN, 0.0, 1.0)
+		var bucket: int = int(roundf(t_spd * 20.0))
+		if bucket != _dyn_speed_bucket:
+			_dyn_speed_bucket = bucket
+			dirty = true
+	elif _dyn_speed_bucket != 0:
+		_dyn_speed_bucket = 0
+		dirty = true
+
+	var air_state: bool = is_airborne if _item_counts[ItemTriggerBus.ITEM_SCARF] > 0 else false
+	if air_state != _dyn_airborne:
+		_dyn_airborne = air_state
+		dirty = true
+
+	var psn_state: int = maxi(poisoned_count, 0) if _item_counts[ItemTriggerBus.ITEM_GAS_MASK] > 0 else 0
+	if psn_state != _dyn_poisoned_count:
+		_dyn_poisoned_count = psn_state
+		dirty = true
+
+	var wax_state: bool = (wax_rail_timer > 0.0) if _item_counts[ItemTriggerBus.ITEM_WAX_RAIL] > 0 else false
+	if wax_state != _dyn_wax_rail_active:
+		_dyn_wax_rail_active = wax_state
+		dirty = true
+
+	var ph_state: bool = (phantom_buff_timer > 0.0) if _item_counts[ItemTriggerBus.ITEM_PHANTOM_SHROUD] > 0 else false
+	if ph_state != _dyn_phantom_active:
+		_dyn_phantom_active = ph_state
+		if not ph_state:
+			_phantom_next_hit_mult = 1.0
+		dirty = true
+
+	if dirty:
+		sync_stats()
+
+
+func _apply_item_static_and_dynamic_mods() -> void:
+	var s := BuildTypes.StatId
+	var m := BuildTypes.ModType
+	var c: PackedInt32Array = _item_counts
+
+	if c[0] > 0: stats.add_modifier(s.DAMAGE, m.FLAT, 0.10 * float(c[0]))             # Gym Sauce
+	if c[1] > 0: stats.add_modifier(s.ATTACK_SPEED, m.ADDITION, 0.08 * float(c[1]))   # Battery
+	if c[2] > 0: stats.add_modifier(s.CRIT_CHANCE, m.FLAT, 0.10 * float(c[2]))        # Forbidden Juice
+	if c[3] > 0: stats.add_modifier(s.MAX_HP, m.FLAT, 25.0 * float(c[3]))             # Oats
+	if c[4] > 0: stats.add_modifier(s.HP_REGEN, m.FLAT, 45.0 * float(c[4]))           # Medkit
+	if c[5] > 0: stats.add_modifier(s.EVASION, m.FLAT, 0.15 * float(c[5]))            # Slippery Ring
+	if c[6] > 0: stats.add_modifier(s.MOVE_SPEED, m.ADDITION, 0.15 * float(c[6]))     # Turbo Socks
+	if c[7] > 0: stats.add_modifier(s.LUCK, m.FLAT, 0.10 * float(c[7]))               # Clover
+	if c[8] > 0: stats.add_modifier(s.XP_GAIN, m.ADDITION, 0.08 * float(c[8]))        # Time Bracelet
+	if c[11] > 0: stats.add_modifier(s.PROJ_COUNT, m.FLAT, 1.0 * float(c[11]))        # Backpack
+	if c[12] > 0 and _chests_opened > 0:
+		stats.add_modifier(s.DAMAGE, m.ADDITION, 0.025 * float(_chests_opened) * float(c[12])) # Credit Card (Red)
+	if c[13] > 0: stats.add_modifier(s.ARMOR, m.FLAT, 0.10 * float(c[13]))            # Spiky Shield (armor part)
+	if c[14] > 0: stats.add_modifier(s.MAX_HP, m.FLAT, 10.0 * float(c[14]))           # Beefy Ring (HP part)
+
+	# Secondary passive stat bonuses on hooked items
+	if c[27] > 0: stats.add_modifier(s.CRIT_CHANCE, m.FLAT, 0.01 * float(c[27]))      # Demon Blade
+	if c[28] > 0: stats.add_modifier(s.CRIT_CHANCE, m.FLAT, 0.02 * float(c[28]))      # Grandma's Secret Tonic
+	if c[29] > 0: stats.add_modifier(s.CRIT_CHANCE, m.FLAT, 0.15 * float(c[29]))      # Giant Fork
+	if c[32] > 0 and _enemies_killed > 0:
+		var ds_stacks: int = mini(_enemies_killed, DEMONIC_SOUL_STACK_CAP_PER_COPY * c[32])
+		stats.add_modifier(s.DAMAGE, m.ADDITION, 0.001 * float(ds_stacks))            # Demonic Soul
+	if c[34] > 0:
+		stats.add_modifier(s.EXTRA_JUMPS, m.FLAT, 1.0 * float(c[34]))                 # Feathers
+		stats.add_modifier(s.JUMP_HEIGHT, m.ADDITION, 0.15 * float(c[34]))
+	if c[36] > 0 and _dyn_wax_rail_active:
+		stats.add_modifier(s.ARMOR, m.FLAT, 0.25 * float(c[36]))                      # Wax Rail
+		stats.add_modifier(s.CRIT_CHANCE, m.FLAT, 0.12 * float(c[36]))
+	if c[37] > 0 and _dyn_speed_bucket > 0:
+		var spd_frac: float = float(_dyn_speed_bucket) * 0.05
+		stats.add_modifier(s.ATTACK_SPEED, m.ADDITION, 0.40 * spd_frac * float(c[37])) # Turbo Skates
+	if c[38] > 0 and _dyn_airborne:
+		stats.add_modifier(s.DAMAGE, m.ADDITION, 0.50 * float(c[38]))                 # Scarf
+	if c[41] > 0:
+		stats.add_modifier(s.EVASION, m.FLAT, 0.05 * float(c[41]))                    # Phantom Shroud
+		if _dyn_phantom_active:
+			stats.add_modifier(s.MOVE_SPEED, m.ADDITION, 0.35)
+	if c[42] > 0: stats.add_modifier(s.THORNS, m.FLAT, 20.0 * float(c[42]))           # Quin's Mask
+	if c[43] > 0 and _dyn_poisoned_count > 0:
+		var gm_n: float = float(c[43])
+		var raw_bonus: float = 0.005 * float(_dyn_poisoned_count)
+		stats.add_modifier(s.ARMOR, m.FLAT, minf(0.40 * gm_n, raw_bonus))             # Gas Mask
+		stats.add_modifier(s.OVERHEAL, m.FLAT, minf(0.25 * gm_n, raw_bonus))
+	if c[44] > 0:
+		var hb_n: float = float(c[44])
+		stats.add_modifier(s.MAX_HP, m.FLAT, 100.0 * hb_n)                            # Holy Book
+		stats.add_modifier(s.HP_REGEN, m.FLAT, 50.0 * hb_n)
+		stats.add_modifier(s.OVERHEAL, m.FLAT, 0.25 * hb_n)
+
+
 func sync_stats() -> void:
 	stats.clear_modifiers()
 	for tid: StringName in tome_order:
@@ -236,7 +478,25 @@ func sync_stats() -> void:
 		stats.add_modifier(int(st["stat_id"]), int(st["mod_type"]), float(st["accum_value"]))
 	for mod: Dictionary in _bonus_mods:
 		stats.add_modifier(int(mod["stat_id"]), int(mod["mod_type"]), float(mod["value"]))
+	_apply_item_static_and_dynamic_mods()
 	stats.recompute_if_dirty()
+
+	# Pass 2: derived cross-stat items (Spiky Shield Thorns & Beefy Ring Damage).
+	var pass2_dirty: bool = false
+	var spiky_n: int = _item_counts[ItemTriggerBus.ITEM_SPIKY_SHIELD]
+	if spiky_n > 0:
+		var raw_a: float = maxf(stats.get_stat(BuildTypes.StatId.ARMOR), 0.0)
+		if raw_a > 0.0:
+			stats.add_modifier(BuildTypes.StatId.THORNS, BuildTypes.ModType.FLAT, 200.0 * raw_a * float(spiky_n))
+			pass2_dirty = true
+	var beefy_n: int = _item_counts[ItemTriggerBus.ITEM_BEEFY_RING]
+	if beefy_n > 0:
+		var pool_hp: float = maxf(stats.get_stat(BuildTypes.StatId.MAX_HP) + stats.get_stat(BuildTypes.StatId.SHIELD), 0.0)
+		if pool_hp > 0.0:
+			stats.add_modifier(BuildTypes.StatId.DAMAGE, BuildTypes.ModType.ADDITION, 0.002 * pool_hp * float(beefy_n))
+			pass2_dirty = true
+	if pass2_dirty:
+		stats.recompute_if_dirty()
 
 
 func add_permanent_stat_mod(stat_id: int, mod_type: int, value: float) -> void:
@@ -632,6 +892,15 @@ func apply_offer(offer: Dictionary) -> void:
 		var tid: StringName = offer["id"]
 		_equip_tome(tid, float(offer.get("value", 0.0)))
 		sync_stats()
+	elif kind == "item":
+		var iid: int = int(offer.get("item_id", -1))
+		if iid < 0:
+			var idata: ItemData = BuildCatalog.get_item_by_key(offer.get("id", &""))
+			if idata != null:
+				iid = idata.id
+		if iid >= 0:
+			add_item(iid, 1)
+		return
 	elif kind == "stat" or kind == "shrine" or kind == "chest":
 		add_permanent_stat_mod(
 			int(offer["stat_id"]),
@@ -686,9 +955,57 @@ func _make_stat_offer(stat_id: int, rarity: int, kind: String) -> Dictionary:
 	}
 
 
+func _make_item_offer(item: ItemData) -> Dictionary:
+	var rar: int = int(item.rarity)
+	var rcol: Color = BuildTypes.get_rarity_color(rar)
+	var owned: int = _item_counts[item.id]
+	return {
+		"kind": "item",
+		"id": item.item_key,
+		"item_id": item.id,
+		"title": String(item.display_name),
+		"short_tag": item.short_tag,
+		"description": item.description,
+		"rarity": rar,
+		"rarity_name": BuildTypes.get_rarity_name(rar),
+		"rarity_color": rcol,
+		"accent_color": rcol,
+		"is_new": owned == 0,
+		"next_count": owned + 1,
+		"hook": int(item.hook),
+		"value": 1.0,
+	}
+
+
+func _pick_available_item_for_rarity(target_rarity: int, exclude_ids: Dictionary) -> ItemData:
+	var r_start: int = clampi(target_rarity, 0, 4)
+	# Try exact tier first, then adjacent lower, then higher tiers if capped/excluded.
+	var order: Array[int] = [r_start]
+	for d: int in range(1, 5):
+		if r_start - d >= 0:
+			order.append(r_start - d)
+		if r_start + d <= 4:
+			order.append(r_start + d)
+
+	for rar: int in order:
+		var bucket: Array[ItemData] = BuildCatalog.get_items_by_rarity(rar)
+		var avail: Array[ItemData] = []
+		for item: ItemData in bucket:
+			if exclude_ids.has(item.id):
+				continue
+			if item.stack_cap > 0 and _item_counts[item.id] >= item.stack_cap:
+				continue
+			avail.append(item)
+		if not avail.is_empty():
+			return avail[_rng.randi_range(0, avail.size() - 1)]
+	return BuildCatalog.get_item(0)
+
+
 func roll_shrine_offers() -> Array[Dictionary]:
 	var is_golden: bool = _rng.randf() < GOLDEN_SHRINE_CHANCE
 	var luck_pct: float = stats.get_luck_pct()
+	var wrench: Dictionary = get_wrench_multipliers()
+	var reward_mult: float = float(wrench["reward_mult"])
 	var pool: Array[int] = SHRINE_STAT_POOL.duplicate()
 	var out: Array[Dictionary] = []
 	for _i: int in range(mini(3, pool.size())):
@@ -697,6 +1014,8 @@ func roll_shrine_offers() -> Array[Dictionary]:
 		pool.remove_at(pick)
 		var rarity: int = BuildTypes.Rarity.LEGENDARY if is_golden else BuildCatalog.roll_rarity(luck_pct, false, _rng)
 		var offer: Dictionary = _make_stat_offer(sid, rarity, "shrine")
+		if reward_mult > 1.0:
+			offer["value"] = _round2(float(offer["value"]) * reward_mult)
 		offer["is_golden_shrine"] = is_golden
 		out.append(offer)
 	return out
@@ -705,10 +1024,46 @@ func roll_shrine_offers() -> Array[Dictionary]:
 func roll_chest_reward() -> Dictionary:
 	var luck_pct: float = stats.get_luck_pct()
 	var rarity: int = BuildCatalog.roll_rarity(luck_pct, true, _rng)
+	var item: ItemData = _pick_available_item_for_rarity(rarity, {})
+	if item != null:
+		return _make_item_offer(item)
 	var sid: int = SHRINE_STAT_POOL[_rng.randi_range(0, SHRINE_STAT_POOL.size() - 1)]
 	var offer: Dictionary = _make_stat_offer(sid, rarity, "chest")
 	offer["value"] = _round2(float(offer["value"]) * 1.25)
 	return offer
+
+
+func roll_moai_offers() -> Array[Dictionary]:
+	var is_golden: bool = _rng.randf() < GOLDEN_MOAI_CHANCE
+	var luck_pct: float = stats.get_luck_pct()
+	var exclude: Dictionary = {}
+	var out: Array[Dictionary] = []
+	for _i: int in range(3):
+		var rar: int = BuildTypes.Rarity.LEGENDARY if is_golden else BuildCatalog.roll_rarity(luck_pct, true, _rng)
+		var item: ItemData = _pick_available_item_for_rarity(rar, exclude)
+		if item == null:
+			continue
+		exclude[item.id] = true
+		var offer: Dictionary = _make_item_offer(item)
+		offer["is_golden_moai"] = is_golden
+		out.append(offer)
+	return out
+
+
+func roll_shady_guy_offers(vendor_rarity: int) -> Array[Dictionary]:
+	var half_luck: float = stats.get_luck_pct() * 0.5
+	var clamped_vendor: int = clampi(vendor_rarity, 0, 4)
+	var exclude: Dictionary = {}
+	var out: Array[Dictionary] = []
+	for _i: int in range(3):
+		var rolled: int = BuildCatalog.roll_rarity(half_luck, true, _rng)
+		var final_rar: int = maxi(rolled, clamped_vendor)
+		var item: ItemData = _pick_available_item_for_rarity(final_rar, exclude)
+		if item == null:
+			continue
+		exclude[item.id] = true
+		out.append(_make_item_offer(item))
+	return out
 
 
 func get_hud_slots_snapshot() -> Dictionary:

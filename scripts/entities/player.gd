@@ -17,6 +17,7 @@ signal shield_broken()
 signal overheal_changed(current_overheal: float, max_overheal: float)
 signal player_evaded()
 signal player_thorns_triggered(damage: float)
+signal wax_rail_triggered(duration_sec: float)
 
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
@@ -163,6 +164,12 @@ var _hp_loss_buckets: PackedFloat32Array = PackedFloat32Array()
 var _hp_loss_bucket_idx: int = 0
 var _hp_loss_bucket_timer: float = 0.0
 var _hp_loss_total: float = 0.0
+var _feathers_jump_speed_boost: float = 0.0
+var _last_tracked_pos: Vector3 = Vector3.ZERO
+var _has_tracked_pos: bool = false
+var _moved_dist_window: float = 0.0
+var _healed_window: float = 0.0
+var _was_slide_jumping_from_ramp: bool = false
 var level: int = 1
 var player_base_damage: float = BASE_PLAYER_DAMAGE + 1.0
 var _evasion_rng := RandomNumberGenerator.new()
@@ -481,7 +488,7 @@ func apply_max_hp_bonus(bonus: float) -> void:
 	hp_changed.emit(hp, max_hp)
 
 
-func sync_from_stats_cache(stats: PlayerStatsCache) -> void:
+func sync_from_stats_cache(stats: PlayerStatsCache, feathers_copies: int = -1) -> void:
 	if stats == null:
 		return
 	stats.recompute_if_dirty()
@@ -516,6 +523,8 @@ func sync_from_stats_cache(stats: PlayerStatsCache) -> void:
 	move_speed_mult = maxf(stats.get_stat(BuildTypes.StatId.MOVE_SPEED), 0.1)
 	extra_jumps = maxi(0, int(floor(stats.get_stat(BuildTypes.StatId.EXTRA_JUMPS))))
 	max_jumps = MAX_JUMPS + extra_jumps
+	if feathers_copies >= 0:
+		_feathers_jump_speed_boost = 2.2 * float(feathers_copies)
 	jump_height_mult = maxf(1.0 + stats.get_stat(BuildTypes.StatId.JUMP_HEIGHT), 0.25)
 	jump_power_mult = jump_height_mult
 	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS * maxf(stats.get_stat(BuildTypes.StatId.PICKUP_RANGE), 0.1)
@@ -523,10 +532,33 @@ func sync_from_stats_cache(stats: PlayerStatsCache) -> void:
 	player_base_damage = stats.player_base_damage
 
 
+func set_feathers_copies(count: int) -> void:
+	_feathers_jump_speed_boost = 2.2 * float(maxi(count, 0))
+
+
+func is_airborne() -> bool:
+	return not _grounded
+
+
+func get_and_reset_moved_distance() -> float:
+	var d: float = _moved_dist_window
+	_moved_dist_window = 0.0
+	return d
+
+
+func get_and_reset_healed_window() -> float:
+	var h: float = _healed_window
+	_healed_window = 0.0
+	return h
+
+
 func on_level_up(new_level: int) -> void:
 	level = maxi(new_level, 1)
+	var prev_hp: float = hp
 	var micro_heal: float = max_hp * 0.10
 	hp = minf(hp + micro_heal, max_hp)
+	if hp > prev_hp:
+		_healed_window += hp - prev_hp
 	player_base_damage = BASE_PLAYER_DAMAGE + float(level)
 	hp_changed.emit(hp, max_hp)
 
@@ -538,6 +570,7 @@ func heal_hp(amount: float, allow_overheal: bool = false) -> void:
 	var missing: float = maxf(max_hp - hp, 0.0)
 	var to_hp: float = minf(amount, missing)
 	hp += to_hp
+	var actual_healed: float = hp - prev_hp
 	var leftover: float = amount - to_hp
 	if hp > prev_hp:
 		hp_changed.emit(hp, max_hp)
@@ -545,7 +578,10 @@ func heal_hp(amount: float, allow_overheal: bool = false) -> void:
 		var prev_oh: float = overheal
 		overheal = minf(overheal + leftover, overheal_max)
 		if overheal > prev_oh:
+			actual_healed += overheal - prev_oh
 			overheal_changed.emit(overheal, overheal_max)
+	if actual_healed > 0.0:
+		_healed_window += actual_healed
 
 
 func get_shield() -> float:
@@ -606,6 +642,7 @@ func _step_sustain(dt: float) -> void:
 			var tick_heal: float = minf(_hp_regen_accum, max_hp - hp)
 			_hp_regen_accum -= tick_heal
 			hp = minf(hp + tick_heal, max_hp)
+			_healed_window += tick_heal
 			hp_changed.emit(hp, max_hp)
 	else:
 		_hp_regen_accum = 0.0
@@ -756,6 +793,12 @@ func reset_player() -> void:
 	_hp_loss_bucket_idx = 0
 	_hp_loss_bucket_timer = 0.0
 	_hp_loss_total = 0.0
+	_feathers_jump_speed_boost = 0.0
+	_has_tracked_pos = false
+	_last_tracked_pos = global_position
+	_moved_dist_window = 0.0
+	_healed_window = 0.0
+	_was_slide_jumping_from_ramp = false
 	shield_recharge_delay = SHIELD_RECHARGE_DELAY
 	_shield_delay_timer = 0.0
 	hp_regen_per_min = BASE_HP_REGEN_PER_MIN
@@ -1271,6 +1314,7 @@ func _physics_process(delta: float) -> void:
 		if _coyote_timer > 0.0:
 			var was_sliding: bool = _is_sliding or was_sliding_prev or _slide_exit_grace_timer > 0.0
 			var is_bhop: bool = was_sliding or _bhop_grace_timer > 0.0
+			_was_slide_jumping_from_ramp = is_bhop and normal.y < 0.996
 			_velocity.y = JUMP_IMPULSE * jump_power_mult * (SLIDE_JUMP_BOOST if was_sliding else 1.0)
 			if is_bhop:
 				_bhop_chain_count += 1
@@ -1278,7 +1322,7 @@ func _physics_process(delta: float) -> void:
 					_cam_juice.trigger_bhop_kick()
 				var cur_spd: float = _horiz_vel.length()
 				var base_hop_spd: float = maxf(cur_spd, effective_base_speed)
-				var boosted_spd: float = base_hop_spd * BHOP_BOOST_MULT
+				var boosted_spd: float = base_hop_spd * BHOP_BOOST_MULT + _feathers_jump_speed_boost
 				if boosted_spd > soft_cap:
 					boosted_spd = lerpf(soft_cap, minf(boosted_spd, hard_cap), 0.35)
 				var hop_dir: Vector2
@@ -1301,6 +1345,18 @@ func _physics_process(delta: float) -> void:
 					)
 			else:
 				_bhop_chain_count = 0
+				if _feathers_jump_speed_boost > 0.0:
+					var f_dir: Vector2 = move_dir_2d
+					if f_dir.length_squared() < 0.001:
+						if _horiz_vel.length_squared() > 0.25:
+							f_dir = _horiz_vel.normalized()
+						else:
+							var ff: Vector3 = get_facing_direction()
+							f_dir = Vector2(ff.x, ff.z)
+					var f_spd: float = minf(_horiz_vel.length() + _feathers_jump_speed_boost, hard_cap)
+					_horiz_vel = f_dir.normalized() * f_spd
+					_velocity.x = _horiz_vel.x
+					_velocity.z = _horiz_vel.y
 			_grounded = false
 			_just_jumped = true
 			_is_sliding = false
@@ -1325,7 +1381,7 @@ func _physics_process(delta: float) -> void:
 					var f: Vector3 = get_facing_direction()
 					kick_dir = Vector2(f.x, f.z)
 			var cur_air_spd: float = _horiz_vel.length()
-			var boosted_spd: float = maxf(cur_air_spd + DOUBLE_JUMP_SPEED_KICK, effective_base_speed * 1.05)
+			var boosted_spd: float = maxf(cur_air_spd + DOUBLE_JUMP_SPEED_KICK + _feathers_jump_speed_boost, effective_base_speed * 1.05)
 			if boosted_spd > soft_cap:
 				boosted_spd = minf(boosted_spd, hard_cap)
 			_horiz_vel = kick_dir.normalized() * boosted_spd
@@ -1477,6 +1533,19 @@ func _physics_process(delta: float) -> void:
 
 	next_pos = _apply_terrain_ceiling_guard(next_pos)
 	global_position = next_pos
+	if _has_tracked_pos:
+		var mdx: float = next_pos.x - _last_tracked_pos.x
+		var mdz: float = next_pos.z - _last_tracked_pos.z
+		var step_dist: float = sqrt(mdx * mdx + mdz * mdz)
+		if step_dist > 0.0 and step_dist < 20.0:
+			_moved_dist_window += step_dist
+	_last_tracked_pos = next_pos
+	_has_tracked_pos = true
+
+	if did_land:
+		if (_is_sliding or _slide_sticky_armed or _was_slide_jumping_from_ramp) and final_horiz_spd > 24.0 and (next_normal.y < 0.996 or _was_slide_jumping_from_ramp):
+			wax_rail_triggered.emit(2.5)
+		_was_slide_jumping_from_ramp = false
 
 	# Emit lightweight cyan wind/speed streaks & high-speed bhop landing dust above 1.35x BASE_SPEED, sliding, or > 28 u/s.
 	var speed_ratio: float = final_horiz_spd / maxf(effective_base_speed, 0.01)
