@@ -415,9 +415,44 @@ func _make_unshaded_mat(alpha: bool = false, double_sided: bool = false, additiv
 	return mat
 
 
+const MAX_DB_BEAMS: int = 6
+const DB_MAX_VIS_WIDTH: float = 2.2
+const DB_MAX_VIS_LENGTH: float = 14.0
+const DB_BEAM_HOVER_Y: float = 0.35
+const MAX_VIS_AOE: int = 10
+
+
 func _make_weapon_glow_mat() -> ShaderMaterial:
 	var mat := ShaderMaterial.new()
 	mat.shader = preload("res://shaders/weapon_glow.gdshader")
+	return mat
+
+
+func _make_weapon_beam_mat() -> ShaderMaterial:
+	var sh := Shader.new()
+	sh.code = """shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, cull_back;
+
+varying float v_fade;
+
+void vertex() {
+	v_fade = clamp(INSTANCE_CUSTOM.g, 0.0, 1.0);
+}
+
+void fragment() {
+	float c_alpha = clamp(v_fade * COLOR.a, 0.0, 1.0);
+	float edge_dist = abs(UV.x * 2.0 - 1.0);
+	float tip_fade = (1.0 - smoothstep(0.72, 1.0, UV.y)) * smoothstep(0.0, 0.08, UV.y);
+	float flick = 0.88 + 0.12 * sin(TIME * 28.0 - UV.y * 14.0);
+	float core_mask = (1.0 - smoothstep(0.08, 0.42, edge_dist)) * (1.0 - smoothstep(0.55, 0.95, UV.y));
+	float shape_alpha = (1.0 - smoothstep(0.42, 1.0, edge_dist)) * tip_fade * flick;
+	vec3 final_rgb = mix(COLOR.rgb * 1.18, vec3(1.0), core_mask);
+	ALBEDO = final_rgb;
+	ALPHA = clamp(shape_alpha * c_alpha, 0.0, 1.0);
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
 	return mat
 
 
@@ -523,26 +558,26 @@ func _build_ground_ring_mesh() -> ArrayMesh:
 func _build_beam_prism_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs: int = 8
-	var r: float = 0.5
 	var col_w := Color(1.0, 1.0, 1.0, 1.0)
-	for i: int in range(segs):
-		var u0: float = float(i) / float(segs)
-		var u1: float = float(i + 1) / float(segs)
-		var a0: float = u0 * TAU
-		var a1: float = u1 * TAU
-		var n0 := Vector3(cos(a0), sin(a0), 0.0)
-		var n1 := Vector3(cos(a1), sin(a1), 0.0)
-		var p00 := Vector3(n0.x * r, n0.y * r, 0.0)
-		var p10 := Vector3(n1.x * r, n1.y * r, 0.0)
-		var p11 := Vector3(n1.x * r, n1.y * r, 1.0)
-		var p01 := Vector3(n0.x * r, n0.y * r, 1.0)
-		st.set_normal(n0); st.set_uv(Vector2(u0, 0.0)); st.set_color(col_w); st.add_vertex(p00)
-		st.set_normal(n1); st.set_uv(Vector2(u1, 0.0)); st.set_color(col_w); st.add_vertex(p10)
-		st.set_normal(n1); st.set_uv(Vector2(u1, 1.0)); st.set_color(col_w); st.add_vertex(p11)
-		st.set_normal(n0); st.set_uv(Vector2(u0, 0.0)); st.set_color(col_w); st.add_vertex(p00)
-		st.set_normal(n1); st.set_uv(Vector2(u1, 1.0)); st.set_color(col_w); st.add_vertex(p11)
-		st.set_normal(n0); st.set_uv(Vector2(u0, 1.0)); st.set_color(col_w); st.add_vertex(p01)
+	var n_up := Vector3.UP
+	# Single-layer ground-aligned tapered flame ribbon/wedge along +Z (CW from +Y for cull_back).
+	var z_stops := PackedFloat32Array([0.0, 0.45, 1.0])
+	var hw_stops := PackedFloat32Array([0.18, 0.50, 0.10])
+	for s: int in range(z_stops.size() - 1):
+		var z0: float = z_stops[s]
+		var z1: float = z_stops[s + 1]
+		var hw0: float = hw_stops[s]
+		var hw1: float = hw_stops[s + 1]
+		var l0 := Vector3(-hw0, 0.0, z0)
+		var r0 := Vector3(hw0, 0.0, z0)
+		var r1 := Vector3(hw1, 0.0, z1)
+		var l1 := Vector3(-hw1, 0.0, z1)
+		st.set_normal(n_up); st.set_uv(Vector2(0.0, z0)); st.set_color(col_w); st.add_vertex(l0)
+		st.set_normal(n_up); st.set_uv(Vector2(1.0, z0)); st.set_color(col_w); st.add_vertex(r0)
+		st.set_normal(n_up); st.set_uv(Vector2(1.0, z1)); st.set_color(col_w); st.add_vertex(r1)
+		st.set_normal(n_up); st.set_uv(Vector2(0.0, z0)); st.set_color(col_w); st.add_vertex(l0)
+		st.set_normal(n_up); st.set_uv(Vector2(1.0, z1)); st.set_color(col_w); st.add_vertex(r1)
+		st.set_normal(n_up); st.set_uv(Vector2(0.0, z1)); st.set_color(col_w); st.add_vertex(l1)
 	return st.commit()
 
 
@@ -619,8 +654,8 @@ func _build_multimeshes() -> void:
 	var a_pair: Array = _make_glow_mmi("GroundAoEMultiMesh", _build_ground_ring_mesh(), MAX_AOE, glow_mat, 1.0)
 	_aoe_mmi = a_pair[0]; _aoe_mm = a_pair[1]
 
-	# 5. Chain & Beam (Lightning Staff, Dragon's Breath hot beams, mode 2)
-	var b_pair: Array = _make_glow_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, glow_mat, 2.0)
+	# 5. Chain & Beam (Lightning Staff, Dragon's Breath single-sided flame ribbons, mode 2)
+	var b_pair: Array = _make_glow_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, _make_weapon_beam_mat(), 2.0)
 	_beam_mmi = b_pair[0]; _beam_mm = b_pair[1]
 
 	# 6. Ricochet (Bone, Revolver)
@@ -717,7 +752,8 @@ func _sync_all_visibility() -> void:
 	_proj_mm.visible_instance_count = _p_count; _proj_mmi.visible = _p_count > 0
 	_melee_mm.visible_instance_count = _m_count; _melee_mmi.visible = _m_count > 0
 	_orbit_mm.visible_instance_count = _o_count; _orbit_mmi.visible = _o_count > 0
-	_aoe_mm.visible_instance_count = _a_count; _aoe_mmi.visible = _a_count > 0
+	var vis_aoe: int = mini(_a_count, MAX_VIS_AOE)
+	_aoe_mm.visible_instance_count = vis_aoe; _aoe_mmi.visible = vis_aoe > 0
 	_beam_mm.visible_instance_count = _b_count; _beam_mmi.visible = _b_count > 0
 	if _r_count == 0:
 		_rico_vis_count = 0
@@ -1076,8 +1112,13 @@ func _fire_weapon(
 			_db_ang_spd = maxf(spd, 0.8)
 			_db_range = wdata.max_range * (0.65 + 0.35 * size)
 			_db_size = size
-			_db_proj_cnt = maxi(proj_cnt, 1)
-			_db_dmg = dmg
+			var eff_count: int = maxi(proj_cnt, 1)
+			if eff_count > MAX_DB_BEAMS:
+				_db_proj_cnt = MAX_DB_BEAMS
+				_db_dmg = dmg * (float(eff_count) / float(MAX_DB_BEAMS))
+			else:
+				_db_proj_cnt = eff_count
+				_db_dmg = dmg
 			_db_kb = kb
 			_db_crit = extra_crit
 			_db_cdmg = extra_cdmg
@@ -1348,16 +1389,48 @@ func _spawn_ground_aoe(
 
 
 func _spawn_beam(a: Vector3, b: Vector3, life: float, width: float, kind: int = BEAM_KIND_LIGHTNING) -> void:
-	if _b_count >= MAX_BEAM:
-		return
-	var i: int = _b_count
-	_b_count += 1
-	_b_kind[i] = kind
-	_b_ax[i] = a.x; _b_ay[i] = a.y; _b_az[i] = a.z
-	_b_bx[i] = b.x; _b_by[i] = b.y; _b_bz[i] = b.z
-	_b_life[i] = life
-	_b_max_life[i] = maxf(life, 0.05)
-	_b_width[i] = width
+	var beam_end: Vector3 = b
+	var beam_w: float = width
+	var target_idx: int = -1
+	if kind == BEAM_KIND_FLAME:
+		beam_w = minf(width, DB_MAX_VIS_WIDTH)
+		var diff: Vector3 = b - a
+		if diff.length_squared() > DB_MAX_VIS_LENGTH * DB_MAX_VIS_LENGTH:
+			beam_end = a + diff.normalized() * DB_MAX_VIS_LENGTH
+		var flame_cnt: int = 0
+		var oldest_idx: int = -1
+		var oldest_life: float = INF
+		for j: int in range(_b_count):
+			if _b_kind[j] == BEAM_KIND_FLAME:
+				flame_cnt += 1
+				if _b_life[j] < oldest_life:
+					oldest_life = _b_life[j]
+					oldest_idx = j
+		if flame_cnt >= MAX_DB_BEAMS and oldest_idx >= 0:
+			target_idx = oldest_idx
+	if target_idx < 0:
+		if _b_count >= MAX_BEAM:
+			return
+		target_idx = _b_count
+		_b_count += 1
+	_b_kind[target_idx] = kind
+	_b_ax[target_idx] = a.x; _b_ay[target_idx] = a.y; _b_az[target_idx] = a.z
+	_b_bx[target_idx] = beam_end.x; _b_by[target_idx] = beam_end.y; _b_bz[target_idx] = beam_end.z
+	_b_life[target_idx] = life
+	_b_max_life[target_idx] = maxf(life, 0.05)
+	_b_width[target_idx] = beam_w
+
+
+func _clear_flame_beams() -> void:
+	for j: int in range(_b_count - 1, -1, -1):
+		if _b_kind[j] == BEAM_KIND_FLAME:
+			_b_count -= 1
+			var last: int = _b_count
+			if j < last:
+				_b_kind[j] = _b_kind[last]
+				_b_ax[j] = _b_ax[last]; _b_ay[j] = _b_ay[last]; _b_az[j] = _b_az[last]
+				_b_bx[j] = _b_bx[last]; _b_by[j] = _b_by[last]; _b_bz[j] = _b_bz[last]
+				_b_life[j] = _b_life[last]; _b_max_life[j] = _b_max_life[last]; _b_width[j] = _b_width[last]
 
 
 func _spawn_ricochet(
@@ -2256,14 +2329,17 @@ func _step_ground_aoes(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 					1, _a_poison_dur_mult[i], 0.0, 0.0, _a_proc_coeff[i]
 				)
 
-	for i: int in range(_a_count):
-		var prog: float = 1.0 - (_a_life[i] / _a_max_life[i])
-		var kind: int = _a_kind[i]
-		var r: float = _a_radius[i]
+	var vis_aoe: int = mini(_a_count, MAX_VIS_AOE)
+	var aoe_alpha_scale: float = clampf(float(MAX_VIS_AOE) / float(maxi(_a_count, 1)), 0.55, 1.0)
+	for i: int in range(vis_aoe):
+		var src: int = _a_count - vis_aoe + i
+		var prog: float = 1.0 - (_a_life[src] / _a_max_life[src])
+		var kind: int = _a_kind[src]
+		var r: float = minf(_a_radius[src], 7.5)
 		var alpha: float = clampf(1.0 - prog, 0.0, 1.0)
 		var col: Color
 		if kind == AOE_KIND_FLAME:
-			col = Color(1.0, 0.44 + 0.18 * sin(_sim_time * 12.0 + float(i)), 0.08, 0.90)
+			col = Color(1.0, 0.44 + 0.18 * sin(_sim_time * 12.0 + float(src)), 0.08, 0.90)
 		elif kind == AOE_KIND_POISON:
 			col = Color(0.24, 1.0, 0.22, clampf(alpha * 1.5, 0.0, 0.88))
 		elif kind == AOE_KIND_PROC_RING:
@@ -2272,11 +2348,13 @@ func _step_ground_aoes(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 		else:
 			r *= lerpf(0.25, 1.0, prog)
 			col = Color(0.28, 0.92, 1.0, 0.92)
-		var n := Vector3(_a_nx[i], _a_ny[i], _a_nz[i])
+		var n := Vector3(_a_nx[src], _a_ny[src], _a_nz[src])
 		var b: Basis = _basis_from_up(n, 0.0).scaled(Vector3(r, 1.0, r))
-		_aoe_mm.set_instance_transform(i, Transform3D(b, Vector3(_a_pos_x[i], _a_pos_y[i], _a_pos_z[i])))
+		_aoe_mm.set_instance_transform(i, Transform3D(b, Vector3(_a_pos_x[src], _a_pos_y[src], _a_pos_z[src])))
 		_aoe_mm.set_instance_color(i, col)
-		_aoe_mm.set_instance_custom_data(i, Color(1.0, clampf(alpha * 1.1, 0.0, 1.0), 0.0, 0.0))
+		_aoe_mm.set_instance_custom_data(i, Color(1.0, clampf(alpha * 1.1 * aoe_alpha_scale, 0.0, 1.0), 0.0, 0.0))
+	_aoe_mm.visible_instance_count = vis_aoe
+	_aoe_mmi.visible = vis_aoe > 0
 
 
 func _pop_aoe(i: int) -> void:
@@ -2296,13 +2374,23 @@ func _pop_aoe(i: int) -> void:
 
 func _step_dragons_breath(delta: float, player_pos: Vector3, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
 	if not _db_active:
+		if _b_count > 0:
+			_clear_flame_beams()
+		if _b_count == 0 and _beam_mm != null:
+			_beam_mm.visible_instance_count = 0
+			_beam_mmi.visible = false
 		return
 	_db_life -= delta
 	if _db_life <= 0.0:
 		_db_active = false
+		_clear_flame_beams()
+		_beam_mm.visible_instance_count = _b_count
+		_beam_mmi.visible = _b_count > 0
 		return
 	_db_angle += _db_ang_spd * delta
-	var beam_origin := player_pos + Vector3(0.0, 1.15, 0.0)
+	var beam_origin := player_pos + Vector3(0.0, DB_BEAM_HOVER_Y, 0.0)
+	var vis_range: float = minf(_db_range, DB_MAX_VIS_LENGTH)
+	var vis_width: float = minf(0.65 * _db_size, DB_MAX_VIS_WIDTH)
 	var hit_w: float = 1.35 * _db_size + 0.75
 	var hit_w_sq: float = hit_w * hit_w
 	var do_tick: bool = false
@@ -2311,12 +2399,18 @@ func _step_dragons_breath(delta: float, player_pos: Vector3, build_mgr: BuildMan
 		_db_tick_cd = DB_TICK_INTERVAL
 		do_tick = true
 
-	var cnt_b: int = maxi(_db_proj_cnt, 1)
+	# Refresh flame beams in place so frame overlaps never stack past MAX_DB_BEAMS.
+	_clear_flame_beams()
+	var raw_cnt_b: int = maxi(_db_proj_cnt, 1)
+	var cnt_b: int = mini(raw_cnt_b, MAX_DB_BEAMS)
+	var beam_dmg: float = _db_dmg
+	if raw_cnt_b > MAX_DB_BEAMS:
+		beam_dmg *= float(raw_cnt_b) / float(MAX_DB_BEAMS)
 	for k: int in range(cnt_b):
 		var ang: float = _db_angle + float(k) * (TAU / float(cnt_b))
 		var dir := Vector3(cos(ang), 0.0, sin(ang))
-		var beam_end: Vector3 = beam_origin + dir * _db_range
-		_spawn_beam(beam_origin, beam_end, 0.09, 0.65 * _db_size, BEAM_KIND_FLAME)
+		var beam_end: Vector3 = beam_origin + dir * vis_range
+		_spawn_beam(beam_origin, beam_end, 0.09, vis_width, BEAM_KIND_FLAME)
 
 		if not do_tick:
 			continue
@@ -2333,7 +2427,7 @@ func _step_dragons_breath(delta: float, player_pos: Vector3, build_mgr: BuildMan
 				var pz_c: float = dir.z * t - ez
 				if px_c * px_c + pz_c * pz_c <= hit_w_sq:
 					_eval_and_apply_enemy_hit(
-						e, _db_dmg, _db_crit, _db_cdmg, dir.x, dir.z, _db_kb, 0.0,
+						e, beam_dmg, _db_crit, _db_cdmg, dir.x, dir.z, _db_kb, 0.0,
 						build_mgr, enemy_pool, Color(1.0, 0.44, 0.12),
 						0, 1.0, BURN_DURATION_SEC, 0.0, 0.0, _db_proc_coeff
 					)
@@ -2349,7 +2443,7 @@ func _step_dragons_breath(delta: float, player_pos: Vector3, build_mgr: BuildMan
 				var bpz: float = dir.z * t_b - bz
 				var br: float = hit_w + ElderBarkBoss.HIT_RADIUS
 				if bpx * bpx + bpz * bpz <= br * br and absf(bp.y - player_pos.y) <= 5.0:
-					_eval_and_apply_boss_hit(boss_ctrl, bp, _db_dmg, _db_crit, _db_cdmg, dir, _db_kb, build_mgr, Color(1.0, 0.44, 0.12), 0.05, false, _db_proc_coeff)
+					_eval_and_apply_boss_hit(boss_ctrl, bp, beam_dmg, _db_crit, _db_cdmg, dir, _db_kb, build_mgr, Color(1.0, 0.44, 0.12), 0.05, false, _db_proc_coeff)
 
 
 func _step_beams(delta: float) -> void:
@@ -2364,7 +2458,14 @@ func _step_beams(delta: float) -> void:
 				_b_bx[i] = _b_bx[last]; _b_by[i] = _b_by[last]; _b_bz[i] = _b_bz[last]
 				_b_life[i] = _b_life[last]; _b_max_life[i] = _b_max_life[last]; _b_width[i] = _b_width[last]
 
+	var vis_count: int = 0
+	var flame_vis: int = 0
 	for i: int in range(_b_count):
+		var is_flame: bool = (_b_kind[i] == BEAM_KIND_FLAME)
+		if is_flame:
+			if flame_vis >= MAX_DB_BEAMS:
+				continue
+			flame_vis += 1
 		var a := Vector3(_b_ax[i], _b_ay[i], _b_az[i])
 		var b := Vector3(_b_bx[i], _b_by[i], _b_bz[i])
 		var diff: Vector3 = b - a
@@ -2376,14 +2477,19 @@ func _step_beams(delta: float) -> void:
 		var x_axis: Vector3 = ref_up.cross(z_axis).normalized()
 		var y_axis: Vector3 = z_axis.cross(x_axis).normalized()
 		var alpha: float = clampf(_b_life[i] / _b_max_life[i], 0.0, 1.0)
-		var w: float = _b_width[i] * lerpf(0.35, 1.0, alpha)
-		var basis := Basis(x_axis * w, y_axis * w, z_axis * dist)
-		_beam_mm.set_instance_transform(i, Transform3D(basis, a))
-		_beam_mm.set_instance_custom_data(i, Color(2.0, clampf(alpha * 1.15, 0.0, 1.0), 0.0, 0.0))
-		if _b_kind[i] == BEAM_KIND_FLAME:
-			_beam_mm.set_instance_color(i, Color(1.0, 0.42 + 0.18 * sin(_sim_time * 18.0 + float(i)), 0.08, 0.98))
+		var base_w: float = minf(_b_width[i], DB_MAX_VIS_WIDTH) if is_flame else _b_width[i]
+		var vis_dist: float = minf(dist, DB_MAX_VIS_LENGTH) if is_flame else dist
+		var w: float = base_w * (1.0 if is_flame else lerpf(0.35, 1.0, alpha))
+		var basis := Basis(x_axis * w, y_axis, z_axis * vis_dist)
+		_beam_mm.set_instance_transform(vis_count, Transform3D(basis, a))
+		_beam_mm.set_instance_custom_data(vis_count, Color(2.0, clampf(alpha * 1.15, 0.0, 1.0), 0.0, 0.0))
+		if is_flame:
+			_beam_mm.set_instance_color(vis_count, Color(1.0, 0.42 + 0.18 * sin(_sim_time * 18.0 + float(i)), 0.08, 0.98))
 		else:
-			_beam_mm.set_instance_color(i, Color(0.42, 0.96, 1.0, 1.0))
+			_beam_mm.set_instance_color(vis_count, Color(0.42, 0.96, 1.0, 1.0))
+		vis_count += 1
+	_beam_mm.visible_instance_count = vis_count
+	_beam_mmi.visible = vis_count > 0
 
 
 func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:

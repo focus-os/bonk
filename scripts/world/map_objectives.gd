@@ -271,41 +271,121 @@ func _load_prop_gltf_mesh(gltf_path: String, target_height: float) -> ArrayMesh:
 	var center_z: float = (min_v.z + max_v.z) * 0.5
 	var shift := Vector3(-center_x, -min_v.y, -center_z)
 
-	var out_mesh := ArrayMesh.new()
-	var mat_cache: Dictionary = {}
+	var groups: Dictionary = {}
+	var group_order: Array[String] = []
 	for batch: Dictionary in surface_batches:
-		var arrays: Array = (batch["arrays"] as Array).duplicate(true)
-		var xform: Transform3D = batch["xform"] as Transform3D
-		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-		var new_verts := PackedVector3Array()
-		new_verts.resize(verts.size())
-		for i: int in range(verts.size()):
-			new_verts[i] = ((xform * verts[i]) + shift) * uni_scale
-		arrays[Mesh.ARRAY_VERTEX] = new_verts
-
-		if arrays.size() > Mesh.ARRAY_NORMAL and arrays[Mesh.ARRAY_NORMAL] is PackedVector3Array:
-			var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
-			if norms.size() == verts.size():
-				var normal_basis: Basis = xform.basis.inverse().transposed()
-				var new_norms := PackedVector3Array()
-				new_norms.resize(norms.size())
-				for i: int in range(norms.size()):
-					new_norms[i] = (normal_basis * norms[i]).normalized()
-				arrays[Mesh.ARRAY_NORMAL] = new_norms
-
-		var surf_idx: int = out_mesh.get_surface_count()
-		out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 		var src_mat: Material = batch["mat"] as Material
-		if src_mat != null:
-			var mat_key: int = src_mat.get_instance_id()
-			var baked_mat: Material = mat_cache.get(mat_key, null) as Material
-			if baked_mat == null:
+		var base_mat: BaseMaterial3D = src_mat as BaseMaterial3D
+		var tex: Texture2D = base_mat.albedo_texture if base_mat != null else null
+		var src_col: Color = base_mat.albedo_color if base_mat != null else Color.WHITE
+		var group_key: String
+		if tex != null:
+			group_key = "tex:%s" % (tex.resource_path if not tex.resource_path.is_empty() else str(tex.get_instance_id()))
+		else:
+			group_key = "notex"
+
+		if not groups.has(group_key):
+			var baked_mat: Material = null
+			if src_mat != null:
 				baked_mat = src_mat.duplicate() as Material
 				if baked_mat is BaseMaterial3D:
 					var bmat := baked_mat as BaseMaterial3D
-					bmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+					bmat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
 					bmat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-				mat_cache[mat_key] = baked_mat
+					bmat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST_WITH_MIPMAPS
+					bmat.normal_enabled = false
+					bmat.normal_texture = null
+					bmat.roughness_texture = null
+					bmat.metallic_texture = null
+					bmat.ao_enabled = false
+					bmat.ao_texture = null
+					bmat.metallic = 0.0
+					bmat.roughness = 1.0
+					bmat.vertex_color_use_as_albedo = true
+					bmat.albedo_color = Color.WHITE
+			groups[group_key] = {
+				"mat": baked_mat,
+				"verts": PackedVector3Array(),
+				"norms": PackedVector3Array(),
+				"uvs": PackedVector2Array(),
+				"cols": PackedColorArray(),
+				"indices": PackedInt32Array(),
+				"has_uv": false,
+			}
+			group_order.append(group_key)
+
+		var grp: Dictionary = groups[group_key] as Dictionary
+		var g_verts: PackedVector3Array = grp["verts"]
+		var g_norms: PackedVector3Array = grp["norms"]
+		var g_uvs: PackedVector2Array = grp["uvs"]
+		var g_cols: PackedColorArray = grp["cols"]
+		var g_indices: PackedInt32Array = grp["indices"]
+		var vert_offset: int = g_verts.size()
+
+		var arrays: Array = batch["arrays"] as Array
+		var xform: Transform3D = batch["xform"] as Transform3D
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var vcount: int = verts.size()
+		if vcount == 0:
+			continue
+
+		var normal_basis: Basis = xform.basis.inverse().transposed()
+		var has_norms: bool = (arrays.size() > Mesh.ARRAY_NORMAL and arrays[Mesh.ARRAY_NORMAL] is PackedVector3Array and (arrays[Mesh.ARRAY_NORMAL] as PackedVector3Array).size() == vcount)
+		var norms: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL] if has_norms else PackedVector3Array()
+		var has_uvs: bool = (arrays.size() > Mesh.ARRAY_TEX_UV and arrays[Mesh.ARRAY_TEX_UV] is PackedVector2Array and (arrays[Mesh.ARRAY_TEX_UV] as PackedVector2Array).size() == vcount)
+		var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV] if has_uvs else PackedVector2Array()
+		var has_cols: bool = (arrays.size() > Mesh.ARRAY_COLOR and arrays[Mesh.ARRAY_COLOR] is PackedColorArray and (arrays[Mesh.ARRAY_COLOR] as PackedColorArray).size() == vcount)
+		var cols: PackedColorArray = arrays[Mesh.ARRAY_COLOR] if has_cols else PackedColorArray()
+		if has_uvs:
+			grp["has_uv"] = true
+
+		g_verts.resize(vert_offset + vcount)
+		g_norms.resize(vert_offset + vcount)
+		g_uvs.resize(vert_offset + vcount)
+		g_cols.resize(vert_offset + vcount)
+		for i: int in range(vcount):
+			var dst_i: int = vert_offset + i
+			g_verts[dst_i] = ((xform * verts[i]) + shift) * uni_scale
+			g_norms[dst_i] = (normal_basis * norms[i]).normalized() if has_norms else Vector3.UP
+			g_uvs[dst_i] = uvs[i] if has_uvs else Vector2.ZERO
+			g_cols[dst_i] = (cols[i] * src_col) if has_cols else src_col
+
+		var idx_start: int = g_indices.size()
+		if arrays.size() > Mesh.ARRAY_INDEX and arrays[Mesh.ARRAY_INDEX] is PackedInt32Array and (arrays[Mesh.ARRAY_INDEX] as PackedInt32Array).size() > 0:
+			var src_idx: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+			g_indices.resize(idx_start + src_idx.size())
+			for j: int in range(src_idx.size()):
+				g_indices[idx_start + j] = src_idx[j] + vert_offset
+		else:
+			g_indices.resize(idx_start + vcount)
+			for j: int in range(vcount):
+				g_indices[idx_start + j] = vert_offset + j
+
+		grp["verts"] = g_verts
+		grp["norms"] = g_norms
+		grp["uvs"] = g_uvs
+		grp["cols"] = g_cols
+		grp["indices"] = g_indices
+
+	var out_mesh := ArrayMesh.new()
+	for key: String in group_order:
+		var grp: Dictionary = groups[key] as Dictionary
+		var g_verts: PackedVector3Array = grp["verts"]
+		if g_verts.is_empty():
+			continue
+		var merged_arrays: Array = []
+		merged_arrays.resize(Mesh.ARRAY_MAX)
+		merged_arrays[Mesh.ARRAY_VERTEX] = g_verts
+		merged_arrays[Mesh.ARRAY_NORMAL] = grp["norms"]
+		if bool(grp["has_uv"]):
+			merged_arrays[Mesh.ARRAY_TEX_UV] = grp["uvs"]
+		merged_arrays[Mesh.ARRAY_COLOR] = grp["cols"]
+		merged_arrays[Mesh.ARRAY_INDEX] = grp["indices"]
+
+		var surf_idx: int = out_mesh.get_surface_count()
+		out_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, merged_arrays)
+		var baked_mat: Material = grp["mat"] as Material
+		if baked_mat != null:
 			out_mesh.surface_set_material(surf_idx, baked_mat)
 
 	return out_mesh
@@ -451,10 +531,10 @@ func spawn_all(arena: Node3D, player_spawn: Vector3, seed_val: int = 0) -> Dicti
 		all_placed_2d.append(Vector2(cpos.x, cpos.z))
 		_spawn_chest(ci, cpos, player_spawn)
 
-	var shrine_mat: Material = null if _shrine_gltf_mesh != null else _stone_mat
 	var chest_mat: Material = null if _chest_gltf_mesh != null else _chest_wood_mat
-	_build_static_batch("ShrinePillars", _shrine_stone_mesh, shrine_mat, _shrine_pillar_xforms)
-	_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, shrine_mat, _curse_pillar_xforms)
+	if _shrine_gltf_mesh == null:
+		_build_static_batch("ShrinePillars", _shrine_stone_mesh, _stone_mat, _shrine_pillar_xforms)
+		_build_static_batch("CurseShrinePillars", _curse_pillar_mesh, _stone_mat, _curse_pillar_xforms)
 	_chest_base_mm = _build_static_batch("ChestBases", _chest_base_mesh, chest_mat, _chest_base_xforms)
 
 	# 4) Spawn remaining Forest Stage 1 interactables batched into 2 shared MultiMeshes (+2 draw calls total).
@@ -588,23 +668,29 @@ func _roll_microwave_spec() -> Vector2i:
 
 
 func _build_extra_batches() -> void:
-	var n: int = _extra_pillar_xforms.size()
-	if n == 0 or _spawned_root == null:
+	if _spawned_root == null:
 		return
+	var n: int = _extra_pillar_xforms.size()
 
-	# Batch 1: ONE shared static pedestal MultiMesh (+1 draw call).
-	var pmm := MultiMesh.new()
-	pmm.transform_format = MultiMesh.TRANSFORM_3D
-	pmm.use_colors = (_shrine_gltf_mesh == null)
-	pmm.mesh = _extra_pedestal_mesh
-	pmm.instance_count = n
-	var local_aabb: AABB = _extra_pedestal_mesh.get_aabb()
-	var min_p := Vector3(INF, INF, INF)
-	var max_p := Vector3(-INF, -INF, -INF)
-	for i: int in range(n):
-		var xf: Transform3D = _extra_pillar_xforms[i]
-		pmm.set_instance_transform(i, xf)
-		if _shrine_gltf_mesh == null:
+	# Batch 1: ONE shared static pedestal MultiMesh (+1 draw call for all 7 shrine types when glTF is loaded).
+	if _shrine_gltf_mesh != null:
+		var all_xforms: Array[Transform3D] = []
+		all_xforms.append_array(_shrine_pillar_xforms)
+		all_xforms.append_array(_curse_pillar_xforms)
+		all_xforms.append_array(_extra_pillar_xforms)
+		_build_static_batch("AllShrinePillars", _shrine_gltf_mesh, null, all_xforms)
+	elif n > 0:
+		var pmm := MultiMesh.new()
+		pmm.transform_format = MultiMesh.TRANSFORM_3D
+		pmm.use_colors = true
+		pmm.mesh = _extra_pedestal_mesh
+		pmm.instance_count = n
+		var local_aabb: AABB = _extra_pedestal_mesh.get_aabb()
+		var min_p := Vector3(INF, INF, INF)
+		var max_p := Vector3(-INF, -INF, -INF)
+		for i: int in range(n):
+			var xf: Transform3D = _extra_pillar_xforms[i]
+			pmm.set_instance_transform(i, xf)
 			var pcol: Color = _extra_pillar_colors[i]
 			pmm.set_instance_color(i, Color(
 				clampf(pcol.r * 1.12, 0.0, 1.25),
@@ -612,28 +698,30 @@ func _build_extra_batches() -> void:
 				clampf(pcol.b * 1.12, 0.0, 1.25),
 				pcol.a
 			))
-		for ix: int in range(2):
-			for iy: int in range(2):
-				for iz: int in range(2):
-					var corner := Vector3(
-						local_aabb.position.x + local_aabb.size.x * float(ix),
-						local_aabb.position.y + local_aabb.size.y * float(iy),
-						local_aabb.position.z + local_aabb.size.z * float(iz)
-					)
-					var wp: Vector3 = xf * corner
-					min_p = min_p.min(wp)
-					max_p = max_p.max(wp)
-	var tight_aabb := AABB(min_p, max_p - min_p)
-	pmm.custom_aabb = tight_aabb
-	var pmmi := MultiMeshInstance3D.new()
-	pmmi.name = "ExtraInteractablePillars"
-	pmmi.multimesh = pmm
-	if _shrine_gltf_mesh == null:
+			for ix: int in range(2):
+				for iy: int in range(2):
+					for iz: int in range(2):
+						var corner := Vector3(
+							local_aabb.position.x + local_aabb.size.x * float(ix),
+							local_aabb.position.y + local_aabb.size.y * float(iy),
+							local_aabb.position.z + local_aabb.size.z * float(iz)
+						)
+						var wp: Vector3 = xf * corner
+						min_p = min_p.min(wp)
+						max_p = max_p.max(wp)
+		var tight_aabb := AABB(min_p, max_p - min_p)
+		pmm.custom_aabb = tight_aabb
+		var pmmi := MultiMeshInstance3D.new()
+		pmmi.name = "ExtraInteractablePillars"
+		pmmi.multimesh = pmm
 		pmmi.material_override = _stone_mat
-	pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	pmmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
-	pmmi.custom_aabb = tight_aabb
-	_spawned_root.add_child(pmmi)
+		pmmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pmmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+		pmmi.custom_aabb = tight_aabb
+		_spawned_root.add_child(pmmi)
+
+	if n == 0:
+		return
 
 	# Batch 2: ONE shared tintable floating-icon MultiMesh (+1 draw call).
 	var imm := MultiMesh.new()
@@ -641,11 +729,16 @@ func _build_extra_batches() -> void:
 	imm.use_colors = true
 	imm.mesh = _extra_icon_mesh
 	imm.instance_count = n
+	var icon_min := Vector3(INF, INF, INF)
+	var icon_max := Vector3(-INF, -INF, -INF)
 	for i: int in range(n):
 		var pos: Vector3 = _extras[i]["position"] as Vector3
-		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, Vector3(pos.x, pos.y + 2.85, pos.z)))
+		var ipos := Vector3(pos.x, pos.y + 2.85, pos.z)
+		imm.set_instance_transform(i, Transform3D(Basis.IDENTITY, ipos))
 		imm.set_instance_color(i, _extra_icon_colors[i])
-	var icon_aabb := tight_aabb.grow(6.0)
+		icon_min = icon_min.min(ipos)
+		icon_max = icon_max.max(ipos)
+	var icon_aabb := AABB(icon_min, icon_max - icon_min).grow(4.0)
 	imm.custom_aabb = icon_aabb
 	var immi := MultiMeshInstance3D.new()
 	immi.name = "ExtraInteractableIcons"
@@ -1534,11 +1627,17 @@ func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: b
 			lock_t += dt
 			var chest_node: Node3D = c["node"] as Node3D
 			var pulse: float = 1.0 + sin(lock_t * 36.0) * 0.06
-			chest_node.scale = Vector3(pulse, 1.0 + (lock_t / ObjectiveConfig.CHEST_LOCK_IN_TIME) * 0.12, pulse)
+			var scale_y_p: float = 1.0 + (lock_t / ObjectiveConfig.CHEST_LOCK_IN_TIME) * 0.12
+			chest_node.scale = Vector3(pulse, scale_y_p, pulse)
+			if _chest_base_mm != null and i < _chest_base_mm.instance_count:
+				var base_xf_p: Transform3D = c["base_xf"] as Transform3D
+				_chest_base_mm.set_instance_transform(i, Transform3D(base_xf_p.basis.scaled_local(Vector3(pulse, scale_y_p, pulse)), base_xf_p.origin))
 			if lock_t >= ObjectiveConfig.CHEST_LOCK_IN_TIME:
 				c["opened"] = true
 				c["lock_timer"] = 0.0
 				chest_node.scale = Vector3.ONE
+				if _chest_base_mm != null and i < _chest_base_mm.instance_count:
+					_chest_base_mm.set_instance_transform(i, c["base_xf"] as Transform3D)
 				if lbl != null:
 					lbl.visible = false
 				(c["gleam"] as Node3D).visible = false
@@ -1556,6 +1655,8 @@ func _step_chests(dt: float, player_pos: Vector3, run_gold: int, player_alive: b
 			if lock_t > 0.0:
 				lock_t = 0.0
 				(c["node"] as Node3D).scale = Vector3.ONE
+				if _chest_base_mm != null and i < _chest_base_mm.instance_count:
+					_chest_base_mm.set_instance_transform(i, c["base_xf"] as Transform3D)
 
 		c["lock_timer"] = lock_t
 

@@ -1909,7 +1909,7 @@ func _build_top_center_hud() -> void:
 	_hp_label.add_theme_font_size_override("font_size", 13)
 	_hp_label.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.96))
 	_hp_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_hp_label.add_theme_constant_override("outline_size", 2)
+	_hp_label.add_theme_constant_override("outline_size", 1)
 	_hp_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.72))
 	_hp_label.add_theme_constant_override("shadow_offset_x", 1)
 	_hp_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1945,7 +1945,7 @@ func _build_top_center_hud() -> void:
 	_timer_label.add_theme_font_size_override("font_size", 18)
 	_timer_label.add_theme_color_override("font_color", Color(0.96, 0.99, 1.0, 1.0))
 	_timer_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_timer_label.add_theme_constant_override("outline_size", 2)
+	_timer_label.add_theme_constant_override("outline_size", 1)
 	_timer_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_timer_label.add_theme_constant_override("shadow_offset_x", 1)
 	_timer_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1957,7 +1957,7 @@ func _build_top_center_hud() -> void:
 	_gold_label.add_theme_font_size_override("font_size", 18)
 	_gold_label.add_theme_color_override("font_color", Color(1.0, 0.88, 0.32, 1.0))
 	_gold_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_gold_label.add_theme_constant_override("outline_size", 2)
+	_gold_label.add_theme_constant_override("outline_size", 1)
 	_gold_label.add_theme_color_override("font_shadow_color", Color(0.04, 0.03, 0.01, 0.92))
 	_gold_label.add_theme_constant_override("shadow_offset_x", 1)
 	_gold_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1969,7 +1969,7 @@ func _build_top_center_hud() -> void:
 	_chest_cost_label.add_theme_font_size_override("font_size", 14)
 	_chest_cost_label.add_theme_color_override("font_color", Color(0.92, 0.95, 0.99, 0.95))
 	_chest_cost_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_chest_cost_label.add_theme_constant_override("outline_size", 2)
+	_chest_cost_label.add_theme_constant_override("outline_size", 1)
 	_chest_cost_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_chest_cost_label.add_theme_constant_override("shadow_offset_x", 1)
 	_chest_cost_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -1982,7 +1982,7 @@ func _build_top_center_hud() -> void:
 	_kills_label.add_theme_font_size_override("font_size", 17)
 	_kills_label.add_theme_color_override("font_color", Color(1.0, 0.97, 0.90, 1.0))
 	_kills_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_kills_label.add_theme_constant_override("outline_size", 2)
+	_kills_label.add_theme_constant_override("outline_size", 1)
 	_kills_label.add_theme_color_override("font_shadow_color", Color(0.02, 0.03, 0.06, 0.92))
 	_kills_label.add_theme_constant_override("shadow_offset_x", 1)
 	_kills_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -2046,7 +2046,7 @@ func _build_top_center_hud() -> void:
 	_miniboss_name_label.add_theme_font_size_override("font_size", 11)
 	_miniboss_name_label.add_theme_color_override("font_color", Color(1.0, 0.96, 0.96, 0.98))
 	_miniboss_name_label.add_theme_color_override("font_outline_color", Color(0.05, 0.07, 0.10, 0.85))
-	_miniboss_name_label.add_theme_constant_override("outline_size", 2)
+	_miniboss_name_label.add_theme_constant_override("outline_size", 1)
 	_miniboss_name_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.85))
 	_miniboss_name_label.add_theme_constant_override("shadow_offset_x", 1)
 	_miniboss_name_label.add_theme_constant_override("shadow_offset_y", 1)
@@ -5000,29 +5000,43 @@ func set_extra_pois(poi_pos: PackedVector3Array, poi_kind: PackedByteArray, poi_
 		_minimap_overlay.set_extra_pois(poi_pos, poi_kind, poi_count)
 
 
+var _last_stats_text: String = ""
+var _last_spd_text: String = ""
+
+
 func _update_stats_text() -> void:
 	if _stats_label == null:
 		return
 	var fps: int = int(Engine.get_frames_per_second())
 	var draws: int = int(Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME))
-	_stats_label.text = "%d FPS  |  %d Draws  |  %d Enemies" % [fps, draws, _enemy_count]
-	_update_spd_text(false)
-	if _stats_panel != null:
+	var new_text: String = "%d FPS  |  %d Draws  |  %d Enemies" % [fps, draws, _enemy_count]
+	var changed: bool = false
+	if new_text != _last_stats_text or _stats_label.text != new_text:
+		_last_stats_text = new_text
+		_stats_label.text = new_text
+		changed = true
+	var spd_changed: bool = _update_spd_text(false)
+	if (changed or spd_changed) and _stats_panel != null:
 		_stats_panel.size = _stats_panel.get_combined_minimum_size()
 
 
-func _update_spd_text(force: bool) -> void:
+func _update_spd_text(force: bool) -> bool:
 	if _spd_label == null:
-		return
+		return false
 	var spd: float = _cached_horiz_spd
 	if _tracked_player != null and _tracked_player.has_method("get_horizontal_speed"):
 		spd = maxf(float(_tracked_player.get_horizontal_speed()), 0.0)
 	var spd_int: int = int(round(spd))
 	if not force and spd_int == _last_spd_int:
-		return
+		return false
 	_last_spd_int = spd_int
 	_last_spd_tenths = spd_int * 10
-	_spd_label.text = "SPD %d" % spd_int
+	var spd_text: String = "SPD %d" % spd_int
+	var text_changed: bool = false
+	if spd_text != _last_spd_text or _spd_label.text != spd_text:
+		_last_spd_text = spd_text
+		_spd_label.text = spd_text
+		text_changed = true
 
 	var new_tier: int = 0
 	var tier_col: Color = SPD_COL_WHITE
@@ -5043,6 +5057,7 @@ func _update_spd_text(force: bool) -> void:
 			_spd_label.pivot_offset = _spd_label.size * 0.5
 			_spd_label.scale = Vector2(_spd_pop_scale, _spd_pop_scale)
 		_spd_tier = new_tier
+	return text_changed
 
 
 func _update_health_visual() -> void:
