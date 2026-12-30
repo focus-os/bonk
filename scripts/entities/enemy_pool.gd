@@ -94,6 +94,9 @@ const TELEPORT_MAX_DIST: float = 85.0
 const TELEPORT_MAX_DY: float = 22.0
 const TELEPORT_CLIFF_MARGIN: float = 2.2
 
+var _palette_lut_cache: PackedColorArray = EnemyVatBaker.get_palette_lut()
+var _last_killed_color: Color = Color(1.0, 0.96, 0.88, 1.0)
+
 # Vertical physics constants (zero Jolt ground raycasts).
 const CLIMB_TRIGGER_DY: float = 0.85
 const DROP_TRIGGER_DY: float = 1.50
@@ -1235,6 +1238,9 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 		var killed_pos: Vector3 = e_pos[idx]
 		var killed_mod: int = e_elite_mod[idx]
 		var killed_card: int = e_card_id[idx]
+		var killed_arch: int = e_arch[idx]
+		var killed_tint: int = _resolve_palette_tint(killed_card, killed_arch, e_flags[idx] & 15)
+		_last_killed_color = _palette_lut_cache[killed_tint]
 		var killed_is_miniboss: bool = e_arch[idx] == ARCH_ELITE and e_subtype[idx] > 0
 		var killed_name: String = _miniboss_name_for_subtype(e_subtype[idx]) if killed_is_miniboss else ""
 		var killed_dmg: float = e_damage[idx]
@@ -1265,6 +1271,40 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 			miniboss_killed.emit(killed_name, killed_pos)
 		return true
 	return false
+
+
+func get_last_killed_color() -> Color:
+	return _last_killed_color
+
+
+static func _resolve_palette_tint(card_id: int, arch: int, base_tint: int) -> int:
+	if arch == ARCH_GHOST:
+		return clampi(base_tint, 10, 12)
+	if arch == ARCH_MAGE:
+		return 13 if (base_tint & 1) == 0 else 14
+	match card_id:
+		CARD_SKELETON:
+			return 0
+		CARD_GOBLIN:
+			return 1
+		CARD_SLIME:
+			return 2
+		CARD_GHOUL:
+			return 3
+		CARD_BEE:
+			return 4
+		CARD_STRONG_GOBLIN:
+			return 5
+		CARD_GOLEM:
+			return 6
+		CARD_ARMORED_SKELETON:
+			return 7
+		CARD_BOOMER_SPIDER:
+			return 8
+		CARD_GOBLIN_TANK:
+			return 9
+		_:
+			return clampi(base_tint, 0, 15)
 
 
 func _enqueue_miasma(pos: Vector3, spread_stacks: int) -> void:
@@ -2289,12 +2329,24 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 		var row: int = _compute_vat_row(arch, e_state[i], e_anim_t[i])
 		var flash_f: float = clampf(e_hit_flash[i] / HIT_FLASH_DURATION, 0.0, 1.0)
 		var flags: int = e_flags[i]
-		var tint_id: int = flags & 15
+		var tint_id: int = _resolve_palette_tint(e_card_id[i], arch, flags & 15)
 		var elite_mod: int = (flags >> 4) & 7
 		var rim_amt: float = e_rim_pulse[i]
 		if arch == ARCH_MAGE and elite_mod == ELITE_NONE and rim_amt > 0.05:
 			elite_mod = 5 # Arcane magenta cast wind-up rim.
-		var packed_id: float = float(elite_mod * 16 + tint_id)
+		var status_vis: int = 0
+		if e_freeze_ticks[i] > 0:
+			status_vis = 3
+		elif e_stun_ticks[i] > 0:
+			status_vis = 4
+		elif e_bloodmark_dmg[i] > 0.0:
+			status_vis = 5
+		elif e_burn_ticks[i] > 0:
+			status_vis = 2
+		elif e_poison_ticks[i] > 0:
+			status_vis = 1
+		# Exact FP16-safe integer pack (max 767 <= 2048).
+		var packed_id: float = float(status_vis * 128 + elite_mod * 16 + tint_id)
 
 		var base: int = k * 16
 		buf[base] = cy
@@ -2339,9 +2391,20 @@ func pack_visible_multimeshes(cam: Camera3D, shadow_layer: BlobShadowLayer) -> v
 			var row: int = _compute_vat_row(ARCH_SWARMER, e_state[idx], e_anim_t[idx])
 			var flash_f: float = clampf(e_hit_flash[idx] / HIT_FLASH_DURATION, 0.0, 1.0)
 			var flags: int = e_flags[idx]
-			var tint_id: int = flags & 15
+			var tint_id: int = _resolve_palette_tint(e_card_id[idx], ARCH_SWARMER, flags & 15)
 			var elite_mod: int = (flags >> 4) & 7
-			var packed_id: float = float(elite_mod * 16 + tint_id)
+			var status_vis: int = 0
+			if e_freeze_ticks[idx] > 0:
+				status_vis = 3
+			elif e_stun_ticks[idx] > 0:
+				status_vis = 4
+			elif e_bloodmark_dmg[idx] > 0.0:
+				status_vis = 5
+			elif e_burn_ticks[idx] > 0:
+				status_vis = 2
+			elif e_poison_ticks[idx] > 0:
+				status_vis = 1
+			var packed_id: float = float(status_vis * 128 + elite_mod * 16 + tint_id)
 
 			var base: int = swarmer_k * 16
 			swarmer_buf[base] = cy

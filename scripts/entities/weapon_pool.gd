@@ -3,6 +3,7 @@ extends Node3D
 
 signal weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int)
 signal weapon_fired(weapon_id: StringName)
+signal aoe_blast_visual(world_pos: Vector3, radius: float, color: Color)
 
 const MULTIMESH_CUSTOM_AABB := AABB(Vector3(-320.0, -40.0, -320.0), Vector3(640.0, 200.0, 640.0))
 
@@ -372,6 +373,7 @@ func _make_unshaded_mat(alpha: bool = false, double_sided: bool = false, additiv
 	var mat := StandardMaterial3D.new()
 	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(1.22, 1.22, 1.22)
 	if alpha:
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	if double_sided:
@@ -381,12 +383,41 @@ func _make_unshaded_mat(alpha: bool = false, double_sided: bool = false, additiv
 	return mat
 
 
+func _make_weapon_glow_mat() -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = preload("res://shaders/weapon_glow.gdshader")
+	return mat
+
+
+func _make_glow_mmi(node_name: String, mesh: Mesh, max_count: int, mat: Material, default_mode: float) -> Array:
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	mm.mesh = mesh
+	mm.instance_count = max_count
+	for i: int in range(max_count):
+		mm.set_instance_custom_data(i, Color(default_mode, 1.0, 0.0, 0.0))
+	mm.visible_instance_count = 0
+	mm.custom_aabb = MULTIMESH_CUSTOM_AABB
+
+	var mmi := MultiMeshInstance3D.new()
+	mmi.name = node_name
+	mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	mmi.multimesh = mm
+	mmi.material_override = mat
+	mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	mmi.visible = false
+	add_child(mmi)
+	return [mmi, mm]
+
+
 func _build_crescent_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs: int = 12
-	var half_arc: float = deg_to_rad(56.0)
-	var r_inner: float = 0.42
+	var segs: int = 14
+	var half_arc: float = deg_to_rad(60.0)
+	var r_inner: float = 0.36
 	var r_outer: float = 1.0
 	for i: int in range(segs):
 		var t0: float = float(i) / float(segs)
@@ -395,8 +426,8 @@ func _build_crescent_mesh() -> ArrayMesh:
 		var a1: float = lerpf(-half_arc, half_arc, t1)
 		var taper0: float = sin(t0 * PI)
 		var taper1: float = sin(t1 * PI)
-		var ri0: float = lerpf(r_outer * 0.92, r_inner, taper0)
-		var ri1: float = lerpf(r_outer * 0.92, r_inner, taper1)
+		var ri0: float = lerpf(r_outer * 0.90, r_inner, taper0)
+		var ri1: float = lerpf(r_outer * 0.90, r_inner, taper1)
 		var c0: float = sin(a0); var s0: float = -cos(a0)
 		var c1: float = sin(a1); var s1: float = -cos(a1)
 
@@ -405,28 +436,31 @@ func _build_crescent_mesh() -> ArrayMesh:
 		var v_in1 := Vector3(c1 * ri1, 0.0, s1 * ri1)
 		var v_out1 := Vector3(c1 * r_outer, 0.0, s1 * r_outer)
 
-		var col_in := Color(1.0, 1.0, 1.0, 0.15)
-		var col_out := Color(1.0, 1.0, 1.0, 0.95)
-		st.set_color(col_in); st.add_vertex(v_in0)
-		st.set_color(col_out); st.add_vertex(v_out0)
-		st.set_color(col_out); st.add_vertex(v_out1)
+		var col_in := Color(1.0, 1.0, 1.0, 0.25)
+		var col_out := Color(1.0, 1.0, 1.0, 1.0)
+		var uv_in0 := Vector2(t0, 0.0)
+		var uv_out0 := Vector2(t0, 1.0)
+		var uv_in1 := Vector2(t1, 0.0)
+		var uv_out1 := Vector2(t1, 1.0)
+		st.set_uv(uv_in0); st.set_color(col_in); st.add_vertex(v_in0)
+		st.set_uv(uv_out0); st.set_color(col_out); st.add_vertex(v_out0)
+		st.set_uv(uv_out1); st.set_color(col_out); st.add_vertex(v_out1)
 
-		st.set_color(col_in); st.add_vertex(v_in0)
-		st.set_color(col_out); st.add_vertex(v_out1)
-		st.set_color(col_in); st.add_vertex(v_in1)
+		st.set_uv(uv_in0); st.set_color(col_in); st.add_vertex(v_in0)
+		st.set_uv(uv_out1); st.set_color(col_out); st.add_vertex(v_out1)
+		st.set_uv(uv_in1); st.set_color(col_in); st.add_vertex(v_in1)
 	return st.commit()
 
 
 func _build_ground_ring_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs: int = 20
+	var segs: int = 24
 	var r_mid: float = 0.72
 	var r_outer: float = 1.0
-	var col_center := Color(1.0, 1.0, 1.0, 0.22)
-	var col_mid := Color(1.0, 1.0, 1.0, 0.42)
-	var col_edge := Color(1.0, 1.0, 1.0, 0.92)
+	var col_w := Color(1.0, 1.0, 1.0, 1.0)
 	var center := Vector3(0.0, 0.0, 0.0)
+	var uv_center := Vector2(0.5, 0.5)
 	for i: int in range(segs):
 		var a0: float = float(i) / float(segs) * TAU
 		var a1: float = float(i + 1) / float(segs) * TAU
@@ -436,71 +470,130 @@ func _build_ground_ring_mesh() -> ArrayMesh:
 		var m1 := Vector3(c1 * r_mid, 0.0, s1 * r_mid)
 		var o0 := Vector3(c0 * r_outer, 0.0, s0 * r_outer)
 		var o1 := Vector3(c1 * r_outer, 0.0, s1 * r_outer)
+		var uv_m0 := Vector2(0.5 + c0 * r_mid * 0.5, 0.5 + s0 * r_mid * 0.5)
+		var uv_m1 := Vector2(0.5 + c1 * r_mid * 0.5, 0.5 + s1 * r_mid * 0.5)
+		var uv_o0 := Vector2(0.5 + c0 * 0.5, 0.5 + s0 * 0.5)
+		var uv_o1 := Vector2(0.5 + c1 * 0.5, 0.5 + s1 * 0.5)
 		# Inner disc
-		st.set_color(col_center); st.add_vertex(center)
-		st.set_color(col_mid); st.add_vertex(m1)
-		st.set_color(col_mid); st.add_vertex(m0)
+		st.set_uv(uv_center); st.set_color(col_w); st.add_vertex(center)
+		st.set_uv(uv_m1); st.set_color(col_w); st.add_vertex(m1)
+		st.set_uv(uv_m0); st.set_color(col_w); st.add_vertex(m0)
 		# Outer rim
-		st.set_color(col_mid); st.add_vertex(m0)
-		st.set_color(col_mid); st.add_vertex(m1)
-		st.set_color(col_edge); st.add_vertex(o1)
-		st.set_color(col_mid); st.add_vertex(m0)
-		st.set_color(col_edge); st.add_vertex(o1)
-		st.set_color(col_edge); st.add_vertex(o0)
+		st.set_uv(uv_m0); st.set_color(col_w); st.add_vertex(m0)
+		st.set_uv(uv_m1); st.set_color(col_w); st.add_vertex(m1)
+		st.set_uv(uv_o1); st.set_color(col_w); st.add_vertex(o1)
+		st.set_uv(uv_m0); st.set_color(col_w); st.add_vertex(m0)
+		st.set_uv(uv_o1); st.set_color(col_w); st.add_vertex(o1)
+		st.set_uv(uv_o0); st.set_color(col_w); st.add_vertex(o0)
 	return st.commit()
 
 
 func _build_beam_prism_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs: int = 6
+	var segs: int = 8
 	var r: float = 0.5
+	var col_w := Color(1.0, 1.0, 1.0, 1.0)
 	for i: int in range(segs):
-		var a0: float = float(i) / float(segs) * TAU
-		var a1: float = float(i + 1) / float(segs) * TAU
-		var p00 := Vector3(cos(a0) * r, sin(a0) * r, 0.0)
-		var p10 := Vector3(cos(a1) * r, sin(a1) * r, 0.0)
-		var p11 := Vector3(cos(a1) * r, sin(a1) * r, 1.0)
-		var p01 := Vector3(cos(a0) * r, sin(a0) * r, 1.0)
-		st.add_vertex(p00); st.add_vertex(p10); st.add_vertex(p11)
-		st.add_vertex(p00); st.add_vertex(p11); st.add_vertex(p01)
+		var u0: float = float(i) / float(segs)
+		var u1: float = float(i + 1) / float(segs)
+		var a0: float = u0 * TAU
+		var a1: float = u1 * TAU
+		var n0 := Vector3(cos(a0), sin(a0), 0.0)
+		var n1 := Vector3(cos(a1), sin(a1), 0.0)
+		var p00 := Vector3(n0.x * r, n0.y * r, 0.0)
+		var p10 := Vector3(n1.x * r, n1.y * r, 0.0)
+		var p11 := Vector3(n1.x * r, n1.y * r, 1.0)
+		var p01 := Vector3(n0.x * r, n0.y * r, 1.0)
+		st.set_normal(n0); st.set_uv(Vector2(u0, 0.0)); st.set_color(col_w); st.add_vertex(p00)
+		st.set_normal(n1); st.set_uv(Vector2(u1, 0.0)); st.set_color(col_w); st.add_vertex(p10)
+		st.set_normal(n1); st.set_uv(Vector2(u1, 1.0)); st.set_color(col_w); st.add_vertex(p11)
+		st.set_normal(n0); st.set_uv(Vector2(u0, 0.0)); st.set_color(col_w); st.add_vertex(p00)
+		st.set_normal(n1); st.set_uv(Vector2(u1, 1.0)); st.set_color(col_w); st.add_vertex(p11)
+		st.set_normal(n0); st.set_uv(Vector2(u0, 1.0)); st.set_color(col_w); st.add_vertex(p01)
+	return st.commit()
+
+
+func _add_boulder_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, col: Color) -> void:
+	var n: Vector3 = (c - a).cross(b - a).normalized()
+	st.set_normal(n); st.set_color(col); st.add_vertex(a)
+	st.set_normal(n); st.set_color(col); st.add_vertex(b)
+	st.set_normal(n); st.set_color(col); st.add_vertex(c)
+
+
+func _build_rune_boulder_mesh() -> ArrayMesh:
+	# Faceted PS1 carved rune-boulder (24 tris) with sunlit top, dark underside, and cyan/gold rune facets.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var r: float = 0.56
+	var top := Vector3(0.0, r * 0.96, 0.0)
+	var bot := Vector3(0.0, -r * 0.88, 0.0)
+	var segs: int = 6
+	var hi: Array[Vector3] = []
+	var lo: Array[Vector3] = []
+	for i: int in range(segs):
+		var a_hi: float = TAU * float(i) / float(segs)
+		var a_lo: float = a_hi + TAU / float(segs * 2)
+		var wob_hi: float = 0.92 + 0.16 * sin(float(i) * 2.3)
+		var wob_lo: float = 0.94 + 0.14 * cos(float(i) * 1.9)
+		hi.append(Vector3(cos(a_hi) * r * wob_hi, r * 0.34, sin(a_hi) * r * wob_hi))
+		lo.append(Vector3(cos(a_lo) * r * wob_lo, -r * 0.30, sin(a_lo) * r * wob_lo))
+	var col_top := Color(0.76, 0.82, 0.90)
+	var col_mid := Color(0.50, 0.54, 0.62)
+	var col_bot := Color(0.28, 0.31, 0.38)
+	var col_rune_cyan := Color(0.36, 0.96, 1.0)
+	var col_rune_gold := Color(1.0, 0.82, 0.34)
+	for i: int in range(segs):
+		var ni: int = (i + 1) % segs
+		_add_boulder_tri(st, top, hi[ni], hi[i], col_top)
+		var side_col: Color = col_mid
+		if i == 0 or i == 3:
+			side_col = col_rune_cyan
+		elif i == 2 or i == 5:
+			side_col = col_rune_gold
+		_add_boulder_tri(st, hi[i], hi[ni], lo[i], side_col)
+		_add_boulder_tri(st, lo[i], hi[ni], lo[ni], col_mid)
+		_add_boulder_tri(st, bot, lo[i], lo[ni], col_bot)
 	return st.commit()
 
 
 func _build_multimeshes() -> void:
-	# 1. Ballistic Projectiles (Firestaff sphere & Bow elongated bolt)
+	var glow_mat: ShaderMaterial = _make_weapon_glow_mat()
+
+	# 1. Ballistic Projectiles (Firestaff sphere & Bow/Sniper elongated bolts)
 	var proj_mesh := SphereMesh.new()
-	proj_mesh.radius = 0.30
-	proj_mesh.height = 0.60
+	proj_mesh.radius = 0.32
+	proj_mesh.height = 0.64
 	proj_mesh.radial_segments = 8
 	proj_mesh.rings = 5
 	var p_pair: Array = _make_mmi("ProjMultiMesh", proj_mesh, MAX_PROJ, _make_unshaded_mat(false, false, false))
 	_proj_mmi = p_pair[0]; _proj_mm = p_pair[1]
 
-	# 2. Melee Arcs (Sword crescent)
-	var m_pair: Array = _make_mmi("MeleeArcMultiMesh", _build_crescent_mesh(), MAX_MELEE, _make_unshaded_mat(true, true, true))
+	# 2. Melee Arcs (Sword / Katana / Dexecutioner glowing crescent, mode 0)
+	var m_pair: Array = _make_glow_mmi("MeleeArcMultiMesh", _build_crescent_mesh(), MAX_MELEE, glow_mat, 0.0)
 	_melee_mmi = m_pair[0]; _melee_mm = m_pair[1]
 
-	# 3. Orbitals (Chunkers faceted boulders)
-	var orbit_mesh := SphereMesh.new()
-	orbit_mesh.radius = 0.55
-	orbit_mesh.height = 1.05
-	orbit_mesh.radial_segments = 6
-	orbit_mesh.rings = 4
-	var o_pair: Array = _make_mmi("OrbitalMultiMesh", orbit_mesh, MAX_ORBIT, _make_unshaded_mat(false, false, false))
+	# 3. Orbitals (Chunkers faceted vertex-shaded rune boulders, Aegis, Dead Bob)
+	var orbit_mat := StandardMaterial3D.new()
+	orbit_mat.vertex_color_use_as_albedo = true
+	orbit_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+	orbit_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	orbit_mat.roughness = 0.92
+	orbit_mat.metallic = 0.0
+	var o_pair: Array = _make_mmi("OrbitalMultiMesh", _build_rune_boulder_mesh(), MAX_ORBIT, orbit_mat)
 	_orbit_mmi = o_pair[0]; _orbit_mm = o_pair[1]
 
-	# 4. Ground AoE & Trails (Flamewalker, Frostwalker)
-	var a_pair: Array = _make_mmi("GroundAoEMultiMesh", _build_ground_ring_mesh(), MAX_AOE, _make_unshaded_mat(true, true, true))
+	# 4. Ground AoE & Trails (Flamewalker, Frostwalker, Poison Flask glowing rings, mode 1)
+	var a_pair: Array = _make_glow_mmi("GroundAoEMultiMesh", _build_ground_ring_mesh(), MAX_AOE, glow_mat, 1.0)
 	_aoe_mmi = a_pair[0]; _aoe_mm = a_pair[1]
 
-	# 5. Chain & Beam (Lightning Staff)
-	var b_pair: Array = _make_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, _make_unshaded_mat(true, false, true))
+	# 5. Chain & Beam (Lightning Staff, Dragon's Breath hot beams, mode 2)
+	var b_pair: Array = _make_glow_mmi("ChainBeamMultiMesh", _build_beam_prism_mesh(), MAX_BEAM, glow_mat, 2.0)
 	_beam_mmi = b_pair[0]; _beam_mm = b_pair[1]
 
-	# 6. Ricochet (Bone, Revolver)
+	# 6. Ricochet (Bone, Revolver, Bananarang)
 	var rico_mesh := BoxMesh.new()
-	rico_mesh.size = Vector3(0.24, 0.16, 0.72)
+	rico_mesh.size = Vector3(0.24, 0.16, 0.78)
 	var r_pair: Array = _make_mmi("RicochetMultiMesh", rico_mesh, MAX_RICO, _make_unshaded_mat(false, false, false))
 	_rico_mmi = r_pair[0]; _rico_mm = r_pair[1]
 
@@ -552,6 +645,9 @@ func prepare_warmup() -> void:
 		mmi.multimesh.set_instance_color(0, Color.WHITE)
 		mmi.multimesh.visible_instance_count = 1
 		mmi.visible = true
+	_melee_mm.set_instance_custom_data(0, Color(0.0, 1.0, 0.0, 0.0))
+	_aoe_mm.set_instance_custom_data(0, Color(1.0, 1.0, 0.0, 0.0))
+	_beam_mm.set_instance_custom_data(0, Color(2.0, 1.0, 0.0, 0.0))
 	_aura_root.visible = true
 	_aura_root.position = Vector3(0.0, -25.0, 0.0)
 
@@ -1469,6 +1565,7 @@ func _flush_item_blasts(build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctr
 
 		# Visual-only blast ring inside existing GroundAoEMultiMesh (zero extra draw calls).
 		_spawn_ground_aoe(AOE_KIND_PROC_RING, center, rad, 0.30, 999.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0)
+		aoe_blast_visual.emit(center, rad, col)
 		if kind == ItemTriggerBus.BLAST_DRAGONFIRE:
 			_spawn_ground_aoe(AOE_KIND_FLAME, center, minf(rad, 5.5), maxf(param, 2.5), 0.45, blast_dmg * 0.4, 1.0, 0.0, 0.0, 0.0, param, 1.0, 0.0)
 
@@ -1708,7 +1805,9 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 
 		if py <= gy + 0.15 and kind != PROJ_KIND_SOUL:
 			if kind == PROJ_KIND_FIRESTAFF:
-				_apply_sphere_aoe(Vector3(px, gy, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+				_apply_sphere_aoe(Vector3(px, gy, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.48, 0.12), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+				_spawn_sparks(Vector3(px, gy + 0.35, pz), Color(1.0, 0.62, 0.16), 4)
+				aoe_blast_visual.emit(Vector3(px, gy, pz), _p_aoe[i], Color(1.0, 0.50, 0.12))
 			elif kind == PROJ_KIND_FLASK:
 				var p_dm_g: float = maxf(build_mgr.stats.get_stat(BuildTypes.StatId.DURATION), 0.1)
 				_spawn_ground_aoe(AOE_KIND_POISON, Vector3(px, gy, pz), sz, maxf(_p_aoe[i], 1.0), POISON_POOL_TICK, _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, 0.0, p_dm_g, pcoeff)
@@ -1728,7 +1827,9 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 				if (kind == PROJ_KIND_BOW or kind == PROJ_KIND_SNIPER) and _has_uid(_p_hit_uids, base, HIT_DEDUP_STRIDE, uid):
 					continue
 				if kind == PROJ_KIND_FIRESTAFF:
-					_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+					_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.48, 0.12), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+					_spawn_sparks(Vector3(px, py, pz), Color(1.0, 0.62, 0.16), 4)
+					aoe_blast_visual.emit(Vector3(px, gy, pz), _p_aoe[i], Color(1.0, 0.50, 0.12))
 					destroyed = true
 					break
 				elif kind == PROJ_KIND_FLASK:
@@ -1737,13 +1838,13 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 					destroyed = true
 					break
 				elif kind == PROJ_KIND_SOUL or kind == PROJ_KIND_CACTUS_SPIKE:
-					var icol: Color = Color(0.54, 0.92, 1.0) if kind == PROJ_KIND_SOUL else Color(0.46, 0.96, 0.36)
+					var icol: Color = Color(0.28, 1.0, 0.88) if kind == PROJ_KIND_SOUL else Color(0.46, 0.96, 0.36)
 					_eval_and_apply_enemy_hit(e, _p_dmg[i], _p_crit[i], _p_cdmg[i], _p_vel_x[i], _p_vel_z[i], _p_kb[i], 0.0, build_mgr, enemy_pool, icol, 0, 1.0, 0.0, 0.0, 0.0, pcoeff, pmask, 1)
 					destroyed = true
 					break
 				else:
 					_record_uid(_p_hit_uids, _p_hit_head, i, HIT_DEDUP_STRIDE, uid)
-					var scol: Color = Color(1.0, 0.78, 0.30) if kind == PROJ_KIND_SNIPER else Color(0.76, 0.94, 0.42)
+					var scol: Color = Color(0.62, 0.96, 1.0) if kind == PROJ_KIND_SNIPER else Color(0.64, 1.0, 0.36)
 					_eval_and_apply_enemy_hit(e, _p_dmg[i], _p_crit[i], _p_cdmg[i], _p_vel_x[i], _p_vel_z[i], _p_kb[i], 0.0, build_mgr, enemy_pool, scol, 0, 1.0, 0.0, 0.0, 0.0, pcoeff, pmask, 0)
 
 		if not destroyed and boss_ctrl != null and boss_ctrl.is_any_alive():
@@ -1755,7 +1856,9 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 					var dx_b: float = bp.x - px; var dz_b: float = bp.z - pz
 					if dx_b * dx_b + dz_b * dz_b <= br * br and py >= bp.y - 1.0 and py <= bp.y + ElderBarkBoss.HEIGHT_TOP + 1.0:
 						if kind == PROJ_KIND_FIRESTAFF:
-							_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.44, 0.14), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+							_apply_sphere_aoe(Vector3(px, py, pz), _p_aoe[i], _p_dmg[i], _p_kb[i], _p_crit[i], _p_cdmg[i], 0.0, build_mgr, enemy_pool, boss_ctrl, Color(1.0, 0.48, 0.12), 0, 1.0, 0.0, 0.0, pcoeff, pmask, 0)
+							_spawn_sparks(Vector3(px, py, pz), Color(1.0, 0.62, 0.16), 4)
+							aoe_blast_visual.emit(Vector3(px, gy, pz), _p_aoe[i], Color(1.0, 0.50, 0.12))
 							destroyed = true
 							break
 						elif kind == PROJ_KIND_FLASK:
@@ -1764,13 +1867,13 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 							destroyed = true
 							break
 						elif kind == PROJ_KIND_SOUL or kind == PROJ_KIND_CACTUS_SPIKE:
-							var ibcol: Color = Color(0.54, 0.92, 1.0) if kind == PROJ_KIND_SOUL else Color(0.46, 0.96, 0.36)
+							var ibcol: Color = Color(0.28, 1.0, 0.88) if kind == PROJ_KIND_SOUL else Color(0.46, 0.96, 0.36)
 							_eval_and_apply_boss_hit(boss_ctrl, bp, _p_dmg[i], _p_crit[i], _p_cdmg[i], Vector3(_p_vel_x[i], 0.0, _p_vel_z[i]), _p_kb[i], build_mgr, ibcol, 0.05, false, pcoeff, pmask, 1)
 							destroyed = true
 							break
 						else:
 							_p_boss_mask[i] |= (1 << b_idx)
-							var bcol: Color = Color(1.0, 0.78, 0.30) if kind == PROJ_KIND_SNIPER else Color(0.76, 0.94, 0.42)
+							var bcol: Color = Color(0.62, 0.96, 1.0) if kind == PROJ_KIND_SNIPER else Color(0.64, 1.0, 0.36)
 							_eval_and_apply_boss_hit(boss_ctrl, bp, _p_dmg[i], _p_crit[i], _p_cdmg[i], Vector3(_p_vel_x[i], 0.0, _p_vel_z[i]), _p_kb[i], build_mgr, bcol, 0.05, false, pcoeff, pmask, 0)
 				b_idx += 1
 
@@ -1781,35 +1884,34 @@ func _step_projectiles(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 		var kind: int = _p_kind[i]
 		var sz: float = _p_size[i]
 		var pos := Vector3(_p_pos_x[i], _p_pos_y[i], _p_pos_z[i])
+		var vel := Vector3(_p_vel_x[i], _p_vel_y[i], _p_vel_z[i])
+		var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
 		if kind == PROJ_KIND_FIRESTAFF:
-			_proj_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * sz), pos))
-			_proj_mm.set_instance_color(i, Color(1.0, 0.46, 0.14, 1.0))
+			var f_pulse: float = 0.96 + 0.14 * sin(_sim_time * 18.0 + float(i))
+			var f_b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(sz * f_pulse, sz * f_pulse, sz * 1.55 * f_pulse))
+			_proj_mm.set_instance_transform(i, Transform3D(f_b, pos))
+			_proj_mm.set_instance_color(i, Color(1.0, 0.56, 0.12, 1.0))
 		elif kind == PROJ_KIND_FLASK:
-			var f_spin := Basis(Vector3.UP, _sim_time * 10.0 + float(i)).rotated(Vector3.RIGHT, _sim_time * 8.0).scaled(Vector3.ONE * (0.48 + 0.08 * sz))
+			var f_spin := Basis(Vector3.UP, _sim_time * 11.0 + float(i)).rotated(Vector3.RIGHT, _sim_time * 8.5).scaled(Vector3.ONE * (0.50 + 0.09 * sz))
 			_proj_mm.set_instance_transform(i, Transform3D(f_spin, pos))
-			_proj_mm.set_instance_color(i, Color(0.32, 0.94, 0.24, 1.0))
+			_proj_mm.set_instance_color(i, Color(0.24, 1.0, 0.22, 1.0))
 		elif kind == PROJ_KIND_SOUL:
-			var pulse: float = 0.72 + 0.18 * sin(_sim_time * 14.0 + float(i))
-			_proj_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * (sz * pulse)), pos))
-			_proj_mm.set_instance_color(i, Color(0.56, 0.90, 1.0, 0.95))
+			var pulse: float = 0.78 + 0.20 * sin(_sim_time * 14.0 + float(i))
+			var s_orb: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(sz * pulse, sz * pulse, sz * 1.55 * pulse))
+			_proj_mm.set_instance_transform(i, Transform3D(s_orb, pos))
+			_proj_mm.set_instance_color(i, Color(0.28, 1.0, 0.88, 0.96))
 		elif kind == PROJ_KIND_CACTUS_SPIKE:
-			var c_vel := Vector3(_p_vel_x[i], _p_vel_y[i], _p_vel_z[i])
-			var c_dir: Vector3 = c_vel.normalized() if c_vel.length_squared() > 0.001 else Vector3.FORWARD
-			var c_b: Basis = Basis.looking_at(c_dir, Vector3.UP).scaled(Vector3(0.28 * sz, 0.28 * sz, 2.6 * sz))
+			var c_b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.28 * sz, 0.28 * sz, 2.8 * sz))
 			_proj_mm.set_instance_transform(i, Transform3D(c_b, pos))
-			_proj_mm.set_instance_color(i, Color(0.46, 0.96, 0.34, 1.0))
+			_proj_mm.set_instance_color(i, Color(0.46, 1.0, 0.34, 1.0))
 		elif kind == PROJ_KIND_SNIPER:
-			var s_vel := Vector3(_p_vel_x[i], _p_vel_y[i], _p_vel_z[i])
-			var s_dir: Vector3 = s_vel.normalized() if s_vel.length_squared() > 0.001 else Vector3.FORWARD
-			var s_b: Basis = Basis.looking_at(s_dir, Vector3.UP).scaled(Vector3(0.32 * sz, 0.32 * sz, 3.8 * sz))
+			var s_b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.28 * sz, 0.28 * sz, 4.6 * sz))
 			_proj_mm.set_instance_transform(i, Transform3D(s_b, pos))
-			_proj_mm.set_instance_color(i, Color(1.0, 0.80, 0.28, 1.0))
+			_proj_mm.set_instance_color(i, Color(0.68, 0.97, 1.0, 1.0))
 		else:
-			var vel := Vector3(_p_vel_x[i], _p_vel_y[i], _p_vel_z[i])
-			var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
-			var b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.45 * sz, 0.45 * sz, 2.2 * sz))
+			var b: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.40 * sz, 0.40 * sz, 2.65 * sz))
 			_proj_mm.set_instance_transform(i, Transform3D(b, pos))
-			_proj_mm.set_instance_color(i, Color(0.78, 0.96, 0.46, 1.0))
+			_proj_mm.set_instance_color(i, Color(0.64, 1.0, 0.36, 1.0))
 
 
 func _pop_proj(i: int) -> void:
@@ -1884,17 +1986,19 @@ func _step_melee_arcs(delta: float, player_pos: Vector3, build_mgr: BuildManager
 
 	for i: int in range(_m_count):
 		var prog: float = 1.0 - (_m_life[i] / _m_max_life[i])
-		var sweep_yaw: float = _m_yaw[i] + (prog - 0.5) * 0.95 * _m_swing_dir[i]
-		var r: float = _m_radius[i]
-		var alpha: float = clampf(1.0 - prog, 0.0, 1.0)
+		var ease_out: float = 1.0 - pow(1.0 - prog, 2.2)
+		var sweep_yaw: float = _m_yaw[i] + (ease_out - 0.5) * 1.15 * _m_swing_dir[i]
+		var r: float = _m_radius[i] * lerpf(0.76, 1.12, ease_out)
+		var alpha: float = clampf(1.0 - prog * prog, 0.0, 1.0)
 		var b: Basis = Basis(Vector3.UP, sweep_yaw).scaled(Vector3(r, 1.0, r))
 		_melee_mm.set_instance_transform(i, Transform3D(b, Vector3(_m_pos_x[i], _m_pos_y[i], _m_pos_z[i])))
+		_melee_mm.set_instance_custom_data(i, Color(0.0, clampf(alpha * 1.15, 0.0, 1.0), 0.0, 0.0))
 		if _m_kind[i] == MELEE_KIND_KATANA:
-			_melee_mm.set_instance_color(i, Color(1.0, 0.32, 0.48, alpha * 0.92))
+			_melee_mm.set_instance_color(i, Color(0.96, 0.34, 1.0, 0.98))
 		elif _m_exec_chance[i] > 0.0:
-			_melee_mm.set_instance_color(i, Color(1.0, 0.84, 0.24, alpha * 0.92))
+			_melee_mm.set_instance_color(i, Color(1.0, 0.58, 0.16, 1.0))
 		else:
-			_melee_mm.set_instance_color(i, Color(0.88, 0.94, 1.0, alpha * 0.85))
+			_melee_mm.set_instance_color(i, Color(0.46, 0.92, 1.0, 0.96))
 
 
 func _pop_melee(i: int) -> void:
@@ -1999,16 +2103,16 @@ func _step_orbitals(delta: float, player_pos: Vector3, build_mgr: BuildManager, 
 		if kind_v == ORBIT_KIND_AEGIS:
 			var b_sh: Basis = Basis(Vector3.UP, -_o_angle[i]).scaled(Vector3(0.32 * s, 1.45 * s, 1.05 * s))
 			_orbit_mm.set_instance_transform(i, Transform3D(b_sh, Vector3(ox, oy, oz)))
-			_orbit_mm.set_instance_color(i, Color(0.38, 0.90, 1.0, 0.92))
+			_orbit_mm.set_instance_color(i, Color(0.28, 1.0, 1.0, 0.96))
 		elif kind_v == ORBIT_KIND_DEAD_BOB:
 			var bob_y: float = 0.25 * sin(_sim_time * 6.0 + float(i))
 			var b_bob: Basis = Basis(Vector3.UP, _sim_time * 2.5 + float(i)).scaled(Vector3(0.75 * s, 1.55 * s, 0.75 * s))
 			_orbit_mm.set_instance_transform(i, Transform3D(b_bob, Vector3(ox, oy + bob_y, oz)))
-			_orbit_mm.set_instance_color(i, Color(0.72, 0.96, 1.0, 0.85))
+			_orbit_mm.set_instance_color(i, Color(0.38, 1.0, 0.72, 0.92))
 		else:
 			var b: Basis = Basis(Vector3.UP, _o_angle[i] * 2.0).rotated(Vector3.RIGHT, _sim_time * 3.0).scaled(Vector3.ONE * s)
 			_orbit_mm.set_instance_transform(i, Transform3D(b, Vector3(ox, oy, oz)))
-			_orbit_mm.set_instance_color(i, Color(0.72, 0.62, 0.50, 1.0))
+			_orbit_mm.set_instance_color(i, Color(1.0, 0.96, 0.90, 1.0))
 
 
 func _pop_orbital(i: int) -> void:
@@ -2065,19 +2169,20 @@ func _step_ground_aoes(delta: float, build_mgr: BuildManager, enemy_pool: EnemyP
 		var alpha: float = clampf(1.0 - prog, 0.0, 1.0)
 		var col: Color
 		if kind == AOE_KIND_FLAME:
-			col = Color(1.0, 0.36 + 0.15 * sin(_sim_time * 12.0 + float(i)), 0.08, alpha * 0.65)
+			col = Color(1.0, 0.44 + 0.18 * sin(_sim_time * 12.0 + float(i)), 0.08, 0.90)
 		elif kind == AOE_KIND_POISON:
-			col = Color(0.30, 0.88 + 0.10 * sin(_sim_time * 8.0 + float(i)), 0.20, clampf(alpha * 1.4, 0.0, 0.65))
+			col = Color(0.24, 1.0, 0.22, clampf(alpha * 1.5, 0.0, 0.88))
 		elif kind == AOE_KIND_PROC_RING:
 			r *= lerpf(0.35, 1.05, prog)
-			col = Color(1.0, 0.84, 0.32, alpha * 0.82)
+			col = Color(1.0, 0.86, 0.28, 0.95)
 		else:
 			r *= lerpf(0.25, 1.0, prog)
-			col = Color(0.42, 0.86, 1.0, alpha * 0.72)
+			col = Color(0.28, 0.92, 1.0, 0.92)
 		var n := Vector3(_a_nx[i], _a_ny[i], _a_nz[i])
 		var b: Basis = _basis_from_up(n, 0.0).scaled(Vector3(r, 1.0, r))
 		_aoe_mm.set_instance_transform(i, Transform3D(b, Vector3(_a_pos_x[i], _a_pos_y[i], _a_pos_z[i])))
 		_aoe_mm.set_instance_color(i, col)
+		_aoe_mm.set_instance_custom_data(i, Color(1.0, clampf(alpha * 1.1, 0.0, 1.0), 0.0, 0.0))
 
 
 func _pop_aoe(i: int) -> void:
@@ -2180,10 +2285,11 @@ func _step_beams(delta: float) -> void:
 		var w: float = _b_width[i] * lerpf(0.35, 1.0, alpha)
 		var basis := Basis(x_axis * w, y_axis * w, z_axis * dist)
 		_beam_mm.set_instance_transform(i, Transform3D(basis, a))
+		_beam_mm.set_instance_custom_data(i, Color(2.0, clampf(alpha * 1.15, 0.0, 1.0), 0.0, 0.0))
 		if _b_kind[i] == BEAM_KIND_FLAME:
-			_beam_mm.set_instance_color(i, Color(1.0, 0.44 + 0.14 * sin(_sim_time * 18.0 + float(i)), 0.10, alpha * 0.90))
+			_beam_mm.set_instance_color(i, Color(1.0, 0.42 + 0.18 * sin(_sim_time * 18.0 + float(i)), 0.08, 0.98))
 		else:
-			_beam_mm.set_instance_color(i, Color(0.68, 0.94, 1.0, alpha))
+			_beam_mm.set_instance_color(i, Color(0.42, 0.96, 1.0, 1.0))
 
 
 func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> void:
@@ -2217,7 +2323,7 @@ func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager,
 		_r_pos_x[i] += _r_vel_x[i] * delta
 		_r_pos_y[i] += _r_vel_y[i] * delta
 		_r_pos_z[i] += _r_vel_z[i] * delta
-		_r_spin[i] += delta * 14.0
+		_r_spin[i] += delta * 18.0
 
 		var px: float = _r_pos_x[i]; var py: float = _r_pos_y[i]; var pz: float = _r_pos_z[i]
 		var hit_r: float = 0.85 + 0.25 * _r_size[i]
@@ -2225,11 +2331,11 @@ func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager,
 		var hit_pos := Vector3(px, py, pz)
 		var did_hit: bool = false
 		var is_pierce: bool = _r_pierce[i] != 0
-		var col: Color = Color(0.95, 0.92, 0.82)
+		var col: Color = Color(1.0, 0.98, 0.90)
 		if kind == RICO_KIND_REVOLVER:
-			col = Color(1.0, 0.84, 0.36)
+			col = Color(1.0, 0.94, 0.56)
 		elif kind == RICO_KIND_BANANARANG:
-			col = Color(1.0, 0.92, 0.18)
+			col = Color(1.0, 0.94, 0.16)
 
 		if enemy_pool != null:
 			var cnt: int = enemy_pool.get_active_count()
@@ -2287,19 +2393,19 @@ func _step_ricochets(delta: float, player_pos: Vector3, build_mgr: BuildManager,
 		var pos := Vector3(_r_pos_x[i], _r_pos_y[i], _r_pos_z[i])
 		var sz: float = _r_size[i]
 		if _r_kind[i] == RICO_KIND_BONE:
-			var b: Basis = Basis(Vector3.UP, _r_spin[i]).rotated(Vector3.RIGHT, _r_spin[i] * 0.5).scaled(Vector3.ONE * sz)
+			var b: Basis = Basis(Vector3.UP, _r_spin[i] * 1.15).rotated(Vector3.RIGHT, _r_spin[i] * 0.65).scaled(Vector3.ONE * sz)
 			_rico_mm.set_instance_transform(i, Transform3D(b, pos))
-			_rico_mm.set_instance_color(i, Color(0.95, 0.92, 0.82, 1.0))
+			_rico_mm.set_instance_color(i, Color(1.0, 0.98, 0.90, 1.0))
 		elif _r_kind[i] == RICO_KIND_BANANARANG:
-			var bb: Basis = Basis(Vector3.UP, _r_spin[i] * 1.4).scaled(Vector3(1.35 * sz, 0.35 * sz, 0.72 * sz))
+			var bb: Basis = Basis(Vector3.UP, _r_spin[i] * 1.8).scaled(Vector3(1.42 * sz, 0.36 * sz, 0.78 * sz))
 			_rico_mm.set_instance_transform(i, Transform3D(bb, pos))
-			_rico_mm.set_instance_color(i, Color(1.0, 0.92, 0.18, 1.0))
+			_rico_mm.set_instance_color(i, Color(1.0, 0.94, 0.16, 1.0))
 		else:
 			var vel := Vector3(_r_vel_x[i], _r_vel_y[i], _r_vel_z[i])
 			var dir: Vector3 = vel.normalized() if vel.length_squared() > 0.001 else Vector3.FORWARD
-			var b2: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.5 * sz, 0.5 * sz, 1.35 * sz))
+			var b2: Basis = Basis.looking_at(dir, Vector3.UP).scaled(Vector3(0.46 * sz, 0.46 * sz, 1.95 * sz))
 			_rico_mm.set_instance_transform(i, Transform3D(b2, pos))
-			_rico_mm.set_instance_color(i, Color(1.0, 0.84, 0.34, 1.0))
+			_rico_mm.set_instance_color(i, Color(1.0, 0.94, 0.56, 1.0))
 
 
 func _find_ricochet_target_dir(origin: Vector3, base: int, boss_mask: int, enemy_pool: EnemyPool, boss_ctrl: ElderBarkBoss) -> Vector3:

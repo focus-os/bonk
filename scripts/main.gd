@@ -227,6 +227,11 @@ func _ready() -> void:
 
 	weapon_pool.weapon_hit.connect(_on_weapon_hit)
 	weapon_pool.weapon_fired.connect(_on_weapon_fired)
+	weapon_pool.aoe_blast_visual.connect(func(wpos: Vector3, rad: float, col: Color) -> void:
+		if vfx_pool != null:
+			vfx_pool.spawn_shockwave(wpos, maxf(rad, 1.8), col, 0.30)
+			vfx_pool.spawn_death_burst(wpos, col, 4, 0.75)
+	)
 
 	var bus: ItemTriggerBus = build_manager.get_item_bus()
 	bus.big_bonk_procced.connect(func(wpos: Vector3, dmg: float) -> void:
@@ -714,7 +719,14 @@ func _on_player_died() -> void:
 func _on_weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int) -> void:
 	damage_numbers.spawn_number(world_pos, int(round(damage)), crit_count >= 1, crit_count)
 	sfx.play_bonk_hit()
-	player.add_screen_shake(0.14 if crit_count >= 1 else 0.07, 0.08 if crit_count >= 1 else 0.05)
+	if crit_count >= 2:
+		player.add_screen_shake(0.24, 0.12)
+		if vfx_pool != null:
+			vfx_pool.spawn_shockwave(world_pos, 2.4, Color(1.0, 0.42, 0.88), 0.26)
+	elif crit_count == 1:
+		player.add_screen_shake(0.12, 0.08)
+	else:
+		player.add_screen_shake(0.06, 0.05)
 	if healed_hp > 0 and player != null:
 		player.heal_hp(float(healed_hp), true)
 	if enemy_pool != null:
@@ -822,7 +834,11 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	controls.set_gold(run_gold)
 	pickup_pool.spawn_gold_arc(world_pos, player.global_position)
 	sfx.play_enemy_kill()
-	player.add_screen_shake(0.20, 0.11)
+	if vfx_pool != null:
+		vfx_pool.spawn_death_burst(world_pos, enemy_pool.get_last_killed_color(), 8 if is_big_kill else 4, 1.35 if is_big_kill else 1.0)
+		if is_big_kill:
+			vfx_pool.spawn_shockwave(world_pos, 4.2, Color(1.0, 0.84, 0.22), 0.34)
+	player.add_screen_shake(0.26 if is_big_kill else 0.16, 0.14 if is_big_kill else 0.09)
 	if is_big_kill:
 		_trigger_micro_hitstop(0.050)
 	elif _hitstop_cooldown <= 0.0:
@@ -899,6 +915,8 @@ func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	_run_shrines_activated += 1
 	sfx.play_shrine_complete()
 	vfx_pool.spawn_ring(world_pos, 10, 0.9, 5.2, 1.32)
+	vfx_pool.spawn_shockwave(world_pos, 5.8, Color(0.28, 0.94, 1.0), 0.42)
+	vfx_pool.spawn_death_burst(world_pos, Color(0.36, 0.96, 1.0), 8, 1.15)
 	player.add_screen_shake(0.26, 0.16)
 	var choices: Array[Dictionary] = build_manager.roll_shrine_offers()
 	if choices.is_empty():
@@ -976,6 +994,8 @@ func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> 
 		build_manager.record_chest_opened()
 	sfx.play_chest_open()
 	vfx_pool.spawn_ring(world_pos, 9, 0.65, 4.4, 1.15)
+	vfx_pool.spawn_shockwave(world_pos, 4.8, Color(1.0, 0.86, 0.24), 0.36)
+	vfx_pool.spawn_death_burst(world_pos, Color(1.0, 0.88, 0.28), 8, 1.10)
 	player.add_screen_shake(0.20, 0.12)
 	var reward: Dictionary = build_manager.roll_chest_reward()
 	if not reward.is_empty():

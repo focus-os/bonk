@@ -24,36 +24,36 @@ const B_EXTRA: int = 7
 # Shared 16-entry palette LUT tinting the grayscale PS1 detail swatch.
 static func get_palette_lut() -> PackedColorArray:
 	return PackedColorArray([
-		Color(1.00, 1.00, 1.00), # 0: pure painted skeleton albedo
-		Color(0.95, 0.90, 0.80), # 1: subtle aged ivory
-		Color(0.84, 0.92, 0.78), # 2: subtle mossy bone
-		Color(0.68, 0.64, 0.60), # 3: subtle charred bone
-		Color.html("#5666B8"), # 4: indigo mage
-		Color.html("#B0485A"), # 5: crimson mage
-		Color.html("#6E7782"), # 6: slate basalt brute
-		Color.html("#5D7359"), # 7: mossy granite brute
-		Color.html("#A67C4E"), # 8: bronze-clad elite
-		Color.html("#78384D"), # 9: warlord plum elite
-		Color.html("#94E8F5"), # 10: spectral cyan ghost
-		Color.html("#C7B5FF"), # 11: phantom violet ghost
-		Color.html("#D97A3E"), # 12: ember rust
-		Color.html("#58A889"), # 13: jade husk
-		Color.html("#E8D27C"), # 14: gilded relic
-		Color.html("#F5F5FA"), # 15: pale frost
+		Color.html("#FFF7E4"), # 0: bright ivory skeleton
+		Color.html("#57E84B"), # 1: vivid emerald-lime goblin
+		Color.html("#38F2D6"), # 2: electric cyan-mint slime
+		Color.html("#C9A6F5"), # 3: pale violet-bone ghoul
+		Color.html("#FFC928"), # 4: golden-amber bee
+		Color.html("#FF5D2A"), # 5: crimson-orange strong goblin
+		Color.html("#6D89B0"), # 6: slate-rune golem / stone golem
+		Color.html("#D6E6F5"), # 7: gleaming steel armored skeleton
+		Color.html("#FF29A8"), # 8: neon warning-magenta boomer spider
+		Color.html("#B03042"), # 9: heavy iron-crimson goblin tank
+		Color.html("#5AF6FF"), # 10: spectral cyan ghost
+		Color.html("#C28FFF"), # 11: spectral violet ghost
+		Color.html("#FF4569"), # 12: spectral crimson ghost / chunkham ember
+		Color.html("#6478FF"), # 13: vivid indigo mage
+		Color.html("#FF3D68"), # 14: vivid crimson mage
+		Color.html("#FFF5FA"), # 15: pale frost accent
 	])
 
 
-# Shared 8-entry emissive rim LUT for elite modifiers & telegraphs.
+# Shared 8-entry emissive rim LUT for elite modifiers & telegraphs (1.35x HDR-vivid).
 static func get_elite_rim_lut() -> PackedColorArray:
 	return PackedColorArray([
 		Color(0.0, 0.0, 0.0, 1.0), # 0: none
-		Color(0.20, 0.92, 1.00, 1.0), # 1: cyan (Overshield)
-		Color(0.45, 1.00, 0.25, 1.0), # 2: lime (Haste)
-		Color(1.00, 0.56, 0.14, 1.0), # 3: orange (Exploder)
-		Color(1.00, 0.20, 0.22, 1.0), # 4: crimson (Cursed / Miniboss)
-		Color(0.95, 0.28, 1.00, 1.0), # 5: arcane magenta
-		Color(0.42, 0.68, 1.00, 1.0), # 6: storm blue
-		Color(1.00, 0.88, 0.30, 1.0), # 7: royal gold
+		Color(0.27, 1.24, 1.35, 1.0), # 1: cyan (Overshield)
+		Color(0.61, 1.35, 0.34, 1.0), # 2: lime (Haste)
+		Color(1.35, 0.76, 0.19, 1.0), # 3: orange (Exploder)
+		Color(1.35, 0.27, 0.30, 1.0), # 4: crimson (Cursed / Miniboss)
+		Color(1.28, 0.38, 1.35, 1.0), # 5: arcane magenta
+		Color(0.57, 0.92, 1.35, 1.0), # 6: storm blue
+		Color(1.35, 1.19, 0.41, 1.0), # 7: royal gold
 	])
 
 
@@ -127,19 +127,19 @@ static func _bake_shared_albedo_swatch() -> ImageTexture:
 			if band == 0:
 				# Bright bone / skin / crown highlight with subtle pixel grain.
 				var bayer: float = 0.03 if ((x + y) & 1) == 0 else -0.02
-				lum = 0.90 + grain * 0.8 + bayer
+				lum = 0.94 + grain * 0.8 + bayer
 			elif band == 1:
 				# Mid cloth / armor / stone with crisp block-weave mortar lines.
-				var seam: float = -0.14 if (x % 16 == 0 or y % 8 == 0) else 0.0
-				var bevel: float = 0.05 if (x % 16 == 1 or y % 8 == 1) else 0.0
-				lum = 0.66 + grain + seam + bevel
+				var seam: float = -0.16 if (x % 16 == 0 or y % 8 == 0) else 0.0
+				var bevel: float = 0.06 if (x % 16 == 1 or y % 8 == 1) else 0.0
+				lum = 0.72 + grain + seam + bevel
 			elif band == 2:
 				# Dark leather / joint / recessed trim.
-				var stitch: float = 0.08 if (y % 4 == 0 and x % 8 < 3) else 0.0
-				lum = 0.34 + grain * 0.7 + stitch
+				var stitch: float = 0.09 if (y % 4 == 0 and x % 8 < 3) else 0.0
+				lum = 0.36 + grain * 0.7 + stitch
 			else:
 				# Accent row: left half dark socket/trim, right half crisp bright core/eye.
-				lum = (0.16 + grain * 0.3) if x < 32 else (0.97 + grain * 0.2)
+				lum = (0.14 + grain * 0.25) if x < 32 else (1.0)
 			lum = clampf(lum, 0.08, 1.0)
 			img.set_pixel(x, y, Color(lum, lum, lum, 1.0))
 	return ImageTexture.create_from_image(img)

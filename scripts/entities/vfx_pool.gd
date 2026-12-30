@@ -9,6 +9,12 @@ const PUFF_RISE_GRAVITY: float = 1.4
 const MAX_STREAKS: int = 40
 const STREAK_DURATION: float = 0.24
 
+const MAX_SHARDS: int = 160
+const SHARD_DURATION: float = 0.42
+const SHARD_GRAVITY: float = 26.0
+
+const MAX_SHOCKWAVES: int = 24
+
 const COLOR_PUFF_LIGHT := Color(0.73, 0.75, 0.78) # #BABFC7 pale cobblestone dust
 const COLOR_PUFF_MID := Color(0.56, 0.58, 0.62)   # #8F949E mid weathered stone grey
 const COLOR_STREAK_CYAN := Color(0.32, 0.94, 1.0, 0.72)
@@ -39,10 +45,42 @@ var streak_len: PackedFloat32Array = PackedFloat32Array()
 var streak_is_alt: PackedByteArray = PackedByteArray()
 var streak_active_count: int = 0
 
+var shard_x: PackedFloat32Array = PackedFloat32Array()
+var shard_y: PackedFloat32Array = PackedFloat32Array()
+var shard_z: PackedFloat32Array = PackedFloat32Array()
+var shard_vx: PackedFloat32Array = PackedFloat32Array()
+var shard_vy: PackedFloat32Array = PackedFloat32Array()
+var shard_vz: PackedFloat32Array = PackedFloat32Array()
+var shard_rx: PackedFloat32Array = PackedFloat32Array()
+var shard_ry: PackedFloat32Array = PackedFloat32Array()
+var shard_vrx: PackedFloat32Array = PackedFloat32Array()
+var shard_vry: PackedFloat32Array = PackedFloat32Array()
+var shard_age: PackedFloat32Array = PackedFloat32Array()
+var shard_scale: PackedFloat32Array = PackedFloat32Array()
+var shard_r: PackedFloat32Array = PackedFloat32Array()
+var shard_g: PackedFloat32Array = PackedFloat32Array()
+var shard_b: PackedFloat32Array = PackedFloat32Array()
+var shard_active_count: int = 0
+
+var sw_x: PackedFloat32Array = PackedFloat32Array()
+var sw_y: PackedFloat32Array = PackedFloat32Array()
+var sw_z: PackedFloat32Array = PackedFloat32Array()
+var sw_age: PackedFloat32Array = PackedFloat32Array()
+var sw_dur: PackedFloat32Array = PackedFloat32Array()
+var sw_max_r: PackedFloat32Array = PackedFloat32Array()
+var sw_r: PackedFloat32Array = PackedFloat32Array()
+var sw_g: PackedFloat32Array = PackedFloat32Array()
+var sw_b: PackedFloat32Array = PackedFloat32Array()
+var sw_active_count: int = 0
+
 var _puff_mmi: MultiMeshInstance3D
 var _puff_mm: MultiMesh
 var _streak_mmi: MultiMeshInstance3D
 var _streak_mm: MultiMesh
+var _shard_mmi: MultiMeshInstance3D
+var _shard_mm: MultiMesh
+var _sw_mmi: MultiMeshInstance3D
+var _sw_mm: MultiMesh
 var _rng := RandomNumberGenerator.new()
 
 
@@ -82,6 +120,34 @@ func _allocate() -> void:
 	streak_is_alt.resize(MAX_STREAKS)
 	streak_active_count = 0
 
+	shard_x.resize(MAX_SHARDS)
+	shard_y.resize(MAX_SHARDS)
+	shard_z.resize(MAX_SHARDS)
+	shard_vx.resize(MAX_SHARDS)
+	shard_vy.resize(MAX_SHARDS)
+	shard_vz.resize(MAX_SHARDS)
+	shard_rx.resize(MAX_SHARDS)
+	shard_ry.resize(MAX_SHARDS)
+	shard_vrx.resize(MAX_SHARDS)
+	shard_vry.resize(MAX_SHARDS)
+	shard_age.resize(MAX_SHARDS)
+	shard_scale.resize(MAX_SHARDS)
+	shard_r.resize(MAX_SHARDS)
+	shard_g.resize(MAX_SHARDS)
+	shard_b.resize(MAX_SHARDS)
+	shard_active_count = 0
+
+	sw_x.resize(MAX_SHOCKWAVES)
+	sw_y.resize(MAX_SHOCKWAVES)
+	sw_z.resize(MAX_SHOCKWAVES)
+	sw_age.resize(MAX_SHOCKWAVES)
+	sw_dur.resize(MAX_SHOCKWAVES)
+	sw_max_r.resize(MAX_SHOCKWAVES)
+	sw_r.resize(MAX_SHOCKWAVES)
+	sw_g.resize(MAX_SHOCKWAVES)
+	sw_b.resize(MAX_SHOCKWAVES)
+	sw_active_count = 0
+
 
 func _build_multimesh() -> void:
 	var arena_aabb := AABB(Vector3(-265.0, -25.0, -265.0), Vector3(530.0, 165.0, 530.0))
@@ -98,12 +164,14 @@ func _build_multimesh() -> void:
 	_puff_mm.use_colors = true
 	_puff_mm.mesh = _build_puff_sphere_mesh()
 	_puff_mm.instance_count = MAX_PUFFS
+	_puff_mm.custom_aabb = arena_aabb
 	for i: int in range(MAX_PUFFS):
 		_puff_mm.set_instance_color(i, COLOR_PUFF_LIGHT)
 	_puff_mm.visible_instance_count = 0
 
 	_puff_mmi = MultiMeshInstance3D.new()
 	_puff_mmi.name = "DustPuffsMultiMesh"
+	_puff_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_puff_mmi.multimesh = _puff_mm
 	_puff_mmi.material_override = puff_mat
 	_puff_mmi.custom_aabb = arena_aabb
@@ -126,17 +194,71 @@ func _build_multimesh() -> void:
 	_streak_mm.use_colors = true
 	_streak_mm.mesh = _build_streak_mesh()
 	_streak_mm.instance_count = MAX_STREAKS
+	_streak_mm.custom_aabb = arena_aabb
 	for i: int in range(MAX_STREAKS):
 		_streak_mm.set_instance_color(i, COLOR_STREAK_CYAN)
 	_streak_mm.visible_instance_count = 0
 
 	_streak_mmi = MultiMeshInstance3D.new()
 	_streak_mmi.name = "SpeedStreaksMultiMesh"
+	_streak_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	_streak_mmi.multimesh = _streak_mm
 	_streak_mmi.material_override = streak_mat
 	_streak_mmi.custom_aabb = arena_aabb
 	_streak_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_streak_mmi)
+
+	# 3D Shatter Debris Pool (160 faceted low-poly shards, 1 draw call)
+	var shard_mat := StandardMaterial3D.new()
+	shard_mat.vertex_color_use_as_albedo = true
+	shard_mat.diffuse_mode = BaseMaterial3D.DIFFUSE_LAMBERT
+	shard_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	shard_mat.roughness = 0.86
+	shard_mat.metallic = 0.0
+
+	_shard_mm = MultiMesh.new()
+	_shard_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_shard_mm.use_colors = true
+	_shard_mm.mesh = _build_shard_mesh()
+	_shard_mm.instance_count = MAX_SHARDS
+	_shard_mm.custom_aabb = arena_aabb
+	for i: int in range(MAX_SHARDS):
+		_shard_mm.set_instance_color(i, Color.WHITE)
+	_shard_mm.visible_instance_count = 0
+
+	_shard_mmi = MultiMeshInstance3D.new()
+	_shard_mmi.name = "ShatterDebrisMultiMesh"
+	_shard_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_shard_mmi.multimesh = _shard_mm
+	_shard_mmi.material_override = shard_mat
+	_shard_mmi.custom_aabb = arena_aabb
+	_shard_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_shard_mmi)
+
+	# Shockwave Ring Pool (24 glowing energy rings using weapon_glow.gdshader mode 1, 1 draw call)
+	var sw_mat := ShaderMaterial.new()
+	sw_mat.shader = preload("res://shaders/weapon_glow.gdshader")
+
+	_sw_mm = MultiMesh.new()
+	_sw_mm.transform_format = MultiMesh.TRANSFORM_3D
+	_sw_mm.use_colors = true
+	_sw_mm.use_custom_data = true
+	_sw_mm.mesh = _build_shockwave_quad_mesh()
+	_sw_mm.instance_count = MAX_SHOCKWAVES
+	_sw_mm.custom_aabb = arena_aabb
+	for i: int in range(MAX_SHOCKWAVES):
+		_sw_mm.set_instance_color(i, Color.WHITE)
+		_sw_mm.set_instance_custom_data(i, Color(1.0, 1.0, 0.0, 0.0))
+	_sw_mm.visible_instance_count = 0
+
+	_sw_mmi = MultiMeshInstance3D.new()
+	_sw_mmi.name = "ShockwaveRingsMultiMesh"
+	_sw_mmi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	_sw_mmi.multimesh = _sw_mm
+	_sw_mmi.material_override = sw_mat
+	_sw_mmi.custom_aabb = arena_aabb
+	_sw_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_sw_mmi)
 
 
 func _build_puff_sphere_mesh() -> ArrayMesh:
@@ -218,11 +340,52 @@ func _build_streak_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+func _build_shard_mesh() -> ArrayMesh:
+	# Faceted low-poly crystal/bone shard (8 tris) with flat normals for tumbling shatter debris.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var top := Vector3(0.0, 0.24, 0.0)
+	var bot := Vector3(0.0, -0.20, 0.0)
+	var p0 := Vector3(0.14, 0.02, 0.0)
+	var p1 := Vector3(0.0, -0.02, 0.12)
+	var p2 := Vector3(-0.14, 0.03, 0.0)
+	var p3 := Vector3(0.0, 0.01, -0.12)
+	var c_hi := Color(1.0, 1.0, 1.0)
+	var c_lo := Color(0.68, 0.68, 0.72)
+	_add_flat_tri(st, top, p1, p0, c_hi)
+	_add_flat_tri(st, top, p2, p1, c_hi)
+	_add_flat_tri(st, top, p3, p2, c_hi)
+	_add_flat_tri(st, top, p0, p3, c_hi)
+	_add_flat_tri(st, bot, p0, p1, c_lo)
+	_add_flat_tri(st, bot, p1, p2, c_lo)
+	_add_flat_tri(st, bot, p2, p3, c_lo)
+	_add_flat_tri(st, bot, p3, p0, c_lo)
+	return st.commit()
+
+
+func _build_shockwave_quad_mesh() -> ArrayMesh:
+	# XZ plane quad UV (0..1) centered at (0.5, 0.5) for weapon_glow.gdshader mode 1.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var w := Color(1.0, 1.0, 1.0, 1.0)
+	st.set_uv(Vector2(0.0, 0.0)); st.set_color(w); st.add_vertex(Vector3(-1.0, 0.0, -1.0))
+	st.set_uv(Vector2(1.0, 0.0)); st.set_color(w); st.add_vertex(Vector3(1.0, 0.0, -1.0))
+	st.set_uv(Vector2(1.0, 1.0)); st.set_color(w); st.add_vertex(Vector3(1.0, 0.0, 1.0))
+	st.set_uv(Vector2(0.0, 0.0)); st.set_color(w); st.add_vertex(Vector3(-1.0, 0.0, -1.0))
+	st.set_uv(Vector2(1.0, 1.0)); st.set_color(w); st.add_vertex(Vector3(1.0, 0.0, 1.0))
+	st.set_uv(Vector2(0.0, 1.0)); st.set_color(w); st.add_vertex(Vector3(-1.0, 0.0, 1.0))
+	return st.commit()
+
+
 func _sync_multimesh_count() -> void:
 	if _puff_mm != null:
 		_puff_mm.visible_instance_count = active_count
 	if _streak_mm != null:
 		_streak_mm.visible_instance_count = streak_active_count
+	if _shard_mm != null:
+		_shard_mm.visible_instance_count = shard_active_count
+	if _sw_mm != null:
+		_sw_mm.visible_instance_count = sw_active_count
 
 
 func prepare_warmup(front_pos: Vector3) -> void:
@@ -235,6 +398,15 @@ func prepare_warmup(front_pos: Vector3) -> void:
 		_streak_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
 		_streak_mm.set_instance_color(0, COLOR_STREAK_CYAN)
 		_streak_mm.visible_instance_count = maxi(streak_active_count, 1)
+	if _shard_mm != null:
+		_shard_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+		_shard_mm.set_instance_color(0, Color.WHITE)
+		_shard_mm.visible_instance_count = maxi(shard_active_count, 1)
+	if _sw_mm != null:
+		_sw_mm.set_instance_transform(0, Transform3D(tiny, front_pos))
+		_sw_mm.set_instance_color(0, Color.WHITE)
+		_sw_mm.set_instance_custom_data(0, Color(1.0, 1.0, 0.0, 0.0))
+		_sw_mm.visible_instance_count = maxi(sw_active_count, 1)
 
 
 func finish_warmup() -> void:
@@ -244,6 +416,8 @@ func finish_warmup() -> void:
 func reset_pool() -> void:
 	active_count = 0
 	streak_active_count = 0
+	shard_active_count = 0
+	sw_active_count = 0
 	_sync_multimesh_count()
 
 
@@ -458,8 +632,121 @@ func _swap_pop_streak(idx: int) -> void:
 		streak_is_alt[idx] = streak_is_alt[last]
 
 
+func _swap_pop_shard(idx: int) -> void:
+	shard_active_count -= 1
+	var last: int = shard_active_count
+	if idx < last:
+		shard_x[idx] = shard_x[last]
+		shard_y[idx] = shard_y[last]
+		shard_z[idx] = shard_z[last]
+		shard_vx[idx] = shard_vx[last]
+		shard_vy[idx] = shard_vy[last]
+		shard_vz[idx] = shard_vz[last]
+		shard_rx[idx] = shard_rx[last]
+		shard_ry[idx] = shard_ry[last]
+		shard_vrx[idx] = shard_vrx[last]
+		shard_vry[idx] = shard_vry[last]
+		shard_age[idx] = shard_age[last]
+		shard_scale[idx] = shard_scale[last]
+		shard_r[idx] = shard_r[last]
+		shard_g[idx] = shard_g[last]
+		shard_b[idx] = shard_b[last]
+
+
+func _swap_pop_sw(idx: int) -> void:
+	sw_active_count -= 1
+	var last: int = sw_active_count
+	if idx < last:
+		sw_x[idx] = sw_x[last]
+		sw_y[idx] = sw_y[last]
+		sw_z[idx] = sw_z[last]
+		sw_age[idx] = sw_age[last]
+		sw_dur[idx] = sw_dur[last]
+		sw_max_r[idx] = sw_max_r[last]
+		sw_r[idx] = sw_r[last]
+		sw_g[idx] = sw_g[last]
+		sw_b[idx] = sw_b[last]
+
+
+func _alloc_shard_slot() -> int:
+	if shard_active_count < MAX_SHARDS:
+		var idx: int = shard_active_count
+		shard_active_count += 1
+		return idx
+	var oldest_idx: int = 0
+	var oldest_age: float = shard_age[0]
+	for i: int in range(1, MAX_SHARDS):
+		if shard_age[i] > oldest_age:
+			oldest_age = shard_age[i]
+			oldest_idx = i
+	return oldest_idx
+
+
+func _alloc_sw_slot() -> int:
+	if sw_active_count < MAX_SHOCKWAVES:
+		var idx: int = sw_active_count
+		sw_active_count += 1
+		return idx
+	var oldest_idx: int = 0
+	var oldest_age: float = sw_age[0]
+	for i: int in range(1, MAX_SHOCKWAVES):
+		if sw_age[i] > oldest_age:
+			oldest_age = sw_age[i]
+			oldest_idx = i
+	return oldest_idx
+
+
+func spawn_death_burst(pos: Vector3, base_color: Color, count: int = 5, scale_mult: float = 1.0) -> void:
+	var n: int = clampi(count, 1, 16)
+	for i: int in range(n):
+		var idx: int = _alloc_shard_slot()
+		var ang: float = _rng.randf_range(0.0, TAU)
+		var spd: float = _rng.randf_range(3.2, 8.8) * lerpf(0.85, 1.25, clampf(scale_mult - 0.5, 0.0, 1.0))
+		shard_x[idx] = pos.x + _rng.randf_range(-0.28, 0.28)
+		shard_y[idx] = pos.y + _rng.randf_range(0.25, 0.95)
+		shard_z[idx] = pos.z + _rng.randf_range(-0.28, 0.28)
+		shard_vx[idx] = cos(ang) * spd
+		shard_vy[idx] = _rng.randf_range(4.6, 10.4)
+		shard_vz[idx] = sin(ang) * spd
+		shard_rx[idx] = _rng.randf_range(0.0, TAU)
+		shard_ry[idx] = _rng.randf_range(0.0, TAU)
+		shard_vrx[idx] = _rng.randf_range(-14.0, 14.0)
+		shard_vry[idx] = _rng.randf_range(-14.0, 14.0)
+		shard_age[idx] = 0.0
+		var s: float = _rng.randf_range(0.75, 1.35) * scale_mult
+		shard_scale[idx] = s
+		var bright: float = _rng.randf_range(0.88, 1.18)
+		shard_r[idx] = clampf(base_color.r * bright, 0.0, 1.35)
+		shard_g[idx] = clampf(base_color.g * bright, 0.0, 1.35)
+		shard_b[idx] = clampf(base_color.b * bright, 0.0, 1.35)
+		if _shard_mm != null:
+			var b := Basis.from_euler(Vector3(shard_rx[idx], shard_ry[idx], 0.0)).scaled(Vector3.ONE * s)
+			_shard_mm.set_instance_transform(idx, Transform3D(b, Vector3(shard_x[idx], shard_y[idx], shard_z[idx])))
+			_shard_mm.set_instance_color(idx, Color(shard_r[idx], shard_g[idx], shard_b[idx], 1.0))
+	_sync_multimesh_count()
+
+
+func spawn_shockwave(pos: Vector3, max_radius: float, color: Color, duration: float = 0.28) -> void:
+	var idx: int = _alloc_sw_slot()
+	sw_x[idx] = pos.x
+	sw_y[idx] = pos.y + 0.10
+	sw_z[idx] = pos.z
+	sw_age[idx] = 0.0
+	sw_dur[idx] = maxf(duration, 0.08)
+	sw_max_r[idx] = maxf(max_radius, 0.4)
+	sw_r[idx] = color.r
+	sw_g[idx] = color.g
+	sw_b[idx] = color.b
+	if _sw_mm != null:
+		var init_r: float = maxf(max_radius * 0.22, 0.15)
+		_sw_mm.set_instance_transform(idx, Transform3D(Basis.IDENTITY.scaled(Vector3(init_r, 1.0, init_r)), Vector3(sw_x[idx], sw_y[idx], sw_z[idx])))
+		_sw_mm.set_instance_color(idx, Color(color.r, color.g, color.b, 1.0))
+		_sw_mm.set_instance_custom_data(idx, Color(1.0, 1.0, 0.0, 0.0))
+	_sync_multimesh_count()
+
+
 func step_vfx(dt: float) -> void:
-	if active_count == 0 and streak_active_count == 0:
+	if active_count == 0 and streak_active_count == 0 and shard_active_count == 0 and sw_active_count == 0:
 		return
 
 	if active_count > 0:
@@ -528,5 +815,52 @@ func step_vfx(dt: float) -> void:
 				_streak_mm.set_instance_transform(k, Transform3D(basis, Vector3(streak_x[k], streak_y[k], streak_z[k])))
 				var base_col: Color = COLOR_STREAK_WHITE if streak_is_alt[k] == 1 else COLOR_STREAK_CYAN
 				_streak_mm.set_instance_color(k, Color(base_col.r * fade, base_col.g * fade, base_col.b * fade, base_col.a * fade))
+
+	if shard_active_count > 0:
+		var di: int = shard_active_count - 1
+		while di >= 0:
+			var d_age: float = shard_age[di] + dt
+			if d_age >= SHARD_DURATION:
+				_swap_pop_shard(di)
+				di -= 1
+				continue
+			shard_vy[di] -= SHARD_GRAVITY * dt
+			shard_x[di] += shard_vx[di] * dt
+			shard_y[di] += shard_vy[di] * dt
+			shard_z[di] += shard_vz[di] * dt
+			shard_rx[di] += shard_vrx[di] * dt
+			shard_ry[di] += shard_vry[di] * dt
+			shard_age[di] = d_age
+			di -= 1
+
+		if _shard_mm != null:
+			for k: int in range(shard_active_count):
+				var dt_n: float = clampf(shard_age[k] / SHARD_DURATION, 0.0, 1.0)
+				var shrink: float = maxf(1.0 - dt_n * dt_n, 0.02)
+				var sc: float = shard_scale[k] * shrink
+				var basis := Basis.from_euler(Vector3(shard_rx[k], shard_ry[k], 0.0)).scaled(Vector3.ONE * sc)
+				_shard_mm.set_instance_transform(k, Transform3D(basis, Vector3(shard_x[k], shard_y[k], shard_z[k])))
+				_shard_mm.set_instance_color(k, Color(shard_r[k], shard_g[k], shard_b[k], 1.0))
+
+	if sw_active_count > 0:
+		var wi: int = sw_active_count - 1
+		while wi >= 0:
+			var w_age: float = sw_age[wi] + dt
+			if w_age >= sw_dur[wi]:
+				_swap_pop_sw(wi)
+				wi -= 1
+				continue
+			sw_age[wi] = w_age
+			wi -= 1
+
+		if _sw_mm != null:
+			for k: int in range(sw_active_count):
+				var wt: float = clampf(sw_age[k] / sw_dur[k], 0.0, 1.0)
+				var ease_out: float = 1.0 - pow(1.0 - wt, 2.4)
+				var rad: float = maxf(sw_max_r[k] * lerpf(0.22, 1.05, ease_out), 0.1)
+				var fade: float = clampf(1.0 - wt * wt, 0.0, 1.0)
+				_sw_mm.set_instance_transform(k, Transform3D(Basis.IDENTITY.scaled(Vector3(rad, 1.0, rad)), Vector3(sw_x[k], sw_y[k], sw_z[k])))
+				_sw_mm.set_instance_color(k, Color(sw_r[k], sw_g[k], sw_b[k], 1.0))
+				_sw_mm.set_instance_custom_data(k, Color(1.0, fade, 0.0, 0.0))
 
 	_sync_multimesh_count()

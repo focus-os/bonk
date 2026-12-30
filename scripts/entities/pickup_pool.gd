@@ -164,7 +164,7 @@ func _build_multimesh() -> void:
 	gem_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gem_mat.vertex_color_use_as_albedo = true
 	# Slightly above 1.0 gives crisp emissive-style pop for all 5 gem tiers without cross-tinting.
-	gem_mat.albedo_color = Color(1.22, 1.22, 1.22)
+	gem_mat.albedo_color = Color(1.38, 1.38, 1.38)
 	gem_mat.roughness = 1.0
 	gem_mat.metallic = 0.0
 
@@ -258,29 +258,29 @@ func _tier_for_xp(val: int) -> int:
 func _color_for_tier(tier: int) -> Color:
 	match tier:
 		0:
-			return GEM_COLOR_T0
+			return Color(0.20, 0.88, 1.0) # Electric Sky-Cyan
 		1:
-			return GEM_COLOR_T1
+			return Color(0.22, 1.0, 0.44) # Vivid Emerald
 		2:
-			return GEM_COLOR_T2
+			return Color(1.0, 0.88, 0.14) # Radiant Gold
 		3:
-			return GEM_COLOR_T3
+			return Color(1.0, 0.24, 0.18) # Blazing Ruby
 		_:
-			return GEM_COLOR_T4
+			return Color(0.86, 0.28, 1.0) # Neon Violet
 
 
 func _scale_for_tier(tier: int) -> float:
 	match tier:
 		0:
-			return 0.88
+			return 0.98
 		1:
-			return 1.00
+			return 1.12
 		2:
-			return 1.18
+			return 1.30
 		3:
-			return 1.38
+			return 1.52
 		_:
-			return 1.64
+			return 1.80
 
 
 func _build_gem_mesh() -> ArrayMesh:
