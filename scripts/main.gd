@@ -6,7 +6,8 @@ var player: PlayerController
 var enemy_pool: EnemyPool
 var enemy_hazard_pool: EnemyHazardPool
 var elder_bark_boss: ElderBarkBoss
-var projectile_pool: ProjectilePool
+var build_manager: BuildManager
+var weapon_pool: WeaponPool
 var pickup_pool: PickupPool
 var vfx_pool: VfxPool
 var sfx: SfxSynth
@@ -20,12 +21,10 @@ var run_gold: int = 0
 var _level: int = 1
 var _xp: int = 0
 var _xp_to_next: int = UpgradeConfig.xp_for_level(1)
-var _upgrade_levels: Dictionary = UpgradeConfig.default_levels()
-var _shrine_move_mult: float = 1.0
-var _shrine_attack_speed_mult: float = 1.0
-var _shrine_damage_mult: float = 1.0
-var _shrine_pickup_mult: float = 1.0
-var _shrine_jump_mult: float = 1.0
+var _synced_build_difficulty: float = 0.0
+var _pre_weapon_enemy_count: int = 0
+var _current_level_up_offers: Array[Dictionary] = []
+var _current_shrine_offers: Array[Dictionary] = []
 var _game_over: bool = false
 var _stage_clear_paused: bool = false
 var _level_up_paused: bool = false
@@ -95,10 +94,11 @@ func _ready() -> void:
 	elder_bark_boss.name = "ElderBarkBoss"
 	add_child(elder_bark_boss)
 
-	projectile_pool = ProjectilePool.new()
-	projectile_pool.name = "ProjectilePool"
-	add_child(projectile_pool)
-	projectile_pool.apply_upgrades(_upgrade_levels)
+	build_manager = BuildManager.new()
+
+	weapon_pool = WeaponPool.new()
+	weapon_pool.name = "WeaponPool"
+	add_child(weapon_pool)
 
 	pickup_pool = PickupPool.new()
 	pickup_pool.name = "PickupPool"
@@ -148,14 +148,19 @@ func _ready() -> void:
 	controls.restart_requested.connect(restart_game)
 	controls.upgrade_selected.connect(_on_upgrade_selected)
 	controls.shrine_buff_selected.connect(_on_shrine_buff_selected)
+	controls.level_up_refresh_pressed.connect(_on_level_up_refresh_pressed)
+	controls.level_up_banish_selected.connect(_on_level_up_banish_selected)
+	controls.level_up_skip_pressed.connect(_on_level_up_skip_pressed)
 	controls.mute_toggled.connect(sfx.set_muted)
 	controls.settings_closed.connect(enemy_pool.on_resume_from_pause)
 	controls.interact_pressed.connect(_on_interact_pressed)
 	controls.continue_overtime_pressed.connect(_on_continue_overtime_pressed)
 
 	player.hp_changed.connect(controls.set_health)
+	player.overheal_changed.connect(controls.set_overheal)
 	player.shield_changed.connect(controls.set_shield)
 	player.shield_broken.connect(_on_player_shield_broken)
+	player.player_thorns_triggered.connect(_on_player_thorns_triggered)
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
 	player.landed.connect(_on_player_landed)
@@ -174,10 +179,8 @@ func _ready() -> void:
 	elder_bark_boss.summon_adds_requested.connect(enemy_pool.spawn_boss_adds)
 	elder_bark_boss.all_bosses_defeated.connect(_on_all_bosses_defeated)
 
-	projectile_pool.enemy_hit.connect(_on_enemy_hit)
-	projectile_pool.enemy_killed.connect(_on_enemy_killed)
-	projectile_pool.jump_slam_triggered.connect(_on_jump_slam_triggered)
-	projectile_pool.attack_fired.connect(player.trigger_attack)
+	weapon_pool.weapon_hit.connect(_on_weapon_hit)
+	weapon_pool.weapon_fired.connect(_on_weapon_fired)
 
 	pickup_pool.xp_collected.connect(_on_xp_collected)
 	pickup_pool.gold_collected.connect(_on_gold_collected)
@@ -191,12 +194,15 @@ func _ready() -> void:
 	map_objectives.boss_curse_activated.connect(_on_boss_curse_activated)
 	map_objectives.stage_extract_requested.connect(_on_stage_extract_requested)
 
+	_sync_build_to_world()
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_overheal(player.get_overheal(), player.get_max_overheal())
 	controls.set_shield(player.get_shield(), player.get_max_shield())
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(enemy_pool.active_count, _kills)
 	controls.set_run_timer(_run_time)
 	controls.set_gold(run_gold)
+	controls.set_next_chest_cost(map_objectives.get_current_chest_cost())
 	_mm_shrine_pos.resize(16)
 	_mm_shrine_done.resize(16)
 	_mm_chest_pos.resize(32)
@@ -243,7 +249,7 @@ func _begin_shader_warmup() -> void:
 
 	enemy_pool.prepare_warmup(front_pos)
 	enemy_hazard_pool.prepare_warmup(front_pos)
-	projectile_pool.prepare_warmup(front_pos)
+	weapon_pool.prepare_warmup()
 	pickup_pool.prepare_warmup(front_pos)
 	vfx_pool.prepare_warmup(front_pos)
 	_warmup_frames_left = 2
@@ -269,10 +275,9 @@ func _process(delta: float) -> void:
 			enemy_pool.pack_visible_multimeshes(player.get_camera(), blob_shadow_layer)
 		if enemy_hazard_pool != null:
 			enemy_hazard_pool.pack_multimeshes()
-		if projectile_pool != null and player != null:
-			projectile_pool.sync_kill_aura_visual(
+		if weapon_pool != null and player != null:
+			weapon_pool.sync_aura_visual(
 				player.get_global_transform_interpolated().origin,
-				player.is_grounded(),
 				delta
 			)
 	if _warmup_layer == null:
@@ -282,7 +287,7 @@ func _process(delta: float) -> void:
 		if _warmup_frames_left == 0:
 			enemy_pool.finish_warmup()
 			enemy_hazard_pool.finish_warmup()
-			projectile_pool.finish_warmup()
+			weapon_pool.finish_warmup()
 			pickup_pool.finish_warmup()
 			vfx_pool.finish_warmup()
 		return
@@ -300,6 +305,8 @@ func _physics_process(delta: float) -> void:
 	if _objectives_spawn_pending:
 		_objectives_spawn_pending = false
 		map_objectives.spawn_all(arena, TerrainMath.get_spawn_position())
+		if controls != null:
+			controls.set_next_chest_cost(map_objectives.get_current_chest_cost())
 		var shrine_portal_2d: Array[Vector2] = []
 		var portal_pos: Vector3 = map_objectives.get_boss_portal_position()
 		if portal_pos != Vector3.ZERO:
@@ -362,14 +369,14 @@ func _physics_process(delta: float) -> void:
 		if not broken_pots.is_empty():
 			for bp: Vector3 in broken_pots:
 				_trigger_pot_break_fx(bp)
-	projectile_pool.step_combat(
+	_pre_weapon_enemy_count = enemy_pool.active_count
+	weapon_pool.step_weapons(
 		dt,
 		player.global_position,
+		player.velocity,
+		player.get_camera(),
+		build_manager,
 		enemy_pool,
-		player.get_facing_direction(),
-		player.is_grounded(),
-		player.get_ground_normal(),
-		false,
 		elder_bark_boss
 	)
 	var p_vel: Vector3 = player.velocity
@@ -472,7 +479,6 @@ func _on_player_landed(impact_speed: float) -> void:
 		return
 	var puff_scale: float = clampf(impact_speed / 13.5, 0.82, 1.28)
 	vfx_pool.spawn_ring(player.global_position, 9, 0.50, 3.7, puff_scale)
-	projectile_pool.trigger_jump_slam(player.global_position)
 
 
 func _on_player_died() -> void:
@@ -486,10 +492,43 @@ func _on_player_died() -> void:
 	controls.show_game_over(_kills)
 
 
-func _on_enemy_hit(world_pos: Vector3, damage: int, is_heavy: bool) -> void:
-	damage_numbers.spawn_number(world_pos, damage, is_heavy)
+func _on_weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int) -> void:
+	damage_numbers.spawn_number(world_pos, int(round(damage)), crit_count >= 1, crit_count)
 	sfx.play_bonk_hit()
-	player.add_screen_shake(0.14 if is_heavy else 0.07, 0.08 if is_heavy else 0.05)
+	player.add_screen_shake(0.14 if crit_count >= 1 else 0.07, 0.08 if crit_count >= 1 else 0.05)
+	if healed_hp > 0 and player != null:
+		player.heal_hp(float(healed_hp), true)
+	if enemy_pool != null:
+		var cur_cnt: int = enemy_pool.active_count
+		if cur_cnt < _pre_weapon_enemy_count:
+			var killed_n: int = _pre_weapon_enemy_count - cur_cnt
+			_pre_weapon_enemy_count = cur_cnt
+			for _k: int in range(killed_n):
+				_on_enemy_killed(world_pos)
+		elif cur_cnt > _pre_weapon_enemy_count:
+			_pre_weapon_enemy_count = cur_cnt
+
+
+func _on_weapon_fired(weapon_id: StringName) -> void:
+	if weapon_id == &"sword" and player != null:
+		player.trigger_attack()
+
+
+func _on_player_thorns_triggered(damage: float) -> void:
+	if _game_over or enemy_pool == null or player == null or damage <= 0.0:
+		return
+	var thorns_r_sq: float = 4.5 * 4.5
+	var p_pos: Vector3 = player.global_position
+	for i: int in range(enemy_pool.active_count - 1, -1, -1):
+		var dx: float = enemy_pool.pos_x[i] - p_pos.x
+		var dz: float = enemy_pool.pos_z[i] - p_pos.z
+		if dx * dx + dz * dz <= thorns_r_sq:
+			var hpos := Vector3(enemy_pool.pos_x[i], enemy_pool.pos_y[i] + 1.0, enemy_pool.pos_z[i])
+			# proc_coeff = 0.0: no crit, no lifesteal, no recursive weapon_hit.
+			var killed: bool = enemy_pool.damage_enemy(i, damage, dx, dz, 3.5)
+			damage_numbers.spawn_number(hpos, int(round(damage)), false, 0)
+			if killed:
+				_on_enemy_killed(hpos)
 
 
 func _on_hazard_hit_player(damage: float, _world_pos: Vector3, is_boss_hit: bool) -> void:
@@ -527,7 +566,7 @@ func _on_player_shield_broken() -> void:
 
 func _on_heart_collected(heal_fraction: float) -> void:
 	if player != null:
-		player.heal_hp(player.max_hp * heal_fraction)
+		player.heal_hp(player.max_hp * heal_fraction, true)
 	if controls != null:
 		controls.show_toast("HEART! +%d%% HP" % int(round(heal_fraction * 100.0)), Color(1.0, 0.36, 0.48), 1.8)
 
@@ -558,7 +597,8 @@ func _on_enemy_killed(world_pos: Vector3) -> void:
 	if is_big_kill:
 		xp_val *= 10
 	pickup_pool.spawn_xp(world_pos.x, world_pos.z, xp_val)
-	var gold_val: int = ObjectiveConfig.gold_per_kill(enemy_pool.elapsed_time)
+	var gold_mult: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.GOLD_GAIN), 0.1) if build_manager != null else 1.0
+	var gold_val: int = maxi(1, int(round(float(ObjectiveConfig.gold_per_kill(enemy_pool.elapsed_time)) * gold_mult)))
 	run_gold += gold_val
 	controls.set_gold(run_gold)
 	pickup_pool.spawn_gold_arc(world_pos, player.global_position)
@@ -581,7 +621,9 @@ func _on_jump_slam_triggered(world_pos: Vector3, is_landing_bonus: bool) -> void
 func _on_xp_collected(amount: int) -> void:
 	if _game_over or amount <= 0:
 		return
-	_xp += amount
+	var xp_mult: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.XP_GAIN), 0.1) if build_manager != null else 1.0
+	var gained_xp: int = maxi(1, int(round(float(amount) * xp_mult)))
+	_xp += gained_xp
 	sfx.play_xp_pickup()
 	controls.set_xp(_level, _xp, _xp_to_next)
 	if not _level_up_paused and not _shrine_modal_paused and _xp >= _xp_to_next:
@@ -591,51 +633,53 @@ func _on_xp_collected(amount: int) -> void:
 func _on_gold_collected(amount: int) -> void:
 	if _game_over or amount <= 0:
 		return
-	run_gold += amount
+	var gold_mult: float = maxf(build_manager.stats.get_stat(BuildTypes.StatId.GOLD_GAIN), 0.1) if build_manager != null else 1.0
+	var gained_gold: int = maxi(1, int(round(float(amount) * gold_mult)))
+	run_gold += gained_gold
 	sfx.play_gold_pickup()
 	controls.set_gold(run_gold)
 
 
-func _apply_combined_stats() -> void:
-	player.move_speed_mult = UpgradeConfig.get_move_speed_mult(_upgrade_levels) * _shrine_move_mult
-	player.pickup_radius = UpgradeConfig.get_pickup_radius(_upgrade_levels) * _shrine_pickup_mult
-	player.jump_power_mult = _shrine_jump_mult
-	projectile_pool.shrine_attack_speed_mult = maxf(_shrine_attack_speed_mult, 0.25)
-	projectile_pool.shrine_damage_mult = maxf(_shrine_damage_mult, 0.1)
-	projectile_pool.apply_upgrades(_upgrade_levels)
+func _sync_build_to_world() -> void:
+	if build_manager == null:
+		return
+	build_manager.sync_stats()
+	if player != null:
+		player.sync_from_stats_cache(build_manager.stats)
+	if enemy_pool != null:
+		var build_diff: float = build_manager.stats.get_stat(BuildTypes.StatId.DIFFICULTY)
+		var diff_delta: float = build_diff - _synced_build_difficulty
+		if absf(diff_delta) > 0.0001:
+			enemy_pool.stage_difficulty += diff_delta
+			_synced_build_difficulty = build_diff
+	if controls != null:
+		controls.set_build_slots(build_manager.get_hud_slots_snapshot())
 
 
-func _apply_shrine_buff(buff_id: String) -> Dictionary:
-	var def: Dictionary = ObjectiveConfig.get_shrine_buff(buff_id)
-	if def.is_empty():
-		return {}
-	var amount: float = float(def.get("amount", 0.0))
-	match buff_id:
-		"shrine_move_speed":
-			_shrine_move_mult *= (1.0 + amount)
-		"shrine_max_hp":
-			player.apply_max_hp_bonus(amount)
-		"shrine_attack_speed":
-			_shrine_attack_speed_mult *= (1.0 + amount)
-		"shrine_damage":
-			_shrine_damage_mult *= (1.0 + amount)
-		"shrine_pickup_range":
-			_shrine_pickup_mult *= (1.0 + amount)
-		"shrine_jump_power":
-			_shrine_jump_mult *= (1.0 + amount)
-	_apply_combined_stats()
-	return def
+func _format_stat_reward_label(reward: Dictionary) -> String:
+	var sid: int = int(reward.get("stat_id", 0))
+	var val: float = float(reward.get("value", 0.0))
+	var mod_type: int = int(reward.get("mod_type", -1))
+	var rname: String = str(reward.get("rarity_name", ""))
+	var sname: String = BuildTypes.get_stat_name(sid)
+	var vstr: String = ""
+	if BuildTypes.is_integer_stat(sid) or (mod_type == BuildTypes.ModType.FLAT and (sid == BuildTypes.StatId.MAX_HP or sid == BuildTypes.StatId.HP_REGEN or sid == BuildTypes.StatId.SHIELD or sid == BuildTypes.StatId.THORNS)):
+		vstr = "+%d %s" % [int(round(val)), sname]
+	else:
+		vstr = "+%d%% %s" % [int(round(val * 100.0)), sname]
+	return "%s %s" % [rname, vstr] if rname != "" else vstr
 
 
 func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
-	if _game_over:
+	if _game_over or build_manager == null:
 		return
 	sfx.play_shrine_complete()
 	vfx_pool.spawn_ring(world_pos, 10, 0.9, 5.2, 1.32)
 	player.add_screen_shake(0.26, 0.16)
-	var choices: Array[Dictionary] = ObjectiveConfig.roll_shrine_choices(3)
+	var choices: Array[Dictionary] = build_manager.roll_shrine_offers()
 	if choices.is_empty():
 		return
+	_current_shrine_offers = choices
 	_shrine_modal_paused = true
 	_hitstop_timer = 0.0
 	player.set_physics_process(false)
@@ -647,7 +691,15 @@ func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 func _on_shrine_buff_selected(buff_id: String) -> void:
 	if _game_over:
 		return
-	_apply_shrine_buff(buff_id)
+	var chosen: Dictionary = {}
+	for offer: Dictionary in _current_shrine_offers:
+		if str(offer.get("id", "")) == buff_id:
+			chosen = offer
+			break
+	if not chosen.is_empty():
+		build_manager.apply_offer(chosen)
+	_current_shrine_offers.clear()
+	_sync_build_to_world()
 	_shrine_modal_paused = false
 	if _xp >= _xp_to_next and not _level_up_paused:
 		_try_trigger_level_up()
@@ -660,22 +712,24 @@ func _on_shrine_buff_selected(buff_id: String) -> void:
 
 
 func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> void:
-	if _game_over:
+	if _game_over or build_manager == null:
 		return
 	run_gold = maxi(run_gold - cost_paid, 0)
 	controls.set_gold(run_gold)
+	controls.set_next_chest_cost(map_objectives.get_current_chest_cost())
 	sfx.play_chest_open()
 	vfx_pool.spawn_ring(world_pos, 9, 0.65, 4.4, 1.15)
 	player.add_screen_shake(0.20, 0.12)
-	var reward: Dictionary = ObjectiveConfig.roll_chest_buff()
+	var reward: Dictionary = build_manager.roll_chest_reward()
 	if not reward.is_empty():
-		_apply_shrine_buff(str(reward["id"]))
-		var msg: String = "CHEST OPENED!  %s" % str(reward.get("short_label", reward.get("title", "")))
-		controls.show_toast(msg, reward.get("accent_color", Color(1.0, 0.86, 0.28)))
+		build_manager.apply_offer(reward)
+		_sync_build_to_world()
+		var msg: String = "CHEST OPENED!  %s" % _format_stat_reward_label(reward)
+		controls.show_toast(msg, reward.get("rarity_color", Color(1.0, 0.86, 0.28)))
 
 
 func _grant_free_chest_rewards(count: int, world_pos: Vector3, toast_prefix: String) -> void:
-	if count <= 0:
+	if count <= 0 or build_manager == null:
 		return
 	if sfx != null:
 		sfx.play_chest_open()
@@ -684,12 +738,13 @@ func _grant_free_chest_rewards(count: int, world_pos: Vector3, toast_prefix: Str
 	var labels: PackedStringArray = PackedStringArray()
 	var last_col := Color(1.0, 0.86, 0.28)
 	for _i: int in range(count):
-		var reward: Dictionary = ObjectiveConfig.roll_chest_buff()
+		var reward: Dictionary = build_manager.roll_chest_reward()
 		if reward.is_empty():
 			continue
-		_apply_shrine_buff(str(reward["id"]))
-		labels.append(str(reward.get("short_label", reward.get("title", ""))))
-		last_col = reward.get("accent_color", last_col) as Color
+		build_manager.apply_offer(reward)
+		labels.append(_format_stat_reward_label(reward))
+		last_col = reward.get("rarity_color", last_col) as Color
+	_sync_build_to_world()
 	if controls != null:
 		var suffix: String = "  " + " • ".join(labels) if not labels.is_empty() else ""
 		controls.show_toast("%s%s" % [toast_prefix, suffix], last_col, 3.8)
@@ -780,23 +835,29 @@ func _on_continue_overtime_pressed() -> void:
 		controls.show_toast("OVERTIME RESUMED", Color(0.32, 0.98, 0.88), 2.4)
 
 
+func _get_level_up_action_costs() -> Dictionary:
+	return {
+		"refresh_cost": build_manager.get_refresh_cost(),
+		"banish_cost": build_manager.get_banish_cost(),
+		"skip_cost": build_manager.get_skip_cost(),
+		"gold": run_gold,
+	}
+
+
 func _try_trigger_level_up() -> void:
 	while _xp >= _xp_to_next:
-		var choices: Array[Dictionary] = UpgradeConfig.roll_choices(_upgrade_levels, 3)
+		_xp -= _xp_to_next
+		_level += 1
+		_xp_to_next = UpgradeConfig.xp_for_level(_level)
+		build_manager.set_player_level(_level)
+		player.on_level_up(_level)
+		var choices: Array[Dictionary] = build_manager.roll_level_up_offers(player.get_recent_hp_loss_frac())
 		if choices.is_empty():
-			# All upgrades are maxed; keep consuming levels without softlocking.
-			_xp -= _xp_to_next
-			_level += 1
-			_xp_to_next = UpgradeConfig.xp_for_level(_level)
-			player.on_level_up(_level)
 			sfx.play_level_up()
 			controls.set_xp(_level, _xp, _xp_to_next)
 			continue
 
-		_xp -= _xp_to_next
-		_level += 1
-		_xp_to_next = UpgradeConfig.xp_for_level(_level)
-		player.on_level_up(_level)
+		_current_level_up_offers = choices
 		_level_up_paused = true
 		_hitstop_timer = 0.0
 		_micro_hitstop_token += 1
@@ -806,35 +867,77 @@ func _try_trigger_level_up() -> void:
 		controls.reset_touch_state()
 		controls.set_xp(_level, _xp, _xp_to_next)
 		sfx.play_level_up()
-		controls.show_level_up(choices)
+		controls.show_level_up(choices, _get_level_up_action_costs())
 		return
 
 
-func _on_upgrade_selected(upgrade_id: String) -> void:
-	if _game_over:
-		return
-	var def: Dictionary = UpgradeConfig.get_definition(upgrade_id)
-	if not def.is_empty():
-		var max_lv: int = int(def["max_level"])
-		var cur_lv: int = int(_upgrade_levels.get(upgrade_id, 0))
-		if cur_lv < max_lv:
-			_upgrade_levels[upgrade_id] = cur_lv + 1
-			if upgrade_id == "vitality_heart":
-				player.apply_max_hp_bonus(UpgradeConfig.VITALITY_HEART_HP_BONUS)
-
-	_apply_combined_stats()
-
+func _resume_after_level_up() -> void:
 	if _xp >= _xp_to_next:
 		_try_trigger_level_up()
 		if _level_up_paused:
 			return
-
 	_level_up_paused = false
 	player.set_physics_process(true)
 	enemy_pool.on_resume_from_pause()
 	damage_numbers.paused = false
 	controls.hide_level_up()
 	controls.set_xp(_level, _xp, _xp_to_next)
+
+
+func _on_upgrade_selected(upgrade_id: String) -> void:
+	if _game_over:
+		return
+	var chosen: Dictionary = {}
+	for offer: Dictionary in _current_level_up_offers:
+		if str(offer.get("id", "")) == upgrade_id:
+			chosen = offer
+			break
+	if not chosen.is_empty():
+		build_manager.apply_offer(chosen)
+	_current_level_up_offers.clear()
+	_sync_build_to_world()
+	_resume_after_level_up()
+
+
+func _on_level_up_refresh_pressed() -> void:
+	if _game_over or not _level_up_paused:
+		return
+	var res: Dictionary = build_manager.refresh_offers(run_gold, player.get_recent_hp_loss_frac())
+	if not bool(res.get("ok", false)):
+		return
+	run_gold = maxi(run_gold - int(res.get("cost", 0)), 0)
+	controls.set_gold(run_gold)
+	_current_level_up_offers = res.get("offers", [])
+	controls.redeal_level_up_cards(_current_level_up_offers, _get_level_up_action_costs())
+
+
+func _on_level_up_banish_selected(card_idx: int) -> void:
+	if _game_over or not _level_up_paused:
+		return
+	var res: Dictionary = build_manager.banish_offer_at(card_idx, run_gold)
+	if not bool(res.get("ok", false)):
+		return
+	run_gold = maxi(run_gold - int(res.get("cost", 0)), 0)
+	controls.set_gold(run_gold)
+	_current_level_up_offers = res.get("offers", [])
+	controls.redeal_level_up_cards(_current_level_up_offers, _get_level_up_action_costs())
+
+
+func _on_level_up_skip_pressed() -> void:
+	if _game_over or not _level_up_paused:
+		return
+	var res: Dictionary = build_manager.skip_level_up(run_gold)
+	if not bool(res.get("ok", false)):
+		return
+	var cost: int = int(res.get("cost", 0))
+	var bonus_gold: int = int(res.get("bonus_gold", 0))
+	var heal_frac: float = float(res.get("heal_frac", 0.12))
+	run_gold = maxi(run_gold - cost, 0) + bonus_gold
+	controls.set_gold(run_gold)
+	player.heal_hp(player.max_hp * heal_frac, true)
+	_current_level_up_offers.clear()
+	controls.show_toast("SKIPPED! +%d%% HP  +%dG" % [int(round(heal_frac * 100.0)), bonus_gold], Color(0.38, 0.94, 0.56), 2.0)
+	_resume_after_level_up()
 
 
 func restart_game() -> void:
@@ -844,12 +947,10 @@ func restart_game() -> void:
 	_level = 1
 	_xp = 0
 	_xp_to_next = UpgradeConfig.xp_for_level(1)
-	_upgrade_levels = UpgradeConfig.default_levels()
-	_shrine_move_mult = 1.0
-	_shrine_attack_speed_mult = 1.0
-	_shrine_damage_mult = 1.0
-	_shrine_pickup_mult = 1.0
-	_shrine_jump_mult = 1.0
+	_synced_build_difficulty = 0.0
+	_pre_weapon_enemy_count = 0
+	_current_level_up_offers.clear()
+	_current_shrine_offers.clear()
 	_game_over = false
 	_stage_clear_paused = false
 	_level_up_paused = false
@@ -871,7 +972,10 @@ func restart_game() -> void:
 	if elder_bark_boss != null:
 		elder_bark_boss.clear_bosses()
 	enemy_pool.get_spawn_director().reset_for_stage(0, true)
-	projectile_pool.reset_pool()
+	if build_manager != null:
+		build_manager.reset_run()
+	if weapon_pool != null:
+		weapon_pool.reset_pool()
 	pickup_pool.reset_pool()
 	vfx_pool.reset_pool()
 	if map_objectives != null:
@@ -902,24 +1006,24 @@ func restart_game() -> void:
 	# 3. Teleport player cleanly onto rebuilt terrain and snap camera rig interpolation.
 	player.reset_player()
 	player.reset_physics_interpolation()
+	_sync_build_to_world()
 	var cam_rig: VerticalCameraRig = player.get_camera_rig()
 	if cam_rig != null:
 		cam_rig.snap_after_teleport()
 	player.set_physics_process(true)
-	projectile_pool.sync_kill_aura_visual(
-		player.get_global_transform_interpolated().origin,
-		player.is_grounded(),
-		1.0
-	)
+	if weapon_pool != null:
+		weapon_pool.sync_aura_visual(player.get_global_transform_interpolated().origin, 1.0)
 	_objectives_spawn_pending = true
 
 	controls.set_health(player.hp, player.max_hp)
+	controls.set_overheal(player.get_overheal(), player.get_max_overheal())
 	controls.set_shield(player.get_shield(), player.get_max_shield())
 	controls.set_rear_threats(_rear_threat_angles, _rear_threat_urgencies, 0)
 	controls.set_xp(_level, _xp, _xp_to_next)
 	controls.set_hud_stats(0, 0)
 	controls.set_run_timer(0.0)
 	controls.set_gold(0)
+	controls.set_next_chest_cost(map_objectives.get_current_chest_cost() if map_objectives != null else 30)
 	controls.set_minimap_texture(MinimapBaker.bake_forest_texture(256))
 
 
@@ -996,9 +1100,9 @@ func _feed_minimap_state(delta: float, speed_for_fx: float, paused_ui: bool) -> 
 	elif not mb_active:
 		controls.set_miniboss_bar(false, "", 0.0, 1.0)
 
-	var aura_r: float = 3.8
-	if projectile_pool != null:
-		aura_r = projectile_pool.get_kill_aura_radius()
+	var aura_r: float = 0.0
+	if build_manager != null and build_manager.has_weapon(&"aura"):
+		aura_r = build_manager.get_weapon_effective_size(&"aura")
 
 	var super_gem_count: int = 0
 	if pickup_pool != null and not paused_ui:

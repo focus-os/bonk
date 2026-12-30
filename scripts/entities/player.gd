@@ -14,6 +14,9 @@ signal bhop_dust_requested(world_pos: Vector3, move_dir: Vector3, speed_ratio: f
 signal sticky_slide_disarmed()
 signal shield_changed(current_shield: float, max_shield: float)
 signal shield_broken()
+signal overheal_changed(current_overheal: float, max_overheal: float)
+signal player_evaded()
+signal player_thorns_triggered(damage: float)
 
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
@@ -151,6 +154,15 @@ var hp_regen_per_min: float = BASE_HP_REGEN_PER_MIN
 var _hp_regen_accum: float = 0.0
 var raw_armor: float = 0.0
 var raw_evasion: float = 0.0
+var overheal: float = 0.0
+var overheal_max: float = 0.0
+var thorns_damage: float = 0.0
+var extra_jumps: int = 0
+var jump_height_mult: float = 1.0
+var _hp_loss_buckets: PackedFloat32Array = PackedFloat32Array()
+var _hp_loss_bucket_idx: int = 0
+var _hp_loss_bucket_timer: float = 0.0
+var _hp_loss_total: float = 0.0
 var level: int = 1
 var player_base_damage: float = BASE_PLAYER_DAMAGE + 1.0
 var _evasion_rng := RandomNumberGenerator.new()
@@ -469,22 +481,71 @@ func apply_max_hp_bonus(bonus: float) -> void:
 	hp_changed.emit(hp, max_hp)
 
 
+func sync_from_stats_cache(stats: PlayerStatsCache) -> void:
+	if stats == null:
+		return
+	stats.recompute_if_dirty()
+	var prev_max_hp: float = max_hp
+	var new_max_hp: float = maxf(stats.get_stat(BuildTypes.StatId.MAX_HP), 1.0)
+	var hp_delta: float = new_max_hp - prev_max_hp
+	max_hp = new_max_hp
+	if hp_delta > 0.0:
+		hp = minf(hp + hp_delta, max_hp)
+	else:
+		hp = minf(hp, max_hp)
+	hp_changed.emit(hp, max_hp)
+
+	hp_regen_per_min = maxf(stats.get_stat(BuildTypes.StatId.HP_REGEN), 0.0)
+
+	var prev_max_shield: float = max_shield
+	var new_max_shield: float = maxf(stats.get_stat(BuildTypes.StatId.SHIELD), 0.0)
+	max_shield = new_max_shield
+	if max_shield > prev_max_shield:
+		shield = minf(shield + (max_shield - prev_max_shield), max_shield)
+	else:
+		shield = minf(shield, max_shield)
+	shield_changed.emit(shield, max_shield)
+
+	overheal_max = max_hp * maxf(0.0, stats.get_stat(BuildTypes.StatId.OVERHEAL))
+	overheal = minf(overheal, overheal_max)
+	overheal_changed.emit(overheal, overheal_max)
+
+	raw_armor = maxf(stats.get_stat(BuildTypes.StatId.ARMOR), 0.0)
+	raw_evasion = maxf(stats.get_stat(BuildTypes.StatId.EVASION), 0.0)
+	thorns_damage = maxf(stats.get_stat(BuildTypes.StatId.THORNS), 0.0)
+	move_speed_mult = maxf(stats.get_stat(BuildTypes.StatId.MOVE_SPEED), 0.1)
+	extra_jumps = maxi(0, int(floor(stats.get_stat(BuildTypes.StatId.EXTRA_JUMPS))))
+	max_jumps = MAX_JUMPS + extra_jumps
+	jump_height_mult = maxf(1.0 + stats.get_stat(BuildTypes.StatId.JUMP_HEIGHT), 0.25)
+	jump_power_mult = jump_height_mult
+	pickup_radius = UpgradeConfig.BASE_PICKUP_RADIUS * maxf(stats.get_stat(BuildTypes.StatId.PICKUP_RANGE), 0.1)
+	level = stats.player_level
+	player_base_damage = stats.player_base_damage
+
+
 func on_level_up(new_level: int) -> void:
 	level = maxi(new_level, 1)
-	max_hp += 2.0
 	var micro_heal: float = max_hp * 0.10
 	hp = minf(hp + micro_heal, max_hp)
 	player_base_damage = BASE_PLAYER_DAMAGE + float(level)
 	hp_changed.emit(hp, max_hp)
 
 
-func heal_hp(amount: float) -> void:
+func heal_hp(amount: float, allow_overheal: bool = false) -> void:
 	if amount <= 0.0 or hp <= 0.0 or _is_dead:
 		return
 	var prev_hp: float = hp
-	hp = minf(hp + amount, max_hp)
+	var missing: float = maxf(max_hp - hp, 0.0)
+	var to_hp: float = minf(amount, missing)
+	hp += to_hp
+	var leftover: float = amount - to_hp
 	if hp > prev_hp:
 		hp_changed.emit(hp, max_hp)
+	if allow_overheal and leftover > 0.0 and overheal_max > 0.0:
+		var prev_oh: float = overheal
+		overheal = minf(overheal + leftover, overheal_max)
+		if overheal > prev_oh:
+			overheal_changed.emit(overheal, overheal_max)
 
 
 func get_shield() -> float:
@@ -495,6 +556,35 @@ func get_max_shield() -> float:
 	return max_shield
 
 
+func get_overheal() -> float:
+	return overheal
+
+
+func get_max_overheal() -> float:
+	return overheal_max
+
+
+func get_recent_hp_loss_frac() -> float:
+	return clampf(_hp_loss_total, 0.0, 1.0)
+
+
+func _ensure_hp_loss_buckets() -> void:
+	if _hp_loss_buckets.size() != 30:
+		_hp_loss_buckets.resize(30)
+		_hp_loss_buckets.fill(0.0)
+		_hp_loss_bucket_idx = 0
+		_hp_loss_bucket_timer = 0.0
+		_hp_loss_total = 0.0
+
+
+func _record_hp_loss(loss_frac: float) -> void:
+	if loss_frac <= 0.0:
+		return
+	_ensure_hp_loss_buckets()
+	_hp_loss_buckets[_hp_loss_bucket_idx] += loss_frac
+	_hp_loss_total += loss_frac
+
+
 func get_player_base_damage() -> float:
 	return player_base_damage
 
@@ -502,6 +592,14 @@ func get_player_base_damage() -> float:
 func _step_sustain(dt: float) -> void:
 	if _is_dead or hp <= 0.0:
 		return
+	_ensure_hp_loss_buckets()
+	_hp_loss_bucket_timer += dt
+	while _hp_loss_bucket_timer >= 1.0:
+		_hp_loss_bucket_timer -= 1.0
+		_hp_loss_bucket_idx = (_hp_loss_bucket_idx + 1) % 30
+		var old_val: float = _hp_loss_buckets[_hp_loss_bucket_idx]
+		_hp_loss_buckets[_hp_loss_bucket_idx] = 0.0
+		_hp_loss_total = maxf(0.0, _hp_loss_total - old_val)
 	if hp_regen_per_min > 0.0 and hp < max_hp:
 		_hp_regen_accum += (hp_regen_per_min / 60.0) * dt
 		if _hp_regen_accum >= 0.01:
@@ -511,6 +609,12 @@ func _step_sustain(dt: float) -> void:
 			hp_changed.emit(hp, max_hp)
 	else:
 		_hp_regen_accum = 0.0
+	if overheal > 0.0:
+		if overheal_max > 0.0:
+			overheal = maxf(0.0, overheal - overheal_max * 0.04 * dt)
+		else:
+			overheal = 0.0
+		overheal_changed.emit(overheal, overheal_max)
 	if _shield_delay_timer > 0.0:
 		_shield_delay_timer = maxf(_shield_delay_timer - dt, 0.0)
 	elif max_shield > 0.0 and shield < max_shield:
@@ -536,6 +640,7 @@ func take_damage(amount: float, is_boss_hit: bool = false) -> bool:
 		var ev_val: float = maxf(raw_evasion, 0.0)
 		var evasion_chance: float = (ev_val / (ev_val + 1.0)) * 0.999
 		if _evasion_rng.randf() < evasion_chance:
+			player_evaded.emit()
 			return false
 
 	# Hyperbolic armor DR (alpha = 0.50 on boss/miniboss hits, 1.0 otherwise).
@@ -556,6 +661,8 @@ func take_damage(amount: float, is_boss_hit: bool = false) -> bool:
 		add_screen_shake(0.24, 0.12)
 		shield_changed.emit(shield, max_shield)
 		damaged.emit(prev_shield - shield)
+		if thorns_damage > 0.0:
+			player_thorns_triggered.emit(thorns_damage)
 		if shield <= 0.0:
 			shield_broken.emit()
 		if _grounded and not _is_sliding and _anim_map.has("hit"):
@@ -563,13 +670,26 @@ func take_damage(amount: float, is_boss_hit: bool = false) -> bool:
 			_set_anim_clip(str(_anim_map["hit"]), true)
 		return true
 
-	hp = maxf(hp - damage_taken, 0.0)
+	# Absorb through Overheal before base HP.
+	var rem_dmg: float = damage_taken
+	if overheal > 0.0:
+		var absorbed_oh: float = minf(overheal, rem_dmg)
+		overheal = maxf(overheal - absorbed_oh, 0.0)
+		rem_dmg -= absorbed_oh
+		overheal_changed.emit(overheal, overheal_max)
+	var prev_hp: float = hp
+	hp = maxf(hp - rem_dmg, 0.0)
+	var hp_lost: float = prev_hp - hp
+	if hp_lost > 0.0 and max_hp > 0.0:
+		_record_hp_loss(hp_lost / max_hp)
 	invuln_timer = INVULN_DURATION
 	_hit_flash_timer = HIT_FLASH_DURATION
 	_apply_hit_flash(1.0)
 	add_screen_shake(0.32, 0.16)
 	hp_changed.emit(hp, max_hp)
 	damaged.emit(damage_taken)
+	if thorns_damage > 0.0:
+		player_thorns_triggered.emit(thorns_damage)
 	if hp <= 0.0:
 		_is_dead = true
 		_attack_anim_timer = 0.0
@@ -595,6 +715,9 @@ func reset_player() -> void:
 	_air_time = 0.0
 	_just_jumped = false
 	_last_air_time_on_land = 0.0
+	extra_jumps = 0
+	jump_height_mult = 1.0
+	max_jumps = MAX_JUMPS
 	_jumps_remaining = max_jumps
 	_coyote_timer = COYOTE_TIME
 	_jump_buffer_timer = 0.0
@@ -625,6 +748,14 @@ func reset_player() -> void:
 	hp = BASE_MAX_HP
 	max_shield = BASE_MAX_SHIELD
 	shield = BASE_MAX_SHIELD
+	overheal = 0.0
+	overheal_max = 0.0
+	thorns_damage = 0.0
+	_ensure_hp_loss_buckets()
+	_hp_loss_buckets.fill(0.0)
+	_hp_loss_bucket_idx = 0
+	_hp_loss_bucket_timer = 0.0
+	_hp_loss_total = 0.0
 	shield_recharge_delay = SHIELD_RECHARGE_DELAY
 	_shield_delay_timer = 0.0
 	hp_regen_per_min = BASE_HP_REGEN_PER_MIN
@@ -655,6 +786,7 @@ func reset_player() -> void:
 	reset_camera()
 	_update_shadow()
 	hp_changed.emit(hp, max_hp)
+	overheal_changed.emit(overheal, overheal_max)
 	shield_changed.emit(shield, max_shield)
 
 
