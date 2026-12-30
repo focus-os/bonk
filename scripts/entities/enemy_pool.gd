@@ -118,6 +118,9 @@ const BUDGET_MIN1_END: float = 28.0
 const BUDGET_MIN2_TARGET: float = 38.0
 const BUDGET_MIN3_END: float = 46.0
 const BUDGET_LATE_5MIN: float = 66.0
+
+var run_skeleton_kills: int = 0
+var run_poison_procs: int = 0
 const BUDGET_MAX_CAP: float = 105.0
 const MAX_REGULAR_SPAWNS_PER_SEC: int = 8
 const MAX_SPAWNS_PER_TICK: int = 8
@@ -627,6 +630,8 @@ func reset_pool(is_retry: bool = true) -> void:
 	total_forward_placements = 0
 	total_flank_placements = 0
 	total_scramble_triggers = 0
+	run_skeleton_kills = 0
+	run_poison_procs = 0
 	_vis_counts.fill(0)
 	spatial_grid.clear()
 	_sync_multimesh_counts()
@@ -1235,6 +1240,8 @@ func damage_enemy(idx: int, dmg: float, dir_x: float, dir_z: float, knockback: f
 		var killed_dmg: float = e_damage[idx]
 		var killed_poison_stacks: int = e_poison_stacks[idx]
 		var killed_poison_ticks: int = e_poison_ticks[idx]
+		if killed_card == CARD_SKELETON or killed_card == CARD_ARMORED_SKELETON:
+			run_skeleton_kills += 1
 		last_killed_is_elite = killed_mod > 0 and not killed_is_miniboss and e_arch[idx] != ARCH_GHOST
 		last_killed_is_miniboss = killed_is_miniboss
 		last_killed_name = killed_name
@@ -1272,6 +1279,7 @@ func _enqueue_miasma(pos: Vector3, spread_stacks: int) -> void:
 func apply_poison(idx: int, stacks: int, duration_mult: float = 1.0) -> void:
 	if idx < 0 or idx >= active_count or stacks <= 0:
 		return
+	run_poison_procs += 1
 	e_poison_stacks[idx] += stacks
 	var new_ticks: int = maxi(1, int(roundf(float(POISON_BASE_TICKS) * maxf(duration_mult, 0.1))))
 	e_poison_ticks[idx] = maxi(e_poison_ticks[idx], new_ticks)
@@ -1304,6 +1312,19 @@ func apply_stun(idx: int, duration_sec: float) -> void:
 	var new_ticks: int = maxi(1, int(roundf(duration_sec * 2.0)))
 	e_stun_ticks[idx] = maxi(e_stun_ticks[idx], new_ticks)
 	_release_token(idx)
+
+
+func apply_radial_stun(center: Vector3, radius: float, duration_sec: float) -> int:
+	if active_count <= 0 or radius <= 0.0 or duration_sec <= 0.0:
+		return 0
+	var hit_n: int = spatial_grid.query_radius(center, radius, e_pos, _sep_buf)
+	var stunned: int = 0
+	for i: int in range(hit_n):
+		var idx: int = _sep_buf[i]
+		if idx >= 0 and idx < active_count:
+			apply_stun(idx, duration_sec)
+			stunned += 1
+	return stunned
 
 
 func apply_bloodmark(idx: int, pop_threshold_add: float) -> void:

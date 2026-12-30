@@ -76,6 +76,19 @@ var _active_microwave_rarity: int = 0
 var _active_microwave_items: Array[Dictionary] = []
 var _challenge_squad_uids: Array[int] = []
 var _pot_rng := RandomNumberGenerator.new()
+var meta_progression: MetaProgression
+var _meta_hub_paused: bool = false
+var _is_initial_pre_run: bool = false
+var _meta_committed_for_run: bool = false
+var _synced_challenge_difficulty: float = 0.0
+var _run_silver_pots: int = 0
+var _run_shrines_activated: int = 0
+var _run_chests_opened: int = 0
+var _run_magnet_shrines: int = 0
+var _run_bosses_killed: int = 0
+var _run_ascensions: int = 0
+var _run_max_speed: float = 0.0
+var _last_meta_summary: Dictionary = {}
 
 
 func _ready() -> void:
@@ -112,7 +125,10 @@ func _ready() -> void:
 	elder_bark_boss.name = "ElderBarkBoss"
 	add_child(elder_bark_boss)
 
+	meta_progression = MetaProgression.new()
 	build_manager = BuildManager.new()
+	build_manager.configure_meta(meta_progression)
+	build_manager.reset_run()
 
 	weapon_pool = WeaponPool.new()
 	weapon_pool.name = "WeaponPool"
@@ -144,6 +160,7 @@ func _ready() -> void:
 	controls.name = "TabletControls"
 	add_child(controls)
 	controls.set_player_ref(player, player.get_camera())
+	controls.set_meta_progression(meta_progression)
 
 	controls.move_changed.connect(player.set_move_input)
 	controls.jump_pressed.connect(player.trigger_jump)
@@ -178,6 +195,9 @@ func _ready() -> void:
 	controls.microwave_item_selected.connect(_on_microwave_item_selected)
 	controls.inspect_opened.connect(_on_inspect_opened)
 	controls.inspect_closed.connect(_on_inspect_closed)
+	controls.play_run_requested.connect(_on_play_run_requested)
+	controls.meta_hub_requested.connect(_on_meta_hub_requested)
+	controls.meta_hub_closed.connect(_on_meta_hub_closed)
 
 	player.hp_changed.connect(controls.set_health)
 	player.overheal_changed.connect(controls.set_overheal)
@@ -186,6 +206,7 @@ func _ready() -> void:
 	player.player_thorns_triggered.connect(_on_player_thorns_triggered)
 	player.player_evaded.connect(_on_player_evaded)
 	player.wax_rail_triggered.connect(_on_wax_rail_triggered)
+	player.flex_block_triggered.connect(_on_player_flex_block)
 	player.damaged.connect(_on_player_damaged)
 	player.died.connect(_on_player_died)
 	player.landed.connect(_on_player_landed)
@@ -260,6 +281,7 @@ func _ready() -> void:
 
 	_pot_rng.randomize()
 	_sync_build_to_world()
+	_apply_hero_and_challenge_to_run()
 	_pre_hit_hp = player.hp
 	_pre_hit_shield = player.shield
 	_pre_hit_overheal = player.overheal
@@ -286,6 +308,11 @@ func _ready() -> void:
 	_objectives_spawn_pending = true
 
 	_begin_shader_warmup()
+	_is_initial_pre_run = true
+	_meta_hub_paused = true
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.open_meta_hub(true, false)
 
 
 func _begin_shader_warmup() -> void:
@@ -402,7 +429,7 @@ func _physics_process(delta: float) -> void:
 		var scale_f: float = clampf(1.0 - air_h * 0.09, 0.42, 1.0)
 		var sh_opacity: float = clampf(0.48 - air_h * 0.045, 0.10, 0.48)
 		blob_shadow_layer.set_dynamic_shadow(0, Vector3(p_pos.x, g_y, p_pos.z), g_n, 1.25 * scale_f, sh_opacity)
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or _meta_hub_paused:
 		return
 	var dt: float = minf(delta, 0.05)
 	if _burst_cooldown > 0.0:
@@ -428,11 +455,12 @@ func _physics_process(delta: float) -> void:
 		_pre_hit_overheal = player.overheal
 	enemy_pool.step_enemies(dt, player)
 	if build_manager != null and player != null:
+		var plague_active: bool = build_manager.is_weapon_ascended(&"poison_flask") or build_manager.get_selected_hero_id() == &"amog"
 		var dot_kills: int = enemy_pool.tick_status_effects(
 			dt,
 			build_manager.stats.get_stat(BuildTypes.StatId.DAMAGE),
 			player.get_player_base_damage(),
-			build_manager.is_weapon_ascended(&"poison_flask")
+			plague_active
 		)
 		for _dk: int in range(dot_kills):
 			_on_enemy_killed(player.global_position)
@@ -454,7 +482,7 @@ func _physics_process(delta: float) -> void:
 		elder_bark_boss.step_bosses(dt, player.global_position, player._velocity, enemy_hazard_pool, _on_hazard_hit_player)
 	if enemy_hazard_pool != null and player != null:
 		enemy_hazard_pool.step_hazards(dt, player.global_position, 0.62, 2.05, _on_hazard_hit_player)
-	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused:
+	if _game_over or _level_up_paused or _shrine_modal_paused or _stage_clear_paused or _inspect_paused or _meta_hub_paused:
 		return
 	if arena != null and player != null:
 		var broken_pots: PackedVector3Array = arena.check_breakable_pots(player.global_position, 1.35)
@@ -463,6 +491,8 @@ func _physics_process(delta: float) -> void:
 				_trigger_pot_break_fx(bp)
 	var p_vel: Vector3 = player._velocity
 	var p_horiz_spd: float = player.get_horizontal_speed()
+	if p_horiz_spd > _run_max_speed:
+		_run_max_speed = p_horiz_spd
 	var p_vel_xz := Vector2(p_vel.x, p_vel.z)
 	if build_manager != null and player != null:
 		build_manager.update_dynamic_combat_state(
@@ -556,8 +586,17 @@ func _trigger_pot_break_fx(pos: Vector3) -> void:
 		player.heal_hp(8.0, true)
 	elif pickup_pool != null and enemy_pool != null:
 		pickup_pool.spawn_xp(pos.x, pos.z, maxi(5, UpgradeConfig.xp_per_kill(enemy_pool.elapsed_time)))
+	var silver_gain: int = 0
+	if _pot_rng.randf() < 0.12:
+		silver_gain = 6 if is_big_pot else 2
+		_run_silver_pots += silver_gain
+		if sfx != null and sfx.has_method("play_gold_pickup"):
+			sfx.call("play_gold_pickup")
 	if controls != null:
-		controls.show_toast("POT! +%.2f%% LUCK  +%dG" % [luck_gain * 100.0, gold_gain], Color(0.54, 1.0, 0.56), 1.4)
+		if silver_gain > 0:
+			controls.show_toast("SILVER POT! +%d◆  +%.2f%% LUCK  +%dG" % [silver_gain, luck_gain * 100.0, gold_gain], Color(0.84, 0.92, 1.0), 1.8)
+		else:
+			controls.show_toast("POT! +%.2f%% LUCK  +%dG" % [luck_gain * 100.0, gold_gain], Color(0.54, 1.0, 0.56), 1.4)
 
 
 func _on_spawn_burst_requested() -> void:
@@ -666,7 +705,8 @@ func _on_player_died() -> void:
 	player.set_physics_process(false)
 	damage_numbers.paused = true
 	controls.reset_touch_state()
-	controls.show_game_over(_kills)
+	var meta_res: Dictionary = _commit_run_meta_once(false)
+	controls.show_game_over(_kills, meta_res)
 
 
 func _on_weapon_hit(world_pos: Vector3, damage: float, crit_count: int, healed_hp: int) -> void:
@@ -854,6 +894,7 @@ func _format_stat_reward_label(reward: Dictionary) -> String:
 func _on_shrine_completed(_shrine_index: int, world_pos: Vector3) -> void:
 	if _game_over or build_manager == null:
 		return
+	_run_shrines_activated += 1
 	sfx.play_shrine_complete()
 	vfx_pool.spawn_ring(world_pos, 10, 0.9, 5.2, 1.32)
 	player.add_screen_shake(0.26, 0.16)
@@ -907,6 +948,7 @@ func _on_shrine_buff_selected(buff_id: String) -> void:
 func _on_chest_opened(_chest_index: int, world_pos: Vector3, cost_paid: int) -> void:
 	if _game_over or build_manager == null:
 		return
+	_run_chests_opened += 1
 	var was_key_free: bool = cost_paid == 0
 	run_gold = maxi(run_gold - cost_paid, 0)
 	controls.set_gold(run_gold)
@@ -956,6 +998,7 @@ func _on_interact_pressed() -> void:
 func _on_greed_shrine_activated(world_pos: Vector3) -> void:
 	if _game_over:
 		return
+	_run_shrines_activated += 1
 	enemy_pool.get_spawn_director().add_difficulty(0.05)
 	var gold_gain: int = maxi(1, roundi(float(map_objectives.get_current_chest_cost()) * 0.10))
 	run_gold += gold_gain
@@ -968,6 +1011,7 @@ func _on_greed_shrine_activated(world_pos: Vector3) -> void:
 func _on_moai_shrine_activated(world_pos: Vector3) -> void:
 	if _game_over or build_manager == null:
 		return
+	_run_shrines_activated += 1
 	var choices: Array[Dictionary] = build_manager.roll_moai_offers()
 	if choices.is_empty():
 		return
@@ -1045,6 +1089,8 @@ func _on_vendor_item_selected(card_idx: int) -> void:
 func _on_magnet_shrine_activated(world_pos: Vector3) -> void:
 	if _game_over or pickup_pool == null:
 		return
+	_run_shrines_activated += 1
+	_run_magnet_shrines += 1
 	var latched: int = pickup_pool.magnet_all_gems()
 	sfx.play_shrine_complete()
 	vfx_pool.spawn_ring(world_pos, 12, 1.0, 9.0, 1.35)
@@ -1054,6 +1100,7 @@ func _on_magnet_shrine_activated(world_pos: Vector3) -> void:
 func _on_challenge_shrine_activated(world_pos: Vector3) -> void:
 	if _game_over or enemy_pool == null:
 		return
+	_run_shrines_activated += 1
 	sfx.play_shrine_complete()
 	vfx_pool.spawn_ring(world_pos, 10, 0.9, 6.2, 1.3)
 	var base_hp: float = enemy_pool.get_scaled_enemy_hp()
@@ -1240,6 +1287,7 @@ func _on_boss_curse_activated(pos: Vector3) -> void:
 
 
 func _on_all_bosses_defeated() -> void:
+	_run_bosses_killed += 1
 	if map_objectives != null:
 		map_objectives.open_extraction_portal()
 	var dir: SpawnDirector = enemy_pool.get_spawn_director()
@@ -1265,12 +1313,14 @@ func _on_stage_extract_requested() -> void:
 	damage_numbers.paused = true
 	controls.reset_touch_state()
 	controls.set_interact_prompt(false)
+	var meta_res: Dictionary = _commit_run_meta_once(true)
 	controls.show_stage_clear({
 		"time_sec": _run_time,
 		"level": _level,
 		"kills": _kills,
 		"gold": run_gold,
 		"boss_curses": _boss_curses_cleared,
+		"meta_summary": meta_res,
 	})
 
 
@@ -1346,6 +1396,8 @@ func _on_upgrade_selected(upgrade_id: String) -> void:
 			chosen = offer
 			break
 	if not chosen.is_empty():
+		if bool(chosen.get("is_ascension", false)):
+			_run_ascensions += 1
 		build_manager.apply_offer(chosen)
 	_current_level_up_offers.clear()
 	_sync_build_to_world()
@@ -1417,6 +1469,134 @@ func _on_level_up_skip_pressed() -> void:
 	_resume_after_level_up()
 
 
+func _apply_hero_and_challenge_to_run() -> void:
+	if build_manager != null and player != null:
+		var hero: Dictionary = build_manager.get_selected_hero()
+		var accent: Color = hero.get("accent_color", Color.WHITE) as Color
+		player.set_hero_accent(accent)
+		player.set_flex_enabled(build_manager.get_selected_hero_id() == &"megachad")
+	if enemy_pool != null and meta_progression != null:
+		var want_chal_diff: float = meta_progression.get_challenge_difficulty_bonus()
+		var diff_delta: float = want_chal_diff - _synced_challenge_difficulty
+		if absf(diff_delta) > 0.0001:
+			enemy_pool.stage_difficulty += diff_delta
+			_synced_challenge_difficulty = want_chal_diff
+
+
+func _on_player_flex_block(pos: Vector3) -> void:
+	if enemy_pool == null:
+		return
+	var stunned: int = enemy_pool.apply_radial_stun(pos, HeroCatalog.MEGACHAD_FLEX_RADIUS, HeroCatalog.MEGACHAD_FLEX_STUN_DURATION)
+	if vfx_pool != null:
+		vfx_pool.spawn_ring(pos, 10, 0.8, HeroCatalog.MEGACHAD_FLEX_RADIUS, 0.55)
+	if sfx != null and sfx.has_method("play_shrine_complete"):
+		sfx.call("play_shrine_complete")
+	if controls != null:
+		controls.show_toast("FLEX! BLOCKED + STUN %d" % stunned, Color(1.0, 0.84, 0.28), 1.3)
+
+
+func _on_meta_hub_requested() -> void:
+	var can_close: bool = (not _game_over) and (not _stage_clear_paused) and (not _is_initial_pre_run)
+	_meta_hub_paused = true
+	_hitstop_timer = 0.0
+	_micro_hitstop_token += 1
+	Engine.time_scale = 1.0
+	player.set_physics_process(false)
+	damage_numbers.paused = true
+	controls.open_meta_hub(false, can_close)
+
+
+func _on_meta_hub_closed() -> void:
+	if not _meta_hub_paused:
+		return
+	_meta_hub_paused = false
+	if _game_over or _stage_clear_paused or _level_up_paused or _shrine_modal_paused or _inspect_paused:
+		return
+	player.set_physics_process(true)
+	enemy_pool.on_resume_from_pause()
+	damage_numbers.paused = false
+
+
+func _on_play_run_requested() -> void:
+	if _is_initial_pre_run:
+		_is_initial_pre_run = false
+		_meta_hub_paused = false
+		_meta_committed_for_run = false
+		_last_meta_summary = {}
+		_synced_challenge_difficulty = 0.0
+		_synced_build_difficulty = 0.0
+		_run_silver_pots = 0
+		_run_shrines_activated = 0
+		_run_chests_opened = 0
+		_run_magnet_shrines = 0
+		_run_bosses_killed = 0
+		_run_ascensions = 0
+		_run_max_speed = 0.0
+		if enemy_pool != null:
+			enemy_pool.stage_difficulty = enemy_pool.get_spawn_director().difficulty
+			enemy_pool.run_skeleton_kills = 0
+			enemy_pool.run_poison_procs = 0
+		if build_manager != null and meta_progression != null:
+			build_manager.configure_meta(meta_progression)
+			build_manager.reset_run()
+		player.reset_player()
+		_sync_build_to_world()
+		_apply_hero_and_challenge_to_run()
+		_pre_hit_hp = player.hp
+		_pre_hit_shield = player.shield
+		_pre_hit_overheal = player.overheal
+		controls.close_meta_hub()
+		controls.set_health(player.hp, player.max_hp)
+		controls.set_overheal(player.get_overheal(), player.get_max_overheal())
+		controls.set_shield(player.get_shield(), player.get_max_shield())
+		controls.set_xp(_level, _xp, _xp_to_next)
+		controls.set_run_timer(0.0)
+		controls.set_gold(0)
+		if weapon_pool != null:
+			weapon_pool.sync_aura_visual(player.get_global_transform_interpolated().origin, 1.0)
+		player.set_physics_process(true)
+		enemy_pool.on_resume_from_pause()
+		damage_numbers.paused = false
+		return
+	restart_game()
+
+
+func _commit_run_meta_once(stage1_cleared: bool) -> Dictionary:
+	if _meta_committed_for_run or meta_progression == null:
+		return _last_meta_summary
+	_meta_committed_for_run = true
+	var max_wpn_lvl: int = 1
+	if build_manager != null:
+		for wid: StringName in build_manager.weapon_order:
+			var st: Dictionary = build_manager.get_weapon_state(wid)
+			max_wpn_lvl = maxi(max_wpn_lvl, int(st.get("level", 1)))
+	var dmg_tome_lvl: int = build_manager.get_tome_level(&"damage") if build_manager != null else 0
+	var skel_kills: int = enemy_pool.run_skeleton_kills if enemy_pool != null else 0
+	var poison_procs: int = enemy_pool.run_poison_procs if enemy_pool != null else 0
+	var summary: Dictionary = {
+		"stage1_cleared": stage1_cleared,
+		"stage1_clear_time": _run_time if stage1_cleared else 0.0,
+		"survival_sec": _run_time,
+		"kills": _kills,
+		"skeleton_kills": skel_kills,
+		"poison_procs": poison_procs,
+		"magnet_shrines": _run_magnet_shrines,
+		"shrines_activated": _run_shrines_activated,
+		"chests_opened": _run_chests_opened,
+		"bosses_killed": _run_bosses_killed,
+		"player_level": _level,
+		"damage_tome_level": dmg_tome_lvl,
+		"max_weapon_level": max_wpn_lvl,
+		"ascensions": _run_ascensions,
+		"gold_earned": run_gold,
+		"silver_bonus": _run_silver_pots,
+		"max_speed_reached": _run_max_speed,
+		"challenge_mode": meta_progression.challenge_mode,
+	}
+	_last_meta_summary = meta_progression.record_run_summary(summary)
+	return _last_meta_summary
+
+
 func restart_game() -> void:
 	_kills = 0
 	_run_time = 0.0
@@ -1425,6 +1605,7 @@ func restart_game() -> void:
 	_xp = 0
 	_xp_to_next = UpgradeConfig.xp_for_level(1)
 	_synced_build_difficulty = 0.0
+	_synced_challenge_difficulty = 0.0
 	_pre_weapon_enemy_count = 0
 	_current_level_up_offers.clear()
 	_current_shrine_offers.clear()
@@ -1435,6 +1616,17 @@ func restart_game() -> void:
 	_active_vendor_idx = -1
 	_active_microwave_idx = -1
 	_inspect_paused = false
+	_meta_hub_paused = false
+	_is_initial_pre_run = false
+	_meta_committed_for_run = false
+	_last_meta_summary = {}
+	_run_silver_pots = 0
+	_run_shrines_activated = 0
+	_run_chests_opened = 0
+	_run_magnet_shrines = 0
+	_run_bosses_killed = 0
+	_run_ascensions = 0
+	_run_max_speed = 0.0
 	_wax_rail_timer = 0.0
 	_phantom_buff_timer = 0.0
 	_game_over = false
@@ -1458,7 +1650,11 @@ func restart_game() -> void:
 	if elder_bark_boss != null:
 		elder_bark_boss.clear_bosses()
 	enemy_pool.get_spawn_director().reset_for_stage(0, true)
+	if meta_progression != null:
+		meta_progression.load_from_disk()
 	if build_manager != null:
+		if meta_progression != null:
+			build_manager.configure_meta(meta_progression)
 		build_manager.reset_run()
 		build_manager.get_item_bus().reset()
 	if weapon_pool != null:
@@ -1475,6 +1671,7 @@ func restart_game() -> void:
 	damage_numbers.clear_all()
 	damage_numbers.paused = false
 
+	controls.close_meta_hub()
 	controls.close_build_inspect()
 	controls.hide_level_up()
 	controls.hide_stage_clear()
@@ -1499,6 +1696,7 @@ func restart_game() -> void:
 	_pre_hit_shield = player.shield
 	_pre_hit_overheal = player.overheal
 	_sync_build_to_world()
+	_apply_hero_and_challenge_to_run()
 	var cam_rig: VerticalCameraRig = player.get_camera_rig()
 	if cam_rig != null:
 		cam_rig.snap_after_teleport()

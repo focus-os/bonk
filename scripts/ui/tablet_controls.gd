@@ -21,6 +21,9 @@ signal vendor_item_selected(card_idx: int)
 signal microwave_item_selected(card_idx: int)
 signal inspect_opened()
 signal inspect_closed()
+signal play_run_requested()
+signal meta_hub_requested()
+signal meta_hub_closed()
 
 signal controls_scale_changed(scale: float)
 signal jump_held_changed(held: bool)
@@ -266,7 +269,29 @@ var _level_up_cards_box: HBoxContainer
 
 var _game_over_root: Control
 var _game_over_kills_label: Label
+var _game_over_meta_label: Label
 var _restart_button: Button
+var _game_over_loadout_button: Button
+var _stage_clear_meta_label: Label
+var _stage_clear_loadout_button: Button
+var _settings_loadout_button: Button
+
+var _meta: MetaProgression = null
+var _meta_hub_active: bool = false
+var _meta_hub_is_pre_run: bool = true
+var _meta_hub_can_close: bool = false
+var _meta_hub_tab: int = 0
+var _meta_hub_root: Control
+var _meta_hub_margin: MarginContainer
+var _meta_hub_panel: PanelContainer
+var _meta_hub_tab_btns: Array[Button] = []
+var _meta_hub_silver_lbl: Label
+var _meta_hub_quests_lbl: Label
+var _meta_hub_close_btn: Button
+var _meta_hub_body_box: VBoxContainer
+var _meta_hub_summary_lbl: Label
+var _meta_hub_play_btn: Button
+var _meta_toggler_notice: String = ""
 
 
 class _ControlsOverlay extends Control:
@@ -360,6 +385,7 @@ func _ready() -> void:
 	_build_level_up_overlay()
 	_build_game_over_overlay()
 	_build_stage_clear_overlay()
+	_build_meta_hub_overlay()
 
 	_layout_hud()
 	_update_stats_text()
@@ -647,7 +673,7 @@ func is_settings_open() -> bool:
 
 
 func open_settings() -> void:
-	if _settings_open or _game_over_active or _level_up_active:
+	if _settings_open or _game_over_active or _stage_clear_active or _level_up_active or _meta_hub_active:
 		return
 	_settings_open = true
 	reset_touch_state()
@@ -1052,7 +1078,38 @@ func hide_shrine_buff_modal() -> void:
 	hide_level_up()
 
 
-func show_game_over(final_kills: int) -> void:
+func _format_meta_summary_text(meta_summary: Dictionary) -> String:
+	if meta_summary.is_empty():
+		return ""
+	var lines: PackedStringArray = PackedStringArray()
+	var silver_total: int = int(meta_summary.get("silver_earned", 0))
+	var run_s: int = int(meta_summary.get("run_silver", 0))
+	var quest_s: int = int(meta_summary.get("quest_silver", 0))
+	var chal_m: float = float(meta_summary.get("challenge_mult", 1.0))
+	lines.append("+%d Silver Earned  (Run %d + Quests %d  •  %.1f×)" % [silver_total, run_s, quest_s, chal_m])
+
+	var new_q: Array = meta_summary.get("new_quests", [])
+	if not new_q.is_empty():
+		var q_names: PackedStringArray = PackedStringArray()
+		for qid_v: Variant in new_q:
+			var qid: StringName = StringName(str(qid_v))
+			var qd: Dictionary = _meta.get_quest(qid) if _meta != null else {}
+			q_names.append(str(qd.get("title", String(qid))))
+		lines.append("Quests Completed: %s" % ", ".join(q_names))
+
+	var unlock_parts: PackedStringArray = PackedStringArray()
+	for hid_v: Variant in meta_summary.get("new_heroes", []):
+		var hd: Dictionary = HeroCatalog.get_hero(StringName(str(hid_v)))
+		unlock_parts.append("Hero: %s" % str(hd.get("display_name", str(hid_v))))
+	for tid_v: Variant in meta_summary.get("new_tomes", []):
+		var td: TomeData = BuildCatalog.get_tome(StringName(str(tid_v)))
+		unlock_parts.append("Tome: %s" % (td.display_name if td != null else str(tid_v)))
+	if not unlock_parts.is_empty():
+		lines.append("New Unlocks: %s" % ", ".join(unlock_parts))
+	return "\n".join(lines)
+
+
+func show_game_over(final_kills: int, meta_summary: Dictionary = {}) -> void:
 	if _settings_open:
 		close_settings()
 	_game_over_active = true
@@ -1072,6 +1129,10 @@ func show_game_over(final_kills: int) -> void:
 			final_kills,
 			_gold,
 		]
+	if _game_over_meta_label != null:
+		var m_txt: String = _format_meta_summary_text(meta_summary)
+		_game_over_meta_label.text = m_txt
+		_game_over_meta_label.visible = (m_txt != "")
 	if _game_over_root != null:
 		_game_over_root.visible = true
 	if _burst_button != null:
@@ -1091,9 +1152,9 @@ func hide_game_over() -> void:
 		_shrine_bar_panel.visible = false
 	if _game_over_root != null:
 		_game_over_root.visible = false
-	if _burst_button != null and not _level_up_active and not _stage_clear_active and not _settings_open:
+	if _burst_button != null and not _level_up_active and not _stage_clear_active and not _settings_open and not _meta_hub_active:
 		_burst_button.disabled = false
-	if _settings_button != null and not _level_up_active and not _stage_clear_active:
+	if _settings_button != null and not _level_up_active and not _stage_clear_active and not _meta_hub_active:
 		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
@@ -1126,6 +1187,11 @@ func show_stage_clear(stats: Dictionary) -> void:
 			gold_v,
 			curses_v,
 		]
+	if _stage_clear_meta_label != null:
+		var m_dict: Dictionary = stats.get("meta_summary", {})
+		var m_txt: String = _format_meta_summary_text(m_dict)
+		_stage_clear_meta_label.text = m_txt
+		_stage_clear_meta_label.visible = (m_txt != "")
 	if _stage_clear_root != null:
 		_stage_clear_root.visible = true
 	if _burst_button != null:
@@ -1140,9 +1206,9 @@ func hide_stage_clear() -> void:
 	_stage_clear_active = false
 	if _stage_clear_root != null:
 		_stage_clear_root.visible = false
-	if _burst_button != null and not _game_over_active and not _level_up_active and not _settings_open:
+	if _burst_button != null and not _game_over_active and not _level_up_active and not _settings_open and not _meta_hub_active:
 		_burst_button.disabled = false
-	if _settings_button != null and not _game_over_active and not _level_up_active:
+	if _settings_button != null and not _game_over_active and not _level_up_active and not _meta_hub_active:
 		_settings_button.disabled = false
 	if _overlay != null:
 		_overlay.queue_redraw()
@@ -2439,6 +2505,23 @@ func _build_settings_overlay() -> void:
 	)
 	actions_row.add_child(_controls_reset_button)
 
+	var loadout_normal: StyleBoxFlat = _make_settings_button_style(Color(0.06, 0.06, 0.08, 0.96), Color(0.92, 0.94, 0.98, 0.72))
+	var loadout_pressed: StyleBoxFlat = _make_settings_button_style(Color(0.18, 0.20, 0.24, 0.98), Color(1.0, 1.0, 1.0, 0.96))
+	_settings_loadout_button = Button.new()
+	_settings_loadout_button.name = "SettingsLoadoutButton"
+	_settings_loadout_button.text = "LOADOUT / SHOP"
+	_settings_loadout_button.focus_mode = Control.FOCUS_NONE
+	_settings_loadout_button.custom_minimum_size = Vector2(138.0, 42.0)
+	_settings_loadout_button.add_theme_font_size_override("font_size", 13)
+	_settings_loadout_button.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 1.0))
+	_settings_loadout_button.add_theme_stylebox_override("normal", loadout_normal)
+	_settings_loadout_button.add_theme_stylebox_override("hover", loadout_normal)
+	_settings_loadout_button.add_theme_stylebox_override("pressed", loadout_pressed)
+	_settings_loadout_button.pressed.connect(func() -> void:
+		meta_hub_requested.emit()
+	)
+	actions_row.add_child(_settings_loadout_button)
+
 	var resume_normal: StyleBoxFlat = _make_settings_button_style(Color(0.18, 0.68, 0.42, 0.96), Color(0.64, 1.0, 0.78, 0.92))
 	var resume_pressed: StyleBoxFlat = _make_settings_button_style(Color(0.28, 0.84, 0.54, 1.0), Color(1.0, 1.0, 1.0, 0.96))
 	_resume_button = Button.new()
@@ -2954,7 +3037,7 @@ func _build_game_over_overlay() -> void:
 	_game_over_root.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(360.0, 230.0)
+	card.custom_minimum_size = Vector2(460.0, 260.0)
 	var card_style := StyleBoxFlat.new()
 	card_style.bg_color = Color(0.09, 0.12, 0.17, 0.94)
 	card_style.set_corner_radius_all(18)
@@ -2962,13 +3045,13 @@ func _build_game_over_overlay() -> void:
 	card_style.set_border_width_all(2)
 	card_style.content_margin_left = 28.0
 	card_style.content_margin_right = 28.0
-	card_style.content_margin_top = 26.0
-	card_style.content_margin_bottom = 26.0
+	card_style.content_margin_top = 24.0
+	card_style.content_margin_bottom = 24.0
 	card.add_theme_stylebox_override("panel", card_style)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 18)
+	vbox.add_theme_constant_override("separation", 14)
 
 	var title := Label.new()
 	title.text = "GAME OVER"
@@ -2984,13 +3067,27 @@ func _build_game_over_overlay() -> void:
 	_game_over_kills_label.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 0.96))
 	vbox.add_child(_game_over_kills_label)
 
+	_game_over_meta_label = Label.new()
+	_game_over_meta_label.name = "GameOverMetaLabel"
+	_game_over_meta_label.text = ""
+	_game_over_meta_label.visible = false
+	_game_over_meta_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_game_over_meta_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_game_over_meta_label.custom_minimum_size = Vector2(380.0, 0.0)
+	_game_over_meta_label.add_theme_font_size_override("font_size", 16)
+	_game_over_meta_label.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0, 0.96))
+	vbox.add_child(_game_over_meta_label)
+
+	var go_btn_row := HBoxContainer.new()
+	go_btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	go_btn_row.add_theme_constant_override("separation", 14)
+
 	_restart_button = Button.new()
 	_restart_button.name = "RestartButton"
 	_restart_button.text = "RESTART"
 	_restart_button.focus_mode = Control.FOCUS_NONE
-	_restart_button.custom_minimum_size = Vector2(240.0, 68.0)
-	_restart_button.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	_restart_button.add_theme_font_size_override("font_size", 24)
+	_restart_button.custom_minimum_size = Vector2(200.0, 62.0)
+	_restart_button.add_theme_font_size_override("font_size", 22)
 	_restart_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 
 	var btn_normal := StyleBoxFlat.new()
@@ -3005,8 +3102,26 @@ func _build_game_over_overlay() -> void:
 	_restart_button.pressed.connect(func() -> void:
 		restart_requested.emit()
 	)
-	vbox.add_child(_restart_button)
+	go_btn_row.add_child(_restart_button)
 
+	_game_over_loadout_button = Button.new()
+	_game_over_loadout_button.name = "GameOverLoadoutButton"
+	_game_over_loadout_button.text = "LOADOUT / SHOP"
+	_game_over_loadout_button.focus_mode = Control.FOCUS_NONE
+	_game_over_loadout_button.custom_minimum_size = Vector2(200.0, 62.0)
+	_game_over_loadout_button.add_theme_font_size_override("font_size", 17)
+	_game_over_loadout_button.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0, 1.0))
+	var go_shop_n: StyleBoxFlat = _make_amoled_box(Color(0.03, 0.03, 0.04, 0.98), Color(1.0, 1.0, 1.0, 0.78), 1, 14)
+	var go_shop_p: StyleBoxFlat = _make_amoled_box(Color(0.16, 0.16, 0.20, 0.98), Color(1.0, 1.0, 1.0, 1.0), 1, 14)
+	_game_over_loadout_button.add_theme_stylebox_override("normal", go_shop_n)
+	_game_over_loadout_button.add_theme_stylebox_override("hover", go_shop_n)
+	_game_over_loadout_button.add_theme_stylebox_override("pressed", go_shop_p)
+	_game_over_loadout_button.pressed.connect(func() -> void:
+		meta_hub_requested.emit()
+	)
+	go_btn_row.add_child(_game_over_loadout_button)
+
+	vbox.add_child(go_btn_row)
 	card.add_child(vbox)
 	center.add_child(card)
 	add_child(_game_over_root)
@@ -3030,21 +3145,21 @@ func _build_stage_clear_overlay() -> void:
 	_stage_clear_root.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(440.0, 270.0)
+	card.custom_minimum_size = Vector2(560.0, 290.0)
 	var card_style := StyleBoxFlat.new()
 	card_style.bg_color = Color(0.06, 0.11, 0.15, 0.96)
 	card_style.set_corner_radius_all(18)
 	card_style.border_color = Color(0.32, 0.98, 0.88, 0.92)
 	card_style.set_border_width_all(2)
-	card_style.content_margin_left = 30.0
-	card_style.content_margin_right = 30.0
-	card_style.content_margin_top = 26.0
-	card_style.content_margin_bottom = 26.0
+	card_style.content_margin_left = 28.0
+	card_style.content_margin_right = 28.0
+	card_style.content_margin_top = 24.0
+	card_style.content_margin_bottom = 24.0
 	card.add_theme_stylebox_override("panel", card_style)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 18)
+	vbox.add_theme_constant_override("separation", 14)
 
 	var title := Label.new()
 	title.text = "STAGE 1 CLEAR!"
@@ -3060,16 +3175,27 @@ func _build_stage_clear_overlay() -> void:
 	_stage_clear_stats_label.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0, 0.96))
 	vbox.add_child(_stage_clear_stats_label)
 
+	_stage_clear_meta_label = Label.new()
+	_stage_clear_meta_label.name = "StageClearMetaLabel"
+	_stage_clear_meta_label.text = ""
+	_stage_clear_meta_label.visible = false
+	_stage_clear_meta_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_stage_clear_meta_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_stage_clear_meta_label.custom_minimum_size = Vector2(480.0, 0.0)
+	_stage_clear_meta_label.add_theme_font_size_override("font_size", 16)
+	_stage_clear_meta_label.add_theme_color_override("font_color", Color(0.86, 0.95, 1.0, 0.96))
+	vbox.add_child(_stage_clear_meta_label)
+
 	var btn_row := HBoxContainer.new()
 	btn_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	btn_row.add_theme_constant_override("separation", 16)
+	btn_row.add_theme_constant_override("separation", 12)
 
 	_stage_clear_continue_button = Button.new()
 	_stage_clear_continue_button.name = "ContinueOvertimeButton"
 	_stage_clear_continue_button.text = "CONTINUE OVERTIME"
 	_stage_clear_continue_button.focus_mode = Control.FOCUS_NONE
-	_stage_clear_continue_button.custom_minimum_size = Vector2(210.0, 60.0)
-	_stage_clear_continue_button.add_theme_font_size_override("font_size", 17)
+	_stage_clear_continue_button.custom_minimum_size = Vector2(190.0, 58.0)
+	_stage_clear_continue_button.add_theme_font_size_override("font_size", 15)
 	_stage_clear_continue_button.add_theme_color_override("font_color", Color(0.04, 0.10, 0.12, 1.0))
 	var cont_normal := StyleBoxFlat.new()
 	cont_normal.bg_color = Color(0.32, 0.96, 0.86, 0.96)
@@ -3085,12 +3211,29 @@ func _build_stage_clear_overlay() -> void:
 	)
 	btn_row.add_child(_stage_clear_continue_button)
 
+	_stage_clear_loadout_button = Button.new()
+	_stage_clear_loadout_button.name = "StageClearLoadoutButton"
+	_stage_clear_loadout_button.text = "LOADOUT / SHOP"
+	_stage_clear_loadout_button.focus_mode = Control.FOCUS_NONE
+	_stage_clear_loadout_button.custom_minimum_size = Vector2(170.0, 58.0)
+	_stage_clear_loadout_button.add_theme_font_size_override("font_size", 15)
+	_stage_clear_loadout_button.add_theme_color_override("font_color", Color(0.97, 0.98, 1.0, 1.0))
+	var sc_shop_n: StyleBoxFlat = _make_amoled_box(Color(0.03, 0.03, 0.04, 0.98), Color(1.0, 1.0, 1.0, 0.78), 1, 12)
+	var sc_shop_p: StyleBoxFlat = _make_amoled_box(Color(0.16, 0.16, 0.20, 0.98), Color(1.0, 1.0, 1.0, 1.0), 1, 12)
+	_stage_clear_loadout_button.add_theme_stylebox_override("normal", sc_shop_n)
+	_stage_clear_loadout_button.add_theme_stylebox_override("hover", sc_shop_n)
+	_stage_clear_loadout_button.add_theme_stylebox_override("pressed", sc_shop_p)
+	_stage_clear_loadout_button.pressed.connect(func() -> void:
+		meta_hub_requested.emit()
+	)
+	btn_row.add_child(_stage_clear_loadout_button)
+
 	_stage_clear_replay_button = Button.new()
 	_stage_clear_replay_button.name = "PlayAgainButton"
 	_stage_clear_replay_button.text = "PLAY AGAIN"
 	_stage_clear_replay_button.focus_mode = Control.FOCUS_NONE
-	_stage_clear_replay_button.custom_minimum_size = Vector2(170.0, 60.0)
-	_stage_clear_replay_button.add_theme_font_size_override("font_size", 17)
+	_stage_clear_replay_button.custom_minimum_size = Vector2(150.0, 58.0)
+	_stage_clear_replay_button.add_theme_font_size_override("font_size", 15)
 	_stage_clear_replay_button.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0))
 	var rep_normal := StyleBoxFlat.new()
 	rep_normal.bg_color = Color(0.96, 0.42, 0.20, 0.95)
@@ -3110,6 +3253,900 @@ func _build_stage_clear_overlay() -> void:
 	card.add_child(vbox)
 	center.add_child(card)
 	add_child(_stage_clear_root)
+
+
+func _make_amoled_box(bg: Color, border: Color, border_w: int = 1, radius: int = 8) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = bg
+	st.border_color = border
+	st.set_border_width_all(border_w)
+	st.set_corner_radius_all(radius)
+	st.content_margin_left = 10.0
+	st.content_margin_right = 10.0
+	st.content_margin_top = 6.0
+	st.content_margin_bottom = 6.0
+	return st
+
+
+func set_meta_progression(meta: MetaProgression) -> void:
+	_meta = meta
+	if _meta_hub_active:
+		_refresh_meta_hub()
+
+
+func is_meta_hub_open() -> bool:
+	return _meta_hub_active
+
+
+func open_meta_hub(is_pre_run: bool = true, can_close: bool = false, initial_tab: int = -1) -> void:
+	if _settings_open:
+		close_settings()
+	_meta_hub_active = true
+	_meta_hub_is_pre_run = is_pre_run
+	_meta_hub_can_close = can_close
+	_meta_toggler_notice = ""
+	if initial_tab >= 0 and initial_tab < 4:
+		_meta_hub_tab = initial_tab
+	hide_level_up()
+	hide_toast()
+	hide_event_banner()
+	set_interact_prompt(false)
+	if _shrine_bar_panel != null:
+		_shrine_bar_panel.visible = false
+	if _game_over_root != null:
+		_game_over_root.visible = false
+	if _stage_clear_root != null:
+		_stage_clear_root.visible = false
+	reset_touch_state()
+	if _burst_button != null:
+		_burst_button.disabled = true
+	if _settings_button != null:
+		_settings_button.disabled = true
+	_refresh_meta_hub()
+	_layout_hud()
+	if _meta_hub_root != null:
+		_meta_hub_root.visible = true
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func close_meta_hub() -> void:
+	_meta_hub_active = false
+	if _meta_hub_root != null:
+		_meta_hub_root.visible = false
+	if _burst_button != null and not _game_over_active and not _stage_clear_active and not _level_up_active and not _settings_open:
+		_burst_button.disabled = false
+	if _settings_button != null and not _game_over_active and not _stage_clear_active and not _level_up_active:
+		_settings_button.disabled = false
+	if _overlay != null:
+		_overlay.queue_redraw()
+
+
+func _build_meta_hub_overlay() -> void:
+	_meta_hub_root = Control.new()
+	_meta_hub_root.name = "MetaHubOverlay"
+	_meta_hub_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_meta_hub_root.mouse_filter = Control.MOUSE_FILTER_STOP
+	_meta_hub_root.visible = false
+
+	var scrim := ColorRect.new()
+	scrim.name = "MetaHubScrim"
+	scrim.color = Color(0.0, 0.0, 0.0, 0.94)
+	scrim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	_meta_hub_root.add_child(scrim)
+
+	_meta_hub_margin = MarginContainer.new()
+	_meta_hub_margin.name = "MetaHubMargin"
+	_meta_hub_margin.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_meta_hub_margin.mouse_filter = Control.MOUSE_FILTER_PASS
+	_meta_hub_margin.add_theme_constant_override("margin_left", 18)
+	_meta_hub_margin.add_theme_constant_override("margin_right", 18)
+	_meta_hub_margin.add_theme_constant_override("margin_top", 14)
+	_meta_hub_margin.add_theme_constant_override("margin_bottom", 14)
+	_meta_hub_root.add_child(_meta_hub_margin)
+
+	_meta_hub_panel = PanelContainer.new()
+	_meta_hub_panel.name = "MetaHubPanel"
+	_meta_hub_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_meta_hub_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_meta_hub_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var panel_st: StyleBoxFlat = _make_amoled_box(Color(0.01, 0.01, 0.015, 0.99), Color(1.0, 1.0, 1.0, 0.36), 1, 10)
+	panel_st.content_margin_left = 14.0
+	panel_st.content_margin_right = 14.0
+	panel_st.content_margin_top = 10.0
+	panel_st.content_margin_bottom = 10.0
+	_meta_hub_panel.add_theme_stylebox_override("panel", panel_st)
+	_meta_hub_margin.add_child(_meta_hub_panel)
+
+	var main_vbox := VBoxContainer.new()
+	main_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	main_vbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	main_vbox.add_theme_constant_override("separation", 8)
+	_meta_hub_panel.add_child(main_vbox)
+
+	# Header bar: title, 4 tabs, Silver & Quest badges, optional close button.
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 8)
+	main_vbox.add_child(header)
+
+	var hdr_title := Label.new()
+	hdr_title.text = "RUN PREP"
+	hdr_title.add_theme_font_size_override("font_size", 20)
+	hdr_title.add_theme_color_override("font_color", Color(0.98, 0.99, 1.0, 1.0))
+	header.add_child(hdr_title)
+
+	var sep_l := Control.new()
+	sep_l.custom_minimum_size = Vector2(10.0, 0.0)
+	header.add_child(sep_l)
+
+	_meta_hub_tab_btns.clear()
+	var tab_names: Array[String] = ["HEROES", "SHOP", "TOGGLER", "QUESTS"]
+	for ti: int in range(tab_names.size()):
+		var tbtn := Button.new()
+		tbtn.name = "MetaTab_%s" % tab_names[ti]
+		tbtn.text = tab_names[ti]
+		tbtn.focus_mode = Control.FOCUS_NONE
+		tbtn.custom_minimum_size = Vector2(104.0, 36.0)
+		tbtn.add_theme_font_size_override("font_size", 14)
+		var captured_ti: int = ti
+		tbtn.pressed.connect(func() -> void:
+			_meta_hub_tab = captured_ti
+			_meta_toggler_notice = ""
+			_refresh_meta_hub()
+		)
+		header.add_child(tbtn)
+		_meta_hub_tab_btns.append(tbtn)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	header.add_child(spacer)
+
+	_meta_hub_silver_lbl = Label.new()
+	_meta_hub_silver_lbl.text = "◆ 0 Silver"
+	_meta_hub_silver_lbl.add_theme_font_size_override("font_size", 16)
+	_meta_hub_silver_lbl.add_theme_color_override("font_color", Color(0.86, 0.93, 1.0, 1.0))
+	header.add_child(_meta_hub_silver_lbl)
+
+	var sep_q := Control.new()
+	sep_q.custom_minimum_size = Vector2(10.0, 0.0)
+	header.add_child(sep_q)
+
+	_meta_hub_quests_lbl = Label.new()
+	_meta_hub_quests_lbl.text = "0/16 Q"
+	_meta_hub_quests_lbl.add_theme_font_size_override("font_size", 14)
+	_meta_hub_quests_lbl.add_theme_color_override("font_color", Color(0.76, 0.80, 0.86, 1.0))
+	header.add_child(_meta_hub_quests_lbl)
+
+	_meta_hub_close_btn = Button.new()
+	_meta_hub_close_btn.name = "MetaHubCloseBtn"
+	_meta_hub_close_btn.text = "BACK"
+	_meta_hub_close_btn.focus_mode = Control.FOCUS_NONE
+	_meta_hub_close_btn.custom_minimum_size = Vector2(68.0, 34.0)
+	_meta_hub_close_btn.add_theme_font_size_override("font_size", 13)
+	var cls_st: StyleBoxFlat = _make_amoled_box(Color(0.06, 0.06, 0.08, 0.98), Color(1.0, 1.0, 1.0, 0.48), 1, 6)
+	_meta_hub_close_btn.add_theme_stylebox_override("normal", cls_st)
+	_meta_hub_close_btn.add_theme_stylebox_override("hover", cls_st)
+	_meta_hub_close_btn.add_theme_stylebox_override("pressed", cls_st)
+	_meta_hub_close_btn.add_theme_color_override("font_color", Color(0.95, 0.96, 0.98, 1.0))
+	_meta_hub_close_btn.pressed.connect(func() -> void:
+		close_meta_hub()
+		meta_hub_closed.emit()
+	)
+	header.add_child(_meta_hub_close_btn)
+
+	# Thin divider line.
+	var div_top := ColorRect.new()
+	div_top.color = Color(1.0, 1.0, 1.0, 0.18)
+	div_top.custom_minimum_size = Vector2(0.0, 1.0)
+	div_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	main_vbox.add_child(div_top)
+
+	# Body container rebuilt per active tab.
+	_meta_hub_body_box = VBoxContainer.new()
+	_meta_hub_body_box.name = "MetaHubBody"
+	_meta_hub_body_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_meta_hub_body_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_meta_hub_body_box.add_theme_constant_override("separation", 8)
+	main_vbox.add_child(_meta_hub_body_box)
+
+	var div_bot := ColorRect.new()
+	div_bot.color = Color(1.0, 1.0, 1.0, 0.18)
+	div_bot.custom_minimum_size = Vector2(0.0, 1.0)
+	div_bot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	main_vbox.add_child(div_bot)
+
+	# Footer bar: live loadout summary + big PLAY RUN button.
+	var footer := HBoxContainer.new()
+	footer.add_theme_constant_override("separation", 12)
+	main_vbox.add_child(footer)
+
+	_meta_hub_summary_lbl = Label.new()
+	_meta_hub_summary_lbl.text = ""
+	_meta_hub_summary_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_meta_hub_summary_lbl.add_theme_font_size_override("font_size", 15)
+	_meta_hub_summary_lbl.add_theme_color_override("font_color", Color(0.86, 0.88, 0.92, 0.96))
+	footer.add_child(_meta_hub_summary_lbl)
+
+	_meta_hub_play_btn = Button.new()
+	_meta_hub_play_btn.name = "PlayRunButton"
+	_meta_hub_play_btn.text = "PLAY RUN"
+	_meta_hub_play_btn.focus_mode = Control.FOCUS_NONE
+	_meta_hub_play_btn.custom_minimum_size = Vector2(240.0, 50.0)
+	_meta_hub_play_btn.add_theme_font_size_override("font_size", 21)
+	_meta_hub_play_btn.add_theme_color_override("font_color", Color(0.02, 0.04, 0.03, 1.0))
+	var play_n: StyleBoxFlat = _make_amoled_box(Color(0.32, 0.96, 0.64, 0.98), Color(1.0, 1.0, 1.0, 0.92), 1, 8)
+	var play_p: StyleBoxFlat = _make_amoled_box(Color(0.56, 1.0, 0.78, 1.0), Color(1.0, 1.0, 1.0, 1.0), 2, 8)
+	_meta_hub_play_btn.add_theme_stylebox_override("normal", play_n)
+	_meta_hub_play_btn.add_theme_stylebox_override("hover", play_n)
+	_meta_hub_play_btn.add_theme_stylebox_override("pressed", play_p)
+	_meta_hub_play_btn.pressed.connect(func() -> void:
+		play_run_requested.emit()
+	)
+	footer.add_child(_meta_hub_play_btn)
+
+	add_child(_meta_hub_root)
+
+
+func _refresh_meta_hub() -> void:
+	if _meta_hub_body_box == null:
+		return
+	for ch: Node in _meta_hub_body_box.get_children():
+		_meta_hub_body_box.remove_child(ch)
+		ch.queue_free()
+
+	for ti: int in range(_meta_hub_tab_btns.size()):
+		var active: bool = (ti == _meta_hub_tab)
+		var tb: Button = _meta_hub_tab_btns[ti]
+		var st: StyleBoxFlat = _make_amoled_box(
+			Color(0.14, 0.14, 0.17, 1.0) if active else Color(0.03, 0.03, 0.04, 0.96),
+			Color(1.0, 1.0, 1.0, 0.96) if active else Color(1.0, 1.0, 1.0, 0.24),
+			2 if active else 1,
+			6
+		)
+		tb.add_theme_stylebox_override("normal", st)
+		tb.add_theme_stylebox_override("hover", st)
+		tb.add_theme_stylebox_override("pressed", st)
+		tb.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 1.0) if active else Color(0.68, 0.70, 0.74, 1.0))
+
+	if _meta_hub_close_btn != null:
+		_meta_hub_close_btn.visible = _meta_hub_can_close
+
+	if _meta == null:
+		return
+
+	if _meta_hub_silver_lbl != null:
+		_meta_hub_silver_lbl.text = "◆ %d Silver" % _meta.silver
+	if _meta_hub_quests_lbl != null:
+		_meta_hub_quests_lbl.text = "%d/%d Q" % [_meta.get_completed_quest_count(), _meta.get_quest_count()]
+
+	var sel_hero: Dictionary = HeroCatalog.get_hero(_meta.selected_hero)
+	var starter_id: StringName = sel_hero.get("starter_weapon", &"sword") as StringName
+	var starter_data: WeaponData = BuildCatalog.get_weapon(starter_id)
+	var starter_name: String = starter_data.display_name if starter_data != null else String(starter_id)
+	if _meta_hub_summary_lbl != null:
+		_meta_hub_summary_lbl.text = "%s  •  %s  •  %s (%.1f× Silver)  •  Slots: %dW / %dT" % [
+			str(sel_hero.get("display_name", "Sir Oofie")),
+			starter_name,
+			_meta.get_challenge_label(),
+			_meta.get_challenge_silver_multiplier(),
+			_meta.get_max_weapon_slots(),
+			_meta.get_max_tome_slots(),
+		]
+	if _meta_hub_play_btn != null:
+		_meta_hub_play_btn.text = "PLAY RUN" if _meta_hub_is_pre_run else "START NEW RUN"
+
+	match _meta_hub_tab:
+		0:
+			_populate_meta_heroes_tab()
+		1:
+			_populate_meta_shop_tab()
+		2:
+			_populate_meta_toggler_tab()
+		3:
+			_populate_meta_quests_tab()
+
+
+func _populate_meta_heroes_tab() -> void:
+	var grid := GridContainer.new()
+	grid.columns = 3
+	grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	_meta_hub_body_box.add_child(grid)
+
+	for hid: StringName in HeroCatalog.get_all_hero_ids():
+		var h: Dictionary = HeroCatalog.get_hero(hid)
+		var unlocked: bool = _meta.is_hero_unlocked(hid)
+		var selected: bool = (_meta.selected_hero == hid)
+		var accent: Color = h.get("accent_color", Color.WHITE) as Color
+		var w_id: StringName = h.get("starter_weapon", &"sword") as StringName
+		var wdata: WeaponData = BuildCatalog.get_weapon(w_id)
+		var w_name: String = wdata.display_name if wdata != null else String(w_id)
+
+		var card := PanelContainer.new()
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		card.mouse_filter = Control.MOUSE_FILTER_PASS
+		var border_col: Color = accent if selected else (Color(1.0, 1.0, 1.0, 0.34) if unlocked else Color(1.0, 1.0, 1.0, 0.14))
+		var bg_col: Color = Color(0.06, 0.06, 0.08, 0.99) if selected else (Color(0.03, 0.03, 0.04, 0.98) if unlocked else Color(0.015, 0.015, 0.02, 0.96))
+		var cst: StyleBoxFlat = _make_amoled_box(bg_col, border_col, 2 if selected else 1, 8)
+		card.add_theme_stylebox_override("panel", cst)
+
+		var cv := VBoxContainer.new()
+		cv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cv.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		cv.add_theme_constant_override("separation", 4)
+		card.add_child(cv)
+
+		var top_r := HBoxContainer.new()
+		var badge_lbl := Label.new()
+		badge_lbl.text = "[%s] %s" % [str(h.get("hud_badge", "H")), str(h.get("display_name", String(hid)))]
+		badge_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		badge_lbl.add_theme_font_size_override("font_size", 17)
+		badge_lbl.add_theme_color_override("font_color", accent if unlocked else Color(0.55, 0.56, 0.60, 1.0))
+		top_r.add_child(badge_lbl)
+
+		var state_lbl := Label.new()
+		state_lbl.text = "SELECTED" if selected else ("READY" if unlocked else "LOCKED")
+		state_lbl.add_theme_font_size_override("font_size", 12)
+		state_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.64) if selected else (Color(0.75, 0.78, 0.84) if unlocked else Color(0.60, 0.42, 0.42)))
+		top_r.add_child(state_lbl)
+		cv.add_child(top_r)
+
+		var stats_lbl := Label.new()
+		stats_lbl.text = "Starter: %s  •  HP %d / SHD %d" % [w_name, int(h.get("base_hp", 100.0)), int(h.get("base_shield", 15.0))]
+		stats_lbl.add_theme_font_size_override("font_size", 13)
+		stats_lbl.add_theme_color_override("font_color", Color(0.90, 0.92, 0.96) if unlocked else Color(0.52, 0.54, 0.58))
+		cv.add_child(stats_lbl)
+
+		var pass_lbl := Label.new()
+		pass_lbl.text = "%s: %s" % [str(h.get("passive_title", "")), str(h.get("passive_desc", ""))]
+		pass_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		pass_lbl.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		pass_lbl.add_theme_font_size_override("font_size", 12)
+		pass_lbl.add_theme_color_override("font_color", Color(0.74, 0.77, 0.82) if unlocked else Color(0.45, 0.46, 0.50))
+		cv.add_child(pass_lbl)
+
+		var act_btn := Button.new()
+		act_btn.focus_mode = Control.FOCUS_NONE
+		act_btn.custom_minimum_size = Vector2(0.0, 32.0)
+		act_btn.add_theme_font_size_override("font_size", 13)
+		if unlocked:
+			act_btn.text = "EQUIPPED" if selected else "SELECT HERO"
+			act_btn.disabled = selected
+			var bst: StyleBoxFlat = _make_amoled_box(
+				Color(0.10, 0.24, 0.16, 0.98) if selected else Color(0.06, 0.06, 0.08, 0.98),
+				Color(0.32, 0.96, 0.64, 0.92) if selected else Color(1.0, 1.0, 1.0, 0.45),
+				1, 6
+			)
+			act_btn.add_theme_stylebox_override("normal", bst)
+			act_btn.add_theme_stylebox_override("hover", bst)
+			act_btn.add_theme_stylebox_override("disabled", bst)
+			act_btn.add_theme_color_override("font_color", Color(0.98, 1.0, 0.98))
+			act_btn.add_theme_color_override("font_disabled_color", Color(0.32, 0.96, 0.64))
+			var captured_hid: StringName = hid
+			act_btn.pressed.connect(func() -> void:
+				_meta.select_hero(captured_hid)
+				_refresh_meta_hub()
+			)
+		else:
+			var qid: StringName = h.get("unlock_quest_id", &"") as StringName
+			var qp: Dictionary = _meta.get_quest_progress(qid)
+			var cur_i: int = int(roundf(float(qp.get("current", 0.0))))
+			var tgt_i: int = int(roundf(float(qp.get("target", 1.0))))
+			act_btn.text = "%s (%d/%d)" % [str(h.get("unlock_label", "Locked")), mini(cur_i, tgt_i), tgt_i]
+			act_btn.disabled = true
+			var lst: StyleBoxFlat = _make_amoled_box(Color(0.02, 0.02, 0.025, 0.96), Color(1.0, 1.0, 1.0, 0.16), 1, 6)
+			act_btn.add_theme_stylebox_override("disabled", lst)
+			act_btn.add_theme_color_override("font_disabled_color", Color(0.62, 0.64, 0.68))
+		cv.add_child(act_btn)
+		grid.add_child(card)
+
+	# Challenge Mode selector bar.
+	var mode_row := HBoxContainer.new()
+	mode_row.add_theme_constant_override("separation", 10)
+	_meta_hub_body_box.add_child(mode_row)
+
+	var mode_lbl := Label.new()
+	mode_lbl.text = "MODE:"
+	mode_lbl.add_theme_font_size_override("font_size", 14)
+	mode_lbl.add_theme_color_override("font_color", Color(0.86, 0.88, 0.92))
+	mode_row.add_child(mode_lbl)
+
+	var mode_specs: Array[Dictionary] = [
+		{"mode": MetaProgression.CHALLENGE_NORMAL, "label": "Normal 1.0×", "note": "+0% Diff"},
+		{"mode": MetaProgression.CHALLENGE_CHALLENGE, "label": "Challenge 1.5×", "note": "+25% Diff"},
+		{"mode": MetaProgression.CHALLENGE_BRUTAL, "label": "Brutal 2.0×", "note": "+50% Diff"},
+	]
+	for ms: Dictionary in mode_specs:
+		var m_id: int = int(ms["mode"])
+		var m_active: bool = (_meta.challenge_mode == m_id)
+		var m_btn := Button.new()
+		m_btn.text = "%s (%s)" % [str(ms["label"]), str(ms["note"])]
+		m_btn.focus_mode = Control.FOCUS_NONE
+		m_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		m_btn.custom_minimum_size = Vector2(0.0, 38.0)
+		m_btn.add_theme_font_size_override("font_size", 14)
+		var m_border: Color = Color(1.0, 0.82, 0.34, 0.95) if m_active else Color(1.0, 1.0, 1.0, 0.24)
+		var m_bg: Color = Color(0.14, 0.11, 0.04, 0.99) if m_active else Color(0.03, 0.03, 0.04, 0.96)
+		var mst: StyleBoxFlat = _make_amoled_box(m_bg, m_border, 2 if m_active else 1, 6)
+		m_btn.add_theme_stylebox_override("normal", mst)
+		m_btn.add_theme_stylebox_override("hover", mst)
+		m_btn.add_theme_stylebox_override("pressed", mst)
+		m_btn.add_theme_color_override("font_color", Color(1.0, 0.90, 0.56) if m_active else Color(0.76, 0.78, 0.84))
+		m_btn.pressed.connect(func() -> void:
+			_meta.set_challenge_mode(m_id)
+			_refresh_meta_hub()
+		)
+		mode_row.add_child(m_btn)
+
+
+func _populate_meta_shop_tab() -> void:
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_meta_hub_body_box.add_child(scroll)
+
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 8)
+	scroll.add_child(list)
+
+	var q_done: int = _meta.get_completed_quest_count()
+	var purchased_n: int = _meta.get_purchased_unlock_count()
+
+	# 4th Weapon Slot
+	list.add_child(_make_shop_unlock_row(
+		"4th Weapon Slot",
+		"Unlock a 4th active weapon slot (Req: %d quests)" % MetaProgression.WEAPON_SLOT_4_QUEST_REQ,
+		_meta.weapon_slot_4,
+		q_done >= MetaProgression.WEAPON_SLOT_4_QUEST_REQ,
+		"%d/%d Q" % [q_done, MetaProgression.WEAPON_SLOT_4_QUEST_REQ],
+		MetaProgression.WEAPON_SLOT_4_COST,
+		_meta.can_buy_weapon_slot_4(),
+		func() -> void:
+			_meta.buy_weapon_slot_4()
+			_refresh_meta_hub()
+	))
+
+	# 4th Tome Slot
+	list.add_child(_make_shop_unlock_row(
+		"4th Tome Slot",
+		"Unlock a 4th active tome slot (Req: %d quests)" % MetaProgression.TOME_SLOT_4_QUEST_REQ,
+		_meta.tome_slot_4,
+		q_done >= MetaProgression.TOME_SLOT_4_QUEST_REQ,
+		"%d/%d Q" % [q_done, MetaProgression.TOME_SLOT_4_QUEST_REQ],
+		MetaProgression.TOME_SLOT_4_COST,
+		_meta.can_buy_tome_slot_4(),
+		func() -> void:
+			_meta.buy_tome_slot_4()
+			_refresh_meta_hub()
+	))
+
+	# Refundable ranks: Refresh / Skip / Banish
+	var rank_specs: Array[Dictionary] = [
+		{"key": &"refresh_rank", "title": "Refresh Rank", "rank": _meta.refresh_rank, "total": _meta.get_free_refresh_count()},
+		{"key": &"skip_rank", "title": "Skip Rank", "rank": _meta.skip_rank, "total": _meta.get_free_skip_count()},
+		{"key": &"banish_rank", "title": "Banish Rank", "rank": _meta.banish_rank, "total": _meta.get_free_banish_count()},
+	]
+	for rs: Dictionary in rank_specs:
+		var rkey: StringName = rs["key"] as StringName
+		var r_cur: int = int(rs["rank"])
+		var r_total: int = int(rs["total"])
+		var next_cost: int = _meta.get_rank_cost(r_cur)
+		var prev_refund: int = MetaProgression.SHOP_RANK_COSTS[r_cur - 1] if r_cur > 0 else 0
+
+		var row_p := PanelContainer.new()
+		row_p.add_theme_stylebox_override("panel", _make_amoled_box(Color(0.03, 0.03, 0.04, 0.98), Color(1.0, 1.0, 1.0, 0.24), 1, 8))
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 10)
+		row_p.add_child(rh)
+
+		var info := VBoxContainer.new()
+		info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var t_lbl := Label.new()
+		t_lbl.text = "%s  (%d/%d)" % [str(rs["title"]), r_cur, MetaProgression.MAX_SHOP_RANK]
+		t_lbl.add_theme_font_size_override("font_size", 16)
+		t_lbl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+		info.add_child(t_lbl)
+		var d_lbl := Label.new()
+		d_lbl.text = "%d free uses per run  •  100%% refundable" % r_total
+		d_lbl.add_theme_font_size_override("font_size", 12)
+		d_lbl.add_theme_color_override("font_color", Color(0.70, 0.72, 0.78))
+		info.add_child(d_lbl)
+		rh.add_child(info)
+
+		var ref_btn := Button.new()
+		ref_btn.focus_mode = Control.FOCUS_NONE
+		ref_btn.custom_minimum_size = Vector2(126.0, 40.0)
+		ref_btn.add_theme_font_size_override("font_size", 13)
+		ref_btn.text = ("- Refund (+%d◆)" % prev_refund) if r_cur > 0 else "- Refund"
+		ref_btn.disabled = (r_cur <= 0)
+		var ref_st: StyleBoxFlat = _make_amoled_box(Color(0.08, 0.04, 0.04, 0.96), Color(1.0, 0.56, 0.48, 0.75) if r_cur > 0 else Color(1.0, 1.0, 1.0, 0.16), 1, 6)
+		ref_btn.add_theme_stylebox_override("normal", ref_st)
+		ref_btn.add_theme_stylebox_override("hover", ref_st)
+		ref_btn.add_theme_stylebox_override("disabled", ref_st)
+		ref_btn.pressed.connect(func() -> void:
+			_meta.refund_rank(rkey)
+			_refresh_meta_hub()
+		)
+		rh.add_child(ref_btn)
+
+		var buy_btn := Button.new()
+		buy_btn.focus_mode = Control.FOCUS_NONE
+		buy_btn.custom_minimum_size = Vector2(132.0, 40.0)
+		buy_btn.add_theme_font_size_override("font_size", 13)
+		var can_buy: bool = _meta.can_buy_rank(rkey)
+		buy_btn.text = ("MAXED") if next_cost < 0 else ("+ Buy (-%d◆)" % next_cost)
+		buy_btn.disabled = not can_buy
+		var buy_st: StyleBoxFlat = _make_amoled_box(Color(0.05, 0.14, 0.09, 0.98) if can_buy else Color(0.025, 0.025, 0.03, 0.96), Color(0.32, 0.96, 0.64, 0.90) if can_buy else Color(1.0, 1.0, 1.0, 0.18), 1, 6)
+		buy_btn.add_theme_stylebox_override("normal", buy_st)
+		buy_btn.add_theme_stylebox_override("hover", buy_st)
+		buy_btn.add_theme_stylebox_override("disabled", buy_st)
+		buy_btn.pressed.connect(func() -> void:
+			_meta.buy_rank(rkey)
+			_refresh_meta_hub()
+		)
+		rh.add_child(buy_btn)
+		list.add_child(row_p)
+
+	# Toggler unlock
+	list.add_child(_make_shop_unlock_row(
+		"Pool Toggler",
+		"Enable/disable Weapons, Tomes & Items (Req: %d shop unlocks)" % MetaProgression.TOGGLER_RANK_REQ,
+		_meta.toggler_unlocked,
+		purchased_n >= MetaProgression.TOGGLER_RANK_REQ,
+		"%d/%d Unlocks" % [purchased_n, MetaProgression.TOGGLER_RANK_REQ],
+		MetaProgression.TOGGLER_COST,
+		_meta.can_buy_toggler(),
+		func() -> void:
+			_meta.buy_toggler()
+			_refresh_meta_hub()
+	))
+
+	if _meta.refresh_rank > 0 or _meta.skip_rank > 0 or _meta.banish_rank > 0:
+		var ref_all := Button.new()
+		ref_all.text = "REFUND ALL RANKS"
+		ref_all.focus_mode = Control.FOCUS_NONE
+		ref_all.size_flags_horizontal = Control.SIZE_SHRINK_END
+		ref_all.custom_minimum_size = Vector2(180.0, 34.0)
+		ref_all.add_theme_font_size_override("font_size", 12)
+		var rast: StyleBoxFlat = _make_amoled_box(Color(0.08, 0.04, 0.04, 0.96), Color(1.0, 0.56, 0.48, 0.72), 1, 6)
+		ref_all.add_theme_stylebox_override("normal", rast)
+		ref_all.add_theme_stylebox_override("hover", rast)
+		ref_all.pressed.connect(func() -> void:
+			_meta.refund_all_ranks()
+			_refresh_meta_hub()
+		)
+		list.add_child(ref_all)
+
+
+func _make_shop_unlock_row(title_txt: String, desc_txt: String, owned: bool, req_met: bool, req_txt: String, cost: int, can_buy: bool, on_buy: Callable) -> PanelContainer:
+	var row_p := PanelContainer.new()
+	row_p.add_theme_stylebox_override("panel", _make_amoled_box(Color(0.03, 0.03, 0.04, 0.98), Color(1.0, 1.0, 1.0, 0.28) if owned else Color(1.0, 1.0, 1.0, 0.20), 1, 8))
+	var rh := HBoxContainer.new()
+	rh.add_theme_constant_override("separation", 10)
+	row_p.add_child(rh)
+
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var t_lbl := Label.new()
+	t_lbl.text = title_txt
+	t_lbl.add_theme_font_size_override("font_size", 16)
+	t_lbl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0))
+	info.add_child(t_lbl)
+	var d_lbl := Label.new()
+	d_lbl.text = desc_txt
+	d_lbl.add_theme_font_size_override("font_size", 12)
+	d_lbl.add_theme_color_override("font_color", Color(0.70, 0.72, 0.78))
+	info.add_child(d_lbl)
+	rh.add_child(info)
+
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.custom_minimum_size = Vector2(168.0, 40.0)
+	btn.add_theme_font_size_override("font_size", 13)
+	if owned:
+		btn.text = "OWNED"
+		btn.disabled = true
+	elif not req_met:
+		btn.text = "LOCKED (%s)" % req_txt
+		btn.disabled = true
+	else:
+		btn.text = "BUY (%d◆)" % cost
+		btn.disabled = not can_buy
+	var bst: StyleBoxFlat = _make_amoled_box(
+		Color(0.05, 0.14, 0.09, 0.98) if can_buy else Color(0.025, 0.025, 0.03, 0.96),
+		Color(0.32, 0.96, 0.64, 0.92) if (owned or can_buy) else Color(1.0, 1.0, 1.0, 0.18),
+		1, 6
+	)
+	btn.add_theme_stylebox_override("normal", bst)
+	btn.add_theme_stylebox_override("hover", bst)
+	btn.add_theme_stylebox_override("disabled", bst)
+	btn.add_theme_color_override("font_disabled_color", Color(0.32, 0.96, 0.64) if owned else Color(0.58, 0.60, 0.64))
+	btn.pressed.connect(on_buy)
+	rh.add_child(btn)
+	return row_p
+
+
+func _populate_meta_toggler_tab() -> void:
+	if not _meta.toggler_unlocked:
+		var center := CenterContainer.new()
+		center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		var vb := VBoxContainer.new()
+		vb.alignment = BoxContainer.ALIGNMENT_CENTER
+		vb.add_theme_constant_override("separation", 12)
+		var l1 := Label.new()
+		l1.text = "POOL TOGGLER LOCKED"
+		l1.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l1.add_theme_font_size_override("font_size", 22)
+		l1.add_theme_color_override("font_color", Color(0.92, 0.94, 0.98))
+		vb.add_child(l1)
+		var l2 := Label.new()
+		l2.text = "Unlock in Shop after %d shop unlocks for %d Silver.\nCurrently: %d/%d unlocks  •  %d Silver" % [
+			MetaProgression.TOGGLER_RANK_REQ,
+			MetaProgression.TOGGLER_COST,
+			_meta.get_purchased_unlock_count(),
+			MetaProgression.TOGGLER_RANK_REQ,
+			_meta.silver,
+		]
+		l2.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l2.add_theme_font_size_override("font_size", 14)
+		l2.add_theme_color_override("font_color", Color(0.70, 0.72, 0.78))
+		vb.add_child(l2)
+		var go_shop := Button.new()
+		go_shop.text = "GO TO SHOP"
+		go_shop.focus_mode = Control.FOCUS_NONE
+		go_shop.custom_minimum_size = Vector2(180.0, 40.0)
+		go_shop.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+		var gst: StyleBoxFlat = _make_amoled_box(Color(0.06, 0.06, 0.08, 0.98), Color(1.0, 1.0, 1.0, 0.72), 1, 6)
+		go_shop.add_theme_stylebox_override("normal", gst)
+		go_shop.add_theme_stylebox_override("hover", gst)
+		go_shop.pressed.connect(func() -> void:
+			_meta_hub_tab = 1
+			_refresh_meta_hub()
+		)
+		vb.add_child(go_shop)
+		center.add_child(vb)
+		_meta_hub_body_box.add_child(center)
+		return
+
+	var top_bar := HBoxContainer.new()
+	top_bar.add_theme_constant_override("separation", 10)
+	var all_w: Array[StringName] = BuildCatalog.get_all_weapon_ids()
+	var all_t: Array[StringName] = BuildCatalog.get_all_tome_ids()
+	var all_i: Array[int] = BuildCatalog.get_all_item_ids()
+	var en_i: int = 0
+	for iid: int in all_i:
+		if _meta.is_item_enabled(iid):
+			en_i += 1
+	var count_lbl := Label.new()
+	count_lbl.text = "Weapons: %d/%d (min 4)  •  Tomes: %d/%d (min 4)  •  Items: %d/%d" % [
+		_meta.get_enabled_weapon_count(), all_w.size(),
+		_meta.get_enabled_tome_count(), all_t.size(),
+		en_i, all_i.size(),
+	]
+	count_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	count_lbl.add_theme_font_size_override("font_size", 13)
+	count_lbl.add_theme_color_override("font_color", Color(0.84, 0.88, 0.94))
+	top_bar.add_child(count_lbl)
+
+	var en_all := Button.new()
+	en_all.text = "ENABLE ALL"
+	en_all.focus_mode = Control.FOCUS_NONE
+	en_all.custom_minimum_size = Vector2(118.0, 30.0)
+	en_all.add_theme_font_size_override("font_size", 12)
+	var est: StyleBoxFlat = _make_amoled_box(Color(0.05, 0.05, 0.07, 0.98), Color(1.0, 1.0, 1.0, 0.45), 1, 6)
+	en_all.add_theme_stylebox_override("normal", est)
+	en_all.add_theme_stylebox_override("hover", est)
+	en_all.pressed.connect(func() -> void:
+		_meta.reset_toggler()
+		_meta_toggler_notice = ""
+		_refresh_meta_hub()
+	)
+	top_bar.add_child(en_all)
+	_meta_hub_body_box.add_child(top_bar)
+
+	if _meta_toggler_notice != "":
+		var notice := Label.new()
+		notice.text = _meta_toggler_notice
+		notice.add_theme_font_size_override("font_size", 12)
+		notice.add_theme_color_override("font_color", Color(1.0, 0.68, 0.36))
+		_meta_hub_body_box.add_child(notice)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_meta_hub_body_box.add_child(scroll)
+
+	var body := VBoxContainer.new()
+	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	body.add_theme_constant_override("separation", 10)
+	scroll.add_child(body)
+
+	var wh := Label.new()
+	wh.text = "WEAPONS"
+	wh.add_theme_font_size_override("font_size", 13)
+	wh.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+	body.add_child(wh)
+	var w_flow := HFlowContainer.new()
+	w_flow.mouse_filter = Control.MOUSE_FILTER_PASS
+	w_flow.add_theme_constant_override("h_separation", 6)
+	w_flow.add_theme_constant_override("v_separation", 6)
+	for wid: StringName in all_w:
+		var wdata: WeaponData = BuildCatalog.get_weapon(wid)
+		var is_on: bool = _meta.is_weapon_enabled(wid)
+		var chip := _make_toggler_chip(wdata.display_name if wdata != null else String(wid), is_on, false)
+		var cap_wid: StringName = wid
+		chip.pressed.connect(func() -> void:
+			var ok: bool = _meta.set_weapon_enabled(cap_wid, not _meta.is_weapon_enabled(cap_wid))
+			_meta_toggler_notice = "" if ok else "Keep at least 4 Weapons enabled."
+			_refresh_meta_hub()
+		)
+		w_flow.add_child(chip)
+	body.add_child(w_flow)
+
+	var th := Label.new()
+	th.text = "TOMES"
+	th.add_theme_font_size_override("font_size", 13)
+	th.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+	body.add_child(th)
+	var t_flow := HFlowContainer.new()
+	t_flow.mouse_filter = Control.MOUSE_FILTER_PASS
+	t_flow.add_theme_constant_override("h_separation", 6)
+	t_flow.add_theme_constant_override("v_separation", 6)
+	for tid: StringName in all_t:
+		var tdata: TomeData = BuildCatalog.get_tome(tid)
+		var t_unlocked: bool = _meta.is_tome_unlocked(tid)
+		var is_on: bool = _meta.is_tome_enabled(tid)
+		var t_label: String = tdata.display_name if tdata != null else String(tid)
+		var chip := _make_toggler_chip(t_label if t_unlocked else ("%s [LOCKED]" % t_label), is_on and t_unlocked, not t_unlocked)
+		var cap_tid: StringName = tid
+		chip.pressed.connect(func() -> void:
+			var ok: bool = _meta.set_tome_enabled(cap_tid, not _meta.is_tome_enabled(cap_tid))
+			_meta_toggler_notice = "" if ok else "Keep at least 4 unlocked Tomes enabled."
+			_refresh_meta_hub()
+		)
+		t_flow.add_child(chip)
+	body.add_child(t_flow)
+
+	var ih := Label.new()
+	ih.text = "ITEMS"
+	ih.add_theme_font_size_override("font_size", 13)
+	ih.add_theme_color_override("font_color", Color(0.95, 0.97, 1.0))
+	body.add_child(ih)
+	var i_flow := HFlowContainer.new()
+	i_flow.mouse_filter = Control.MOUSE_FILTER_PASS
+	i_flow.add_theme_constant_override("h_separation", 6)
+	i_flow.add_theme_constant_override("v_separation", 6)
+	for iid: int in all_i:
+		var idata: ItemData = BuildCatalog.get_item(iid)
+		var is_on: bool = _meta.is_item_enabled(iid)
+		var chip := _make_toggler_chip(idata.display_name if idata != null else ("Item %d" % iid), is_on, false)
+		var cap_iid: int = iid
+		chip.pressed.connect(func() -> void:
+			_meta.set_item_enabled(cap_iid, not _meta.is_item_enabled(cap_iid))
+			_meta_toggler_notice = ""
+			_refresh_meta_hub()
+		)
+		i_flow.add_child(chip)
+	body.add_child(i_flow)
+
+
+func _make_toggler_chip(label_text: String, enabled: bool, locked: bool) -> Button:
+	var btn := Button.new()
+	btn.text = label_text if locked else (("%s  ON" % label_text) if enabled else ("%s  OFF" % label_text))
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.disabled = locked
+	btn.custom_minimum_size = Vector2(0.0, 32.0)
+	btn.add_theme_font_size_override("font_size", 12)
+	var bg: Color = Color(0.05, 0.14, 0.09, 0.96) if enabled else Color(0.04, 0.03, 0.035, 0.94)
+	var brd: Color = Color(0.32, 0.96, 0.64, 0.85) if enabled else Color(1.0, 1.0, 1.0, 0.18)
+	if locked:
+		bg = Color(0.02, 0.02, 0.025, 0.92)
+		brd = Color(1.0, 1.0, 1.0, 0.10)
+	var st: StyleBoxFlat = _make_amoled_box(bg, brd, 1, 6)
+	st.content_margin_left = 8.0
+	st.content_margin_right = 8.0
+	st.content_margin_top = 4.0
+	st.content_margin_bottom = 4.0
+	btn.add_theme_stylebox_override("normal", st)
+	btn.add_theme_stylebox_override("hover", st)
+	btn.add_theme_stylebox_override("pressed", st)
+	btn.add_theme_stylebox_override("disabled", st)
+	btn.add_theme_color_override("font_color", Color(0.95, 1.0, 0.96) if enabled else Color(0.56, 0.56, 0.60))
+	btn.add_theme_color_override("font_disabled_color", Color(0.42, 0.44, 0.48))
+	return btn
+
+
+func _populate_meta_quests_tab() -> void:
+	var summary := Label.new()
+	summary.text = "Completed: %d / %d Quests" % [_meta.get_completed_quest_count(), _meta.get_quest_count()]
+	summary.add_theme_font_size_override("font_size", 14)
+	summary.add_theme_color_override("font_color", Color(0.88, 0.92, 0.98))
+	_meta_hub_body_box.add_child(summary)
+
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_meta_hub_body_box.add_child(scroll)
+
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 6)
+	scroll.add_child(list)
+
+	for q: Dictionary in _meta.get_all_quests():
+		var qid: StringName = q["id"] as StringName
+		var qp: Dictionary = _meta.get_quest_progress(qid)
+		var done: bool = bool(qp.get("completed", false))
+		var cur_v: float = float(qp.get("current", 0.0))
+		var tgt_v: float = float(qp.get("target", 1.0))
+		var mode: StringName = q.get("mode", &"gte") as StringName
+
+		var prog_txt: String = ""
+		if mode == &"lte_positive":
+			prog_txt = ("%s / %s" % [_format_time(cur_v), _format_time(tgt_v)]) if cur_v > 0.0 else ("— / %s" % _format_time(tgt_v))
+		else:
+			prog_txt = "%d / %d" % [mini(int(roundf(cur_v)), int(roundf(tgt_v))), int(roundf(tgt_v))]
+
+		var unlock_txt: String = ""
+		var uk: StringName = q.get("unlocks_kind", &"") as StringName
+		var uid: StringName = q.get("unlocks_id", &"") as StringName
+		if uk == &"hero":
+			var hd: Dictionary = HeroCatalog.get_hero(uid)
+			unlock_txt = "  •  Hero: %s" % str(hd.get("display_name", String(uid)))
+		elif uk == &"tome":
+			var td: TomeData = BuildCatalog.get_tome(uid)
+			unlock_txt = "  •  Tome: %s" % (td.display_name if td != null else String(uid))
+
+		var row_p := PanelContainer.new()
+		row_p.add_theme_stylebox_override("panel", _make_amoled_box(
+			Color(0.03, 0.07, 0.045, 0.98) if done else Color(0.025, 0.025, 0.03, 0.98),
+			Color(0.32, 0.96, 0.64, 0.65) if done else Color(1.0, 1.0, 1.0, 0.18),
+			1, 6
+		))
+		var rh := HBoxContainer.new()
+		rh.add_theme_constant_override("separation", 10)
+		row_p.add_child(rh)
+
+		var mark := Label.new()
+		mark.text = "[✓]" if done else "[ ]"
+		mark.custom_minimum_size = Vector2(30.0, 0.0)
+		mark.add_theme_font_size_override("font_size", 15)
+		mark.add_theme_color_override("font_color", Color(0.32, 0.96, 0.64) if done else Color(0.55, 0.56, 0.60))
+		rh.add_child(mark)
+
+		var mid := VBoxContainer.new()
+		mid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var t_lbl := Label.new()
+		t_lbl.text = "%s — %s" % [str(q.get("title", "")), str(q.get("desc", ""))]
+		t_lbl.add_theme_font_size_override("font_size", 14)
+		t_lbl.add_theme_color_override("font_color", Color(0.96, 0.98, 1.0) if done else Color(0.86, 0.88, 0.92))
+		mid.add_child(t_lbl)
+		var sub_lbl := Label.new()
+		sub_lbl.text = "Reward: +%d Silver%s" % [int(q.get("reward_silver", 0)), unlock_txt]
+		sub_lbl.add_theme_font_size_override("font_size", 12)
+		sub_lbl.add_theme_color_override("font_color", Color(1.0, 0.84, 0.38) if unlock_txt != "" else Color(0.70, 0.74, 0.80))
+		mid.add_child(sub_lbl)
+		rh.add_child(mid)
+
+		var p_lbl := Label.new()
+		p_lbl.text = "DONE" if done else prog_txt
+		p_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		p_lbl.custom_minimum_size = Vector2(110.0, 0.0)
+		p_lbl.add_theme_font_size_override("font_size", 13)
+		p_lbl.add_theme_color_override("font_color", Color(0.32, 0.96, 0.64) if done else Color(0.82, 0.86, 0.92))
+		rh.add_child(p_lbl)
+
+		list.add_child(row_p)
 
 
 func _layout_hud() -> void:
@@ -3251,6 +4288,11 @@ func _layout_hud() -> void:
 		_inspect_margin.add_theme_constant_override("margin_bottom", int(ceil(insets.w)) + 20)
 	if _inspect_panel != null:
 		_inspect_panel.custom_minimum_size = Vector2(clampf(avail_w * 0.68, 520.0, 820.0), clampf(vp_size.y * 0.72, 340.0, 560.0))
+	if _meta_hub_margin != null:
+		_meta_hub_margin.add_theme_constant_override("margin_left", int(ceil(insets.x)) + 16)
+		_meta_hub_margin.add_theme_constant_override("margin_right", int(ceil(insets.z)) + 16)
+		_meta_hub_margin.add_theme_constant_override("margin_top", int(ceil(insets.y)) + 12)
+		_meta_hub_margin.add_theme_constant_override("margin_bottom", int(ceil(insets.w)) + 12)
 
 
 func _notification(what: int) -> void:
@@ -3259,6 +4301,13 @@ func _notification(what: int) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _meta_hub_active:
+		if event is InputEventKey:
+			var esc_m: InputEventKey = event
+			if _meta_hub_can_close and not esc_m.echo and esc_m.pressed and (esc_m.keycode == KEY_ESCAPE or esc_m.physical_keycode == KEY_ESCAPE):
+				close_meta_hub()
+				meta_hub_closed.emit()
+		return
 	if _game_over_active or _stage_clear_active or _level_up_active:
 		return
 
@@ -3651,7 +4700,7 @@ func set_radar_frame_state(
 	super_gem_count: int = 0,
 	portal_state: int = -1
 ) -> void:
-	var hide_hud: bool = _settings_open or _inspect_open or _game_over_active or _stage_clear_active or _level_up_active
+	var hide_hud: bool = _settings_open or _inspect_open or _game_over_active or _stage_clear_active or _level_up_active or _meta_hub_active
 	if _interact_button != null:
 		var want_ib: bool = _interact_active and not hide_hud
 		if _interact_button.visible != want_ib:

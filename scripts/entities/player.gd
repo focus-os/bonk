@@ -18,6 +18,7 @@ signal overheal_changed(current_overheal: float, max_overheal: float)
 signal player_evaded()
 signal player_thorns_triggered(damage: float)
 signal wax_rail_triggered(duration_sec: float)
+signal flex_block_triggered(pos: Vector3)
 
 const BASE_MOVE_SPEED: float = 10.5
 const DOWNHILL_MAX_BOOST: float = 2.9
@@ -488,6 +489,68 @@ func apply_max_hp_bonus(bonus: float) -> void:
 	hp_changed.emit(hp, max_hp)
 
 
+var _flex_enabled: bool = false
+var _flex_cooldown_timer: float = 0.0
+var _hero_accent_color: Color = Color(1.0, 1.0, 1.0, 1.0)
+var _has_hero_accent: bool = false
+var _hero_tint_checked: bool = false
+var _sword_tint_checked: bool = false
+var _hero_tint_uniform: StringName = &""
+var _sword_tint_uniform: StringName = &""
+var _hero_base_rim: Color = Color(1.0, 1.0, 1.0, 1.0)
+var _sword_base_rim: Color = Color(1.0, 1.0, 1.0, 1.0)
+
+
+func set_flex_enabled(enabled: bool) -> void:
+	_flex_enabled = enabled
+	if not enabled:
+		_flex_cooldown_timer = 0.0
+
+
+func set_hero_accent(col: Color) -> void:
+	_hero_accent_color = col
+	_has_hero_accent = true
+	_apply_hero_accent()
+
+
+func _find_tint_uniform(mat: ShaderMaterial) -> StringName:
+	if mat == null or mat.shader == null:
+		return &""
+	var candidates: Array[StringName] = [&"rim_color", &"accent_color", &"tint_color", &"hero_tint", &"tint"]
+	var uniforms: Array = mat.shader.get_shader_uniform_list()
+	for u_var: Variant in uniforms:
+		var u: Dictionary = u_var
+		var uname: StringName = StringName(str(u.get("name", "")))
+		if candidates.has(uname):
+			return uname
+	return &""
+
+
+func _apply_hero_accent() -> void:
+	if not _has_hero_accent:
+		return
+	if _hero_mat != null:
+		if not _hero_tint_checked:
+			_hero_tint_checked = true
+			_hero_tint_uniform = _find_tint_uniform(_hero_mat)
+			if _hero_tint_uniform != &"":
+				var base_v: Variant = _hero_mat.get_shader_parameter(_hero_tint_uniform)
+				if base_v is Color:
+					_hero_base_rim = base_v as Color
+		if _hero_tint_uniform != &"":
+			_hero_mat.set_shader_parameter(_hero_tint_uniform, _hero_base_rim.lerp(_hero_accent_color, 0.45))
+	if _sword_mat != null:
+		if not _sword_tint_checked:
+			_sword_tint_checked = true
+			_sword_tint_uniform = _find_tint_uniform(_sword_mat)
+			if _sword_tint_uniform != &"":
+				var s_base_v: Variant = _sword_mat.get_shader_parameter(_sword_tint_uniform)
+				if s_base_v is Color:
+					_sword_base_rim = s_base_v as Color
+		if _sword_tint_uniform != &"":
+			_sword_mat.set_shader_parameter(_sword_tint_uniform, _sword_base_rim.lerp(_hero_accent_color, 0.55))
+
+
 func sync_from_stats_cache(stats: PlayerStatsCache, feathers_copies: int = -1) -> void:
 	if stats == null:
 		return
@@ -628,6 +691,8 @@ func get_player_base_damage() -> float:
 func _step_sustain(dt: float) -> void:
 	if _is_dead or hp <= 0.0:
 		return
+	if _flex_cooldown_timer > 0.0:
+		_flex_cooldown_timer = maxf(_flex_cooldown_timer - dt, 0.0)
 	_ensure_hp_loss_buckets()
 	_hp_loss_bucket_timer += dt
 	while _hp_loss_bucket_timer >= 1.0:
@@ -670,6 +735,16 @@ func add_screen_shake(intensity: float, duration: float = 0.14) -> void:
 
 func take_damage(amount: float, is_boss_hit: bool = false) -> bool:
 	if hp <= 0.0 or invuln_timer > 0.0 or amount <= 0.0:
+		return false
+
+	# Megachad Flex passive: block hit every 10s and emit radial stun hook.
+	if _flex_enabled and _flex_cooldown_timer <= 0.0:
+		_flex_cooldown_timer = HeroCatalog.MEGACHAD_FLEX_COOLDOWN
+		invuln_timer = INVULN_DURATION
+		_hit_flash_timer = HIT_FLASH_DURATION * 0.75
+		_apply_hit_flash(0.75)
+		add_screen_shake(0.18, 0.10)
+		flex_block_triggered.emit(global_position)
 		return false
 
 	# Hyperbolic evasion check (asymptotic cap 99.9%).
@@ -808,6 +883,7 @@ func reset_player() -> void:
 	level = 1
 	player_base_damage = BASE_PLAYER_DAMAGE + 1.0
 	invuln_timer = 0.0
+	_flex_cooldown_timer = 0.0
 	_hit_flash_timer = 0.0
 	_is_dead = false
 	_attack_anim_timer = 0.0
@@ -817,6 +893,7 @@ func reset_player() -> void:
 	_shake_timer = 0.0
 	_shake_duration = 0.0
 	_apply_hit_flash(0.0)
+	_apply_hero_accent()
 	_current_anim = ""
 	_anim_accum = 0.0
 	_anim_step_count = 0
